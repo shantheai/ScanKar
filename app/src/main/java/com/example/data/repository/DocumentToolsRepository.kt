@@ -10,6 +10,8 @@ import com.example.data.model.DocumentType
 import com.example.data.model.ExportFormat
 import com.example.data.model.IdPhotoFormat
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PageNumberPosition
+import com.example.data.model.PageNumberStyle
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
 import com.example.data.storage.FileStorageManager
@@ -24,6 +26,8 @@ import com.example.scanner.NormalizedStroke
 import com.example.scanner.PageEditEngine
 import com.example.scanner.PdfImageExporter
 import com.example.scanner.PdfImportEngine
+import com.example.scanner.PdfInfoSummary
+import com.example.scanner.PdfToolsEngine
 import com.example.scanner.SmartNameGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,9 +53,39 @@ class DocumentToolsRepository @Inject constructor(
     private val pdfImportEngine: PdfImportEngine,
     private val pdfImageExporter: PdfImageExporter,
     private val pageEditEngine: PageEditEngine,
+    private val pdfToolsEngine: PdfToolsEngine,
     private val ocrEngine: OcrEngine,
     private val structureEngine: StructureEngine
 ) {
+
+    suspend fun importPdfFile(
+        pdfFile: File,
+        defaultOcrLanguage: OcrLanguage,
+        targetFolderId: Long? = null
+    ): Long? = withContext(Dispatchers.IO) {
+        val docDir = fileStorageManager.createDocumentDirectory()
+        try {
+            val result = pdfImportEngine.renderPdfFileToPages(pdfFile, docDir)
+            if (result.renderedPageFiles.isEmpty()) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+            val title = result.displayTitle?.takeIf { it.isNotBlank() }
+                ?: "PDF ${formatTimestampShort(System.currentTimeMillis())}"
+            createDocumentFromPageFiles(
+                docDir = docDir,
+                pageFiles = result.renderedPageFiles,
+                title = title,
+                folderId = targetFolderId,
+                tagsCsv = "PDF",
+                defaultOcrLanguage = defaultOcrLanguage,
+                docType = DocumentType.DOCUMENT
+            )
+        } catch (_: Exception) {
+            docDir.deleteRecursively()
+            null
+        }
+    }
 
     suspend fun importPdfDocument(
         pdfUri: Uri,
@@ -466,6 +500,384 @@ class DocumentToolsRepository @Inject constructor(
             quality = quality
         ) ?: return@withContext null
         pdfFile to details.document.title
+    }
+
+    suspend fun splitDocumentByGroups(
+        sourceDocumentId: Long,
+        pageGroupsOneBased: List<List<Int>>,
+        baseTitle: String,
+        defaultOcrLanguage: OcrLanguage
+    ): List<Long> = withContext(Dispatchers.IO) {
+        if (pageGroupsOneBased.isEmpty()) return@withContext emptyList()
+        val source = documentDao.getDocumentWithDetails(sourceDocumentId) ?: return@withContext emptyList()
+        val ordered = source.orderedPages
+        if (ordered.isEmpty()) return@withContext emptyList()
+
+        val createdIds = mutableListOf<Long>()
+        val cleanBase = baseTitle.trim().ifBlank { source.document.title }
+        pageGroupsOneBased.forEachIndexed { partIdx, group ->
+            val picked = group.mapNotNull { oneBased -> ordered.getOrNull(oneBased - 1) }
+            if (picked.isEmpty()) return@forEachIndexed
+            val docDir = fileStorageManager.createDocumentDirectory()
+            val copiedFiles = mutableListOf<File>()
+            try {
+                picked.forEachIndexed { idx, page ->
+                    val src = File(page.imagePath)
+                    if (src.exists()) {
+                        val dest = File(docDir, "split_${partIdx + 1}_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                        src.copyTo(dest, overwrite = true)
+                        copiedFiles.add(dest)
+                    }
+                }
+                if (copiedFiles.isNotEmpty()) {
+                    val newId = createDocumentFromPageFiles(
+                        docDir = docDir,
+                        pageFiles = copiedFiles,
+                        title = "$cleanBase (Part ${partIdx + 1})",
+                        folderId = source.document.folderId,
+                        tagsCsv = source.document.tagsCsv,
+                        defaultOcrLanguage = defaultOcrLanguage,
+                        docType = DocumentType.DOCUMENT
+                    )
+                    createdIds.add(newId)
+                } else {
+                    docDir.deleteRecursively()
+                }
+            } catch (_: Exception) {
+                docDir.deleteRecursively()
+            }
+        }
+        createdIds
+    }
+
+    suspend fun removePagesFromDocument(
+        documentId: Long,
+        pageIdsToRemove: Set<Long>
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (pageIdsToRemove.isEmpty()) return@withContext false
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        val ordered = details.orderedPages
+        val remaining = ordered.filter { it.id !in pageIdsToRemove }
+        if (remaining.isEmpty() || remaining.size == ordered.size) return@withContext false
+
+        ordered.filter { it.id in pageIdsToRemove }.forEach { removed ->
+            documentDao.deletePageById(removed.id)
+            fileStorageManager.deleteFileQuietly(removed.imagePath)
+        }
+        val reindexed = remaining.mapIndexed { idx, p -> p.copy(pageOrder = idx) }
+        documentDao.updatePages(reindexed)
+        val firstFile = File(reindexed.first().imagePath)
+        val now = System.currentTimeMillis()
+        val thumbTarget = File(firstFile.parentFile ?: fileStorageManager.documentsRoot(), "thumb_$now.jpg")
+        val thumbOk = imageProcessor.createDownsampledThumbnail(firstFile, thumbTarget)
+        if (thumbOk) fileStorageManager.deleteFileQuietly(details.document.thumbnailPath)
+        fileStorageManager.deleteFileQuietly(details.document.pdfPath)
+        documentDao.updateDocument(
+            details.document.copy(
+                pageCount = reindexed.size,
+                thumbnailPath = if (thumbOk) thumbTarget.absolutePath else details.document.thumbnailPath,
+                pdfPath = null,
+                pdfDirty = true,
+                updatedAt = now
+            )
+        )
+        documentDao.refreshFtsIndex(documentId)
+        true
+    }
+
+    suspend fun rotateDocumentPages(
+        documentId: Long,
+        selectedPageIds: Set<Long>,
+        degrees: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        val targets = if (selectedPageIds.isEmpty()) {
+            details.orderedPages
+        } else {
+            details.orderedPages.filter { it.id in selectedPageIds }
+        }
+        if (targets.isEmpty()) return@withContext false
+        val now = System.currentTimeMillis()
+        var rotatedAny = false
+        targets.forEach { page ->
+            val file = File(page.imagePath)
+            if (pdfToolsEngine.rotateFileByDegrees(file, file, degrees)) {
+                rotatedAny = true
+                val (w, h) = imageProcessor.readImageDimensions(file)
+                documentDao.updatePage(
+                    page.copy(
+                        rotationDegrees = (page.rotationDegrees + degrees) % 360,
+                        imageWidth = w,
+                        imageHeight = h,
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+        if (rotatedAny) refreshThumbnailAndMarkPdfDirty(documentId)
+        rotatedAny
+    }
+
+    suspend fun applyPageNumbersToDocument(
+        documentId: Long,
+        position: PageNumberPosition,
+        style: PageNumberStyle
+    ): Boolean = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        val ordered = details.orderedPages
+        if (ordered.isEmpty()) return@withContext false
+        val now = System.currentTimeMillis()
+        var stampedAny = false
+        ordered.forEachIndexed { idx, page ->
+            val file = File(page.imagePath)
+            val label = PdfToolsEngine.formatPageNumberLabel(idx + 1, ordered.size, style)
+            if (pdfToolsEngine.applyPageNumberStamp(file, file, label, position)) {
+                stampedAny = true
+                documentDao.updatePage(page.copy(updatedAt = now))
+            }
+        }
+        if (stampedAny) refreshThumbnailAndMarkPdfDirty(documentId)
+        stampedAny
+    }
+
+    suspend fun applyGrayscaleToDocument(documentId: Long): Boolean = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (details.orderedPages.isEmpty()) return@withContext false
+        val now = System.currentTimeMillis()
+        var changed = false
+        details.orderedPages.forEach { page ->
+            val file = File(page.imagePath)
+            if (pdfToolsEngine.applyGrayscaleDocumentFilter(file, file)) {
+                changed = true
+                documentDao.updatePage(page.copy(updatedAt = now))
+            }
+        }
+        if (changed) refreshThumbnailAndMarkPdfDirty(documentId)
+        changed
+    }
+
+    suspend fun exportPdfToText(
+        documentId: Long,
+        ocrLanguage: OcrLanguage
+    ): ExportFileResult? = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        details.orderedPages.forEach { page ->
+            if (page.extractedText.isBlank()) {
+                val ocr = ocrEngine.recognize(page.imagePath, ocrLanguage)
+                if (ocr is OcrResult.Success) {
+                    documentRepository.savePageOcrText(
+                        documentId = documentId,
+                        pageId = page.id,
+                        extractedText = ocr.text,
+                        blocks = ocr.blocks,
+                        imageWidth = ocr.imageWidth.takeIf { it > 0 },
+                        imageHeight = ocr.imageHeight.takeIf { it > 0 }
+                    )
+                }
+            }
+        }
+        val latest = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val suggested = SmartNameGenerator.suggestName(
+            documentTitle = latest.document.title,
+            docType = latest.document.parsedDocType(),
+            folderName = latest.folder?.name
+        )
+        documentRepository.exportDocument(
+            documentId = documentId,
+            fileNameBase = suggested,
+            format = ExportFormat.TXT
+        )
+    }
+
+    suspend fun getPdfInfoSummary(documentId: Long): PdfInfoSummary? = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val ordered = details.orderedPages
+        val totalBytes = ordered.sumOf { p ->
+            val f = File(p.imagePath)
+            if (f.exists()) f.length() else 0L
+        }
+        val first = ordered.firstOrNull()
+        val (w, h) = if (first != null && first.imageWidth > 0 && first.imageHeight > 0) {
+            first.imageWidth to first.imageHeight
+        } else if (first != null) {
+            imageProcessor.readImageDimensions(File(first.imagePath))
+        } else {
+            0 to 0
+        }
+        val words = ordered.sumOf { p ->
+            p.extractedText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        }
+        PdfInfoSummary(
+            documentId = details.document.id,
+            title = details.document.title,
+            pageCount = ordered.size.coerceAtLeast(details.document.pageCount),
+            totalBytes = totalBytes,
+            primaryWidthPx = w,
+            primaryHeightPx = h,
+            wordCount = words,
+            isLocked = details.document.isLocked,
+            folderName = details.folder?.name,
+            updatedAt = details.document.updatedAt
+        )
+    }
+
+    suspend fun importWhiteboardOrSlidesFiles(
+        imageFiles: List<File>,
+        isSlides: Boolean,
+        defaultOcrLanguage: OcrLanguage,
+        targetFolderId: Long? = null
+    ): Long? = withContext(Dispatchers.IO) {
+        if (imageFiles.isEmpty()) return@withContext null
+        val docDir = fileStorageManager.createDocumentDirectory()
+        val processed = mutableListOf<File>()
+        try {
+            imageFiles.forEachIndexed { idx, src ->
+                val dest = File(docDir, "${if (isSlides) "slide" else "board"}_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                if (pdfToolsEngine.applyWhiteboardGlareFilter(src, dest, isSlides = isSlides)) {
+                    processed.add(dest)
+                } else if (src.exists()) {
+                    src.copyTo(dest, overwrite = true)
+                    processed.add(dest)
+                }
+            }
+            if (processed.isEmpty()) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+            val prefix = if (isSlides) "Slides" else "Whiteboard"
+            createDocumentFromPageFiles(
+                docDir = docDir,
+                pageFiles = processed,
+                title = "$prefix ${formatTimestampShort(System.currentTimeMillis())}",
+                folderId = targetFolderId,
+                tagsCsv = prefix,
+                defaultOcrLanguage = defaultOcrLanguage,
+                docType = DocumentType.DOCUMENT
+            )
+        } catch (_: Exception) {
+            docDir.deleteRecursively()
+            null
+        }
+    }
+
+    suspend fun importQuestionSetFiles(
+        imageFiles: List<File>,
+        defaultOcrLanguage: OcrLanguage,
+        targetFolderId: Long? = null
+    ): Long? = withContext(Dispatchers.IO) {
+        if (imageFiles.isEmpty()) return@withContext null
+        val docDir = fileStorageManager.createDocumentDirectory()
+        val copied = mutableListOf<File>()
+        try {
+            imageFiles.forEachIndexed { idx, src ->
+                val dest = File(docDir, "qset_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                if (src.exists()) {
+                    src.copyTo(dest, overwrite = true)
+                    copied.add(dest)
+                }
+            }
+            if (copied.isEmpty()) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+            val docId = createDocumentFromPageFiles(
+                docDir = docDir,
+                pageFiles = copied,
+                title = "Question Set ${formatTimestampShort(System.currentTimeMillis())}",
+                folderId = targetFolderId,
+                tagsCsv = "Question Set",
+                defaultOcrLanguage = defaultOcrLanguage,
+                docType = DocumentType.TEXT
+            )
+            // Extract & group numbered questions on-device immediately
+            val details = documentDao.getDocumentWithDetails(docId)
+            details?.orderedPages?.forEach { page ->
+                val ocr = ocrEngine.recognize(page.imagePath, defaultOcrLanguage)
+                if (ocr is OcrResult.Success) {
+                    val grouped = PdfToolsEngine.extractQuestionItems(ocr.text)
+                    val formatted = if (grouped.isNotEmpty()) {
+                        PdfToolsEngine.formatQuestionSetMarkdown(grouped)
+                    } else {
+                        ocr.text
+                    }
+                    documentRepository.savePageOcrText(
+                        documentId = docId,
+                        pageId = page.id,
+                        extractedText = formatted,
+                        blocks = ocr.blocks,
+                        imageWidth = ocr.imageWidth.takeIf { it > 0 },
+                        imageHeight = ocr.imageHeight.takeIf { it > 0 }
+                    )
+                }
+            }
+            docId
+        } catch (_: Exception) {
+            docDir.deleteRecursively()
+            null
+        }
+    }
+
+    suspend fun importLocalFilesAsDocument(
+        imageFiles: List<File>,
+        titlePrefix: String,
+        tagsCsv: String,
+        defaultOcrLanguage: OcrLanguage,
+        autoEnhance: Boolean = false,
+        bookSplit: Boolean = false,
+        timestamp: Boolean = false,
+        restorePhoto: Boolean = false,
+        targetFolderId: Long? = null
+    ): Long? = withContext(Dispatchers.IO) {
+        if (imageFiles.isEmpty()) return@withContext null
+        val docDir = fileStorageManager.createDocumentDirectory()
+        val outFiles = mutableListOf<File>()
+        val now = System.currentTimeMillis()
+        val stampLabel = SimpleDateFormat("dd MMM yyyy  HH:mm", Locale.getDefault()).format(Date(now))
+        try {
+            imageFiles.forEachIndexed { idx, src ->
+                if (!src.exists()) return@forEachIndexed
+                if (bookSplit) {
+                    val left = File(docDir, "book_${idx + 1}_L_$now.jpg")
+                    val right = File(docDir, "book_${idx + 1}_R_$now.jpg")
+                    if (pageEditEngine.splitBookSpread(src, left, right)) {
+                        outFiles.add(left)
+                        outFiles.add(right)
+                    } else {
+                        val copy = File(docDir, "page_${idx + 1}_$now.jpg")
+                        src.copyTo(copy, overwrite = true)
+                        outFiles.add(copy)
+                    }
+                } else {
+                    val dest = File(docDir, "page_${idx + 1}_$now.jpg")
+                    src.copyTo(dest, overwrite = true)
+                    if (restorePhoto) {
+                        pageEditEngine.applyRestorePhotoFilter(dest, dest, strength = 0.72f)
+                    } else if (autoEnhance) {
+                        pageEditEngine.applyRestorePhotoFilter(dest, dest, strength = 0.45f)
+                    }
+                    if (timestamp) {
+                        pageEditEngine.applyTimestampToPage(dest, dest, stampLabel)
+                    }
+                    outFiles.add(dest)
+                }
+            }
+            if (outFiles.isEmpty()) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+            createDocumentFromPageFiles(
+                docDir = docDir,
+                pageFiles = outFiles,
+                title = "$titlePrefix ${formatTimestampShort(now)}",
+                folderId = targetFolderId,
+                tagsCsv = tagsCsv,
+                defaultOcrLanguage = defaultOcrLanguage,
+                docType = DocumentType.DOCUMENT
+            )
+        } catch (_: Exception) {
+            docDir.deleteRecursively()
+            null
+        }
     }
 
     private suspend fun createDocumentFromPageFiles(

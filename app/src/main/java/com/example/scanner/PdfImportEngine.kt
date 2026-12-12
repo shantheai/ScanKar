@@ -27,6 +27,24 @@ class PdfImportEngine @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
 
+    fun renderPdfFileToPages(
+        pdfFile: File,
+        targetDir: File,
+        maxPages: Int = MAX_IMPORT_PAGES
+    ): PdfImportResult {
+        targetDir.mkdirs()
+        val displayTitle = pdfFile.name.removeSuffix(".pdf").removeSuffix(".PDF")
+        if (!pdfFile.exists() || !pdfFile.canRead()) {
+            return PdfImportResult(displayTitle, emptyList())
+        }
+        val pfd = try {
+            android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (_: Exception) {
+            null
+        } ?: return PdfImportResult(displayTitle, emptyList())
+        return renderFromDescriptor(pfd, displayTitle, targetDir, maxPages)
+    }
+
     fun renderPdfUriToPages(
         pdfUri: Uri,
         targetDir: File,
@@ -34,14 +52,21 @@ class PdfImportEngine @Inject constructor(
     ): PdfImportResult {
         targetDir.mkdirs()
         val displayTitle = queryDisplayName(pdfUri)?.removeSuffix(".pdf")?.removeSuffix(".PDF")
-        val renderedFiles = mutableListOf<File>()
-
         val pfd = try {
             context.contentResolver.openFileDescriptor(pdfUri, "r")
         } catch (_: Exception) {
             null
         } ?: return PdfImportResult(displayTitle, emptyList())
+        return renderFromDescriptor(pfd, displayTitle, targetDir, maxPages)
+    }
 
+    private fun renderFromDescriptor(
+        pfd: android.os.ParcelFileDescriptor,
+        displayTitle: String?,
+        targetDir: File,
+        maxPages: Int
+    ): PdfImportResult {
+        val renderedFiles = mutableListOf<File>()
         pfd.use { descriptor ->
             val renderer = try {
                 PdfRenderer(descriptor)

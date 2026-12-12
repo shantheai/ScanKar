@@ -437,7 +437,7 @@
     <string name="language_system">सिस्टम डिफ़ॉल्ट</string>
     <string name="language_english">English</string>
     <string name="language_hindi">हिंदी</string>
-    <string name="permissions_privacy_summary">ScanKaro Android फ़ोटो पिकर, डॉक्यूमेंट पिकर और प्रिंट फ़्रेमवर्क का उपयोग करता है, इसलिए किसी व्यापक स्टोरेज अनुमति की आवश्यकता नहीं होती।</string>
+    <string name="permissions_privacy_summary">ScanKaro लाइव स्कैनिंग के लिए कैमरा अनुमति और डिवाइस PDF देखने के लिए वैकल्पिक सभी फ़ाइल एक्सेस का उपयोग करता है। हर सुविधा 100% ऑफ़लाइन चलती है।</string>
     <string name="permissions_open_app_info">सिस्टम ऐप अनुमतियां खोलें</string>
 
     <!-- PIN Lock Security -->
@@ -460,4 +460,115 @@
     <string name="pin_unlock_app_title">ScanKaro अनलॉक करें</string>
     <string name="pin_unlock_app_subtitle">जारी रखने के लिए अपना 4-अंकीय पिन दर्ज करें</string>
     <string name="pin_unlock_doc_title">दस्तावेज़ अनलॉक करें</string>
+
+    <!-- v0.0.4 Device PDFs & All Files Access -->
+    <string name="device_files_title">डिवाइस PDF फ़ाइलें</string>
+    <string name="device_files_subtitle">डाउनलोड और अन्य ऐप्स की PDF फ़ाइलें प्रबंधित करें</string>
+    <string name="device_files_found_count">डिवाइस पर %1$d PDF मिलीं</string>
+    <string name="device_files_search_hint">डिवाइस PDF खोजें…</string>
+    <string name="device_files_scanning">PDF फ़ाइलों के लिए स्टोरेज स्कैन हो रहा है…</string>
+    <string name="device_files_empty">डाउनलोड या दस्तावेज़ फ़ोल्डर में कोई PDF नहीं मिली।</string>
+    <string name="file_access_prompt_title">सभी फ़ाइल एक्सेस की अनुमति दें</string>
+    <string name="file_access_prompt_desc">फ़ाइल एक्सेस दें ताकि ScanKaro WhatsApp, ब्राउज़र और अन्य ऐप्स की PDF फ़ाइलें सीधे खोजे, आयात करे और संपादित करे — 100% ऑफ़लाइन।</string>
+    <string name="file_access_grant_cta">सभी फ़ाइल एक्सेस दें</string>
+    <string name="file_access_system_picker_cta">सिस्टम पिकर से चुनें</string>
+    <string name="settings_file_access_row">सभी फ़ाइल एक्सेस</string>
+    <string name="file_access_status_granted">अनुमति प्राप्त</string>
+    <string name="file_access_status_not_granted">चालू नहीं</string>
+    <string name="action_refresh">रीफ़्रेश करें</string>
+    <string name="action_import_pdf">PDF आयात करें</string>
+    <string name="action_more">अधिक</string>
+    <string name="page_number_label">पेज %1$d</string>
+
+    <!-- v0.0.4 Expanded PDF Tools -->
+    <string name="tool_images_to_pdf">इमेज से PDF</string>
+    <string name="tool_pdf_to_text">PDF से टेक्स्ट</string>
+    <string name="tool_pdf_compress">PDF कम्प्रेस</string>
+    <string name="tool_pdf_extract">PDF निकालें</string>
+    <string name="tool_protect_pdf">PDF सुरक्षित करें</string>
+    <string name="tool_split_pdf">PDF विभाजित करें</string>
+    <string name="tool_remove_pages">पेज हटाएं</string>
+    <string name="tool_rotate_pdf">PDF घुमाएं</string>
+    <string name="tool_page_numbers">पेज नंबर</string>
+    <string name="tool_grayscale_pdf">ग्रेस्केल PDF</string>
+    <string name="tool_pdf_info">PDF जानकारी</string>
+    <string name="tool_whiteboard">व्हाइटबोर्ड</string>
+    <string name="tool_question_set">प्रश्न सेट</string>
+    <string name="pdf_tools_cat_manage">प्रबंधन और प्रिंट</string>
+    <string name="pdf_manage_other_apps_banner">अन्य ऐप्स के दस्तावेज़ आसानी से प्रबंधित करें।</string>
+    <string name="pdf_split_subtitle">%1$s • %2$d पेज</string>
+    <string name="pdf_split_mode_fixed">हर N पेज</string>
+    <string name="pdf_split_mode_range">कस्टम रेंज</string>
+    <string name="pdf_split_pages_per_part">प्रति भाग पेज</string>
+    <string name="pdf_split_range_label">पेज रेंज</string>
+    <string name="pdf_split_range_hint">उदाहरण: 1-2, 3-%1$d</string>
+    <string name="pdf_split_preview_count">%1$d अलग दस्तावेज़ बनेंगे</string>
+    <string name="pdf_split_invalid_range">मान्य पेज रेंज दर्ज करें</string>
+    <string name="pdf_split_confirm_cta">दस्तावेज़ विभाजित करें</string>
+    <string name="pdf_remove_pages_hint">हटाने के लिए पेज चुनें (कम से कम 1 पेज रहना चाहिए)</string>
+    <string name="pdf_remove_pages_cta">%1$d पेज हटाएं</string>
+    <string name="pdf_rotate_all_pages">सभी पेज (%1$d)</string>
+    <string name="pdf_rotate_pick_pages">पेज चुनें</string>
+    <string name="pdf_rotate_confirm_cta">%1$d° घुमाएं</string>
+    <string name="pdf_numbers_position_label">स्थान</string>
+    <string name="pdf_pos_bottom_center">नीचे बीच में</string>
+    <string name="pdf_pos_bottom_right">नीचे दाईं ओर</string>
+    <string name="pdf_pos_top_right">ऊपर दाईं ओर</string>
+    <string name="pdf_numbers_style_label">शैली</string>
+    <string name="pdf_numbers_preview">पूर्वावलोकन बैज</string>
+    <string name="pdf_numbers_confirm_cta">पेज नंबर लगाएं</string>
+    <string name="pdf_info_pages">पेज</string>
+    <string name="pdf_info_size">फ़ाइल आकार</string>
+    <string name="pdf_info_resolution">रिज़ॉल्यूशन</string>
+    <string name="pdf_info_words">OCR शब्द</string>
+    <string name="pdf_info_protection">सुरक्षा</string>
+    <string name="pdf_info_unlocked">अनलॉक</string>
+    <string name="pdf_info_updated">अंतिम अपडेट</string>
+    <string name="tool_split_success_msg">%1$s दस्तावेज़ों में विभाजित किया गया</string>
+    <string name="tool_pages_removed_msg">चयनित पेज हटा दिए गए</string>
+    <string name="tool_pages_rotated_msg">पेज सफलतापूर्वक घुमाए गए</string>
+    <string name="tool_page_numbers_msg">पेज नंबर जोड़े गए</string>
+    <string name="tool_grayscale_applied_msg">प्रिंट-तैयार ग्रेस्केल लागू हुआ</string>
+
+    <!-- v0.0.4 Live CameraX Scan Studio -->
+    <string name="scan_mode_single">सिंगल</string>
+    <string name="scan_mode_batch">बैच</string>
+    <string name="scan_all_features_title">सभी सुविधाएं</string>
+    <string name="scan_all_cat_documents">दस्तावेज़ स्कैन</string>
+    <string name="scan_all_cat_convert">फ़ॉर्मेट बदलें</string>
+    <string name="scan_all_cat_doc_tools">दस्तावेज़ टूल्स</string>
+    <string name="scan_all_cat_enhance">इमेज सुधारें</string>
+    <string name="scan_all_cat_screens">स्क्रीन कैप्चर</string>
+    <string name="scan_cd_flash">फ़्लैश बदलें</string>
+    <string name="scan_cd_enhance">ऑटो एन्हांस बदलें</string>
+    <string name="scan_show_grid">ग्रिड दिखाएं</string>
+    <string name="scan_hide_grid">ग्रिड छिपाएं</string>
+    <string name="scan_use_auto_crop">स्मार्ट ऑटो-क्रॉप स्कैनर</string>
+    <string name="scan_discard_last_page">अंतिम कैप्चर पेज हटाएं</string>
+    <string name="scan_batch_done">पूर्ण (%1$d)</string>
+    <string name="scan_import_images_short">फ़ोटो</string>
+    <string name="scan_import_files_short">फ़ाइलें</string>
+    <string name="scan_capture_failed">फ़ोटो कैप्चर नहीं हो सकी। कृपया फिर प्रयास करें।</string>
+    <string name="scan_id_front_saved_next_back">सामने का हिस्सा कैप्चर हुआ — अब पिछला हिस्सा स्कैन करें</string>
+    <string name="scan_hint_book">किताब के बीच के हिस्से को लाइन पर रखें</string>
+    <string name="scan_hint_id_front">चरण 1/2: आईडी कार्ड का सामने का भाग रखें</string>
+    <string name="scan_hint_id_back">चरण 2/2: कार्ड पलटें और पिछला भाग रखें</string>
+    <string name="scan_hint_whiteboard">व्हाइटबोर्ड चमक-रोधी मोड</string>
+    <string name="scan_hint_slides">स्लाइड कैप्चर मोड</string>
+    <string name="scan_hint_question_set">अध्ययन शीट के लिए क्रमांकित प्रश्न फ़्रेम करें</string>
+    <string name="scan_hint_code">QR या बारकोड को फ़्रेम के बीच रखें</string>
+    <string name="scan_hint_to_word">सीधे Word (.docx) में बदलने के लिए कैप्चर करें</string>
+    <string name="scan_hint_to_excel">सीधे Excel (.xlsx) में बदलने के लिए तालिका कैप्चर करें</string>
+    <string name="scan_hint_restore">पुरानी या धुंधली फ़ोटो की स्पष्टता बढ़ाएं</string>
+    <string name="scan_hint_timestamp">तारीख और समय स्वतः जोड़ता है</string>
+    <string name="scan_hint_batch">बैच मोड: कई पेज कैप्चर करें, फिर पूर्ण दबाएं</string>
+    <string name="id_type_general">सामान्य</string>
+    <string name="id_type_driver_license">ड्राइविंग लाइसेंस</string>
+    <string name="id_type_passport">पासपोर्ट</string>
+    <string name="scan_camera_permission_title">कैमरा अनुमति आवश्यक है</string>
+    <string name="scan_camera_permission_desc">सिंगल, बैच, आईडी कार्ड, किताब और व्हाइटबोर्ड मोड में स्कैन करने के लिए कैमरा अनुमति दें।</string>
+    <string name="scan_grant_camera_cta">कैमरा अनुमति दें</string>
+    <string name="scan_camera_unavailable_title">कैमरा उपलब्ध नहीं</string>
+    <string name="scan_camera_unavailable_desc">इस डिवाइस पर कैमरा नहीं खुल सका। आप नीचे से फ़ोटो या PDF फ़ाइलें आयात कर सकते हैं।</string>
 </resources>
+

@@ -71,9 +71,11 @@ import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.ExportFormat
 import com.example.data.model.PageEditMode
 import com.example.data.model.ScanKaroToolId
+import com.example.data.model.ScanStudioMode
 import com.example.data.model.ScannerCleanupMode
 import com.example.data.model.ToolCategory
 import com.example.scanner.DocumentPrintHelper
+import com.example.scanner.PdfInfoSummary
 import com.example.scanner.PlayServicesStatus
 import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.BarcodeResultsBottomSheet
@@ -84,6 +86,7 @@ import com.example.ui.common.MoveToFolderBottomSheet
 import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.common.QuickScanActionsSheet
+import com.example.ui.files.DevicePdfManagerSheet
 import com.example.ui.home.HomeEvent
 import com.example.ui.home.HomeMessageKey
 import com.example.ui.home.HomeTabContent
@@ -92,12 +95,17 @@ import com.example.ui.library.LibraryTabContent
 import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.settings.SettingsTabContent
 import com.example.ui.settings.formatReadableBytes
+import com.example.ui.tools.AddPageNumbersSheet
 import com.example.ui.tools.CompressDocumentSheet
 import com.example.ui.tools.DocumentPickerSheet
 import com.example.ui.tools.ExtractPagesSheet
 import com.example.ui.tools.IdPhotoMakerSheet
 import com.example.ui.tools.MergeDocumentsSheet
 import com.example.ui.tools.PageCanvasEditorDialog
+import com.example.ui.tools.PdfInfoDialog
+import com.example.ui.tools.RemovePagesSheet
+import com.example.ui.tools.RotatePdfSheet
+import com.example.ui.tools.SplitPdfSheet
 import com.example.ui.tools.ToolMessageKey
 import com.example.ui.tools.ToolsEvent
 import com.example.ui.tools.ToolsTabContent
@@ -116,6 +124,8 @@ enum class MainTab {
 fun MainShellScreen(
     onOpenDocument: (Long) -> Unit,
     onOpenMoreSettings: () -> Unit,
+    onOpenPdfTools: () -> Unit,
+    onOpenScanStudio: (ScanStudioMode) -> Unit,
     homeViewModel: HomeViewModel = hiltViewModel(),
     toolsViewModel: ToolsViewModel = hiltViewModel()
 ) {
@@ -123,6 +133,8 @@ fun MainShellScreen(
     val allDocuments by toolsViewModel.allDocuments.collectAsStateWithLifecycle()
     val isToolBusy by toolsViewModel.isBusy.collectAsStateWithLifecycle()
     val estimatedDocBytes by toolsViewModel.estimatedDocBytes.collectAsStateWithLifecycle()
+    val devicePdfs by toolsViewModel.devicePdfs.collectAsStateWithLifecycle()
+    val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val activity = context as? Activity
@@ -172,14 +184,20 @@ fun MainShellScreen(
     var playServicesErrorCode by remember { mutableStateOf<Int?>(null) }
 
     // Tool workflow states
+    var showDevicePdfSheet by remember { mutableStateOf(false) }
     var pendingPickerTool by remember { mutableStateOf<ScanKaroToolId?>(null) }
     var showMergeSheet by remember { mutableStateOf(false) }
     var mergePreselectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var extractTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var splitTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var removeTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var rotateTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var pageNumberTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var compressTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var canvasEditorState by remember { mutableStateOf<Pair<DocumentWithDetails, PageEditMode>?>(null) }
     var lockedDocPrompt by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var showPinSetupForLock by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var pdfInfoSummary by remember { mutableStateOf<PdfInfoSummary?>(null) }
 
     BackHandler(enabled = uiState.isSelectionMode || currentTab != MainTab.HOME) {
         if (uiState.isSelectionMode) {
@@ -193,6 +211,12 @@ fun MainShellScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
         if (uris.isNotEmpty()) homeViewModel.importGalleryUris(uris)
+    }
+
+    val imagesToPdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        if (uris.isNotEmpty()) toolsViewModel.importImagesAsPdf(uris, uiState.selectedFolderId)
     }
 
     val pdfImportLauncher = rememberLauncherForActivityResult(
@@ -287,12 +311,19 @@ fun MainShellScreen(
             ScanKaroToolId.TO_PPT -> toolsViewModel.exportDirect(docId, ExportFormat.PPTX)
             ScanKaroToolId.PDF_TO_IMAGES -> toolsViewModel.exportPdfToImages(docId)
             ScanKaroToolId.PDF_TO_LONG_IMAGE -> toolsViewModel.exportPdfToLongImage(docId)
+            ScanKaroToolId.PDF_TO_TEXT -> toolsViewModel.exportPdfToText(docId)
             ScanKaroToolId.SIGN -> canvasEditorState = item to PageEditMode.SIGN
             ScanKaroToolId.ADD_WATERMARK -> canvasEditorState = item to PageEditMode.WATERMARK
             ScanKaroToolId.SMART_ERASE -> canvasEditorState = item to PageEditMode.SMART_ERASE
             ScanKaroToolId.ERASE_MARKS -> canvasEditorState = item to PageEditMode.ERASE_MARKS
             ScanKaroToolId.RESTORE_PHOTO -> canvasEditorState = item to PageEditMode.RESTORE_PHOTO
+            ScanKaroToolId.SPLIT_PDF -> splitTargetDoc = item
             ScanKaroToolId.EXTRACT_PDF_PAGES -> extractTargetDoc = item
+            ScanKaroToolId.REMOVE_PAGES -> removeTargetDoc = item
+            ScanKaroToolId.ROTATE_PDF -> rotateTargetDoc = item
+            ScanKaroToolId.ADD_PAGE_NUMBERS -> pageNumberTargetDoc = item
+            ScanKaroToolId.GRAYSCALE_PDF -> toolsViewModel.applyGrayscalePdf(docId)
+            ScanKaroToolId.PDF_INFO -> toolsViewModel.loadPdfInfo(docId)
             ScanKaroToolId.COMPRESS -> {
                 toolsViewModel.loadEstimatedSize(docId)
                 compressTargetDoc = item
@@ -311,24 +342,23 @@ fun MainShellScreen(
 
     fun dispatchTool(tool: ScanKaroToolId) {
         when (tool) {
-            ScanKaroToolId.SMART_SCAN -> launchDocumentScanner()
-            ScanKaroToolId.MEGA_SCAN -> launchDocumentScanner(overridePageLimit = 30)
-            ScanKaroToolId.SLIDES -> launchDocumentScanner(overrideCleanupMode = ScannerCleanupMode.FULL)
+            ScanKaroToolId.SMART_SCAN -> onOpenScanStudio(ScanStudioMode.SINGLE)
+            ScanKaroToolId.MEGA_SCAN -> onOpenScanStudio(ScanStudioMode.BATCH)
+            ScanKaroToolId.SLIDES -> onOpenScanStudio(ScanStudioMode.SLIDES)
+            ScanKaroToolId.WHITEBOARD -> onOpenScanStudio(ScanStudioMode.WHITEBOARD)
+            ScanKaroToolId.QUESTION_SET -> onOpenScanStudio(ScanStudioMode.QUESTION_SET)
+            ScanKaroToolId.BOOK_SPLIT -> onOpenScanStudio(ScanStudioMode.BOOK)
+            ScanKaroToolId.TIMESTAMP -> onOpenScanStudio(ScanStudioMode.TIMESTAMP)
+            ScanKaroToolId.ID_CARDS -> onOpenScanStudio(ScanStudioMode.ID_CARDS)
+            ScanKaroToolId.SCAN_CODE -> onOpenScanStudio(ScanStudioMode.SCAN_CODE)
             ScanKaroToolId.IMPORT_IMAGES -> photoPickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
             )
+            ScanKaroToolId.IMAGES_TO_PDF -> imagesToPdfPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
             ScanKaroToolId.IMPORT_FILES -> pdfImportLauncher.launch(arrayOf("application/pdf"))
-            ScanKaroToolId.ID_CARDS -> showIdCardSheet = true
             ScanKaroToolId.ID_PHOTO_MAKER -> showIdPhotoSheet = true
-            ScanKaroToolId.BOOK_SPLIT -> bookSpreadPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
-            ScanKaroToolId.TIMESTAMP -> timestampPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
-            ScanKaroToolId.SCAN_CODE -> barcodePhotoPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
             ScanKaroToolId.MERGE_FILES -> {
                 mergePreselectedIds = emptySet()
                 showMergeSheet = true
@@ -433,6 +463,9 @@ fun MainShellScreen(
                         )
                     )
                 }
+                is ToolsEvent.PdfInfoLoaded -> {
+                    pdfInfoSummary = event.info
+                }
                 is ToolsEvent.ShowMessage -> {
                     val msg = when (event.key) {
                         ToolMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
@@ -441,7 +474,12 @@ fun MainShellScreen(
                         ToolMessageKey.TIMESTAMP_CREATED -> context.getString(R.string.tool_timestamp_created_msg)
                         ToolMessageKey.ID_PHOTO_CREATED -> context.getString(R.string.tool_id_photo_created_msg)
                         ToolMessageKey.MERGED_SUCCESS -> context.getString(R.string.tool_merged_msg)
+                        ToolMessageKey.SPLIT_SUCCESS -> context.getString(R.string.tool_split_success_msg, event.detail)
                         ToolMessageKey.EXTRACTED_SUCCESS -> context.getString(R.string.tool_extracted_msg)
+                        ToolMessageKey.PAGES_REMOVED -> context.getString(R.string.tool_pages_removed_msg)
+                        ToolMessageKey.PAGES_ROTATED -> context.getString(R.string.tool_pages_rotated_msg)
+                        ToolMessageKey.PAGE_NUMBERS_ADDED -> context.getString(R.string.tool_page_numbers_msg)
+                        ToolMessageKey.GRAYSCALE_APPLIED -> context.getString(R.string.tool_grayscale_applied_msg)
                         ToolMessageKey.EDIT_SAVED -> context.getString(R.string.tool_edit_saved_msg)
                         ToolMessageKey.EDIT_FAILED -> context.getString(R.string.tool_operation_failed)
                         ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
@@ -512,7 +550,7 @@ fun MainShellScreen(
                                 role = Role.Button
                             }
                             .combinedClickable(
-                                onClick = { launchDocumentScanner() },
+                                onClick = { onOpenScanStudio(ScanStudioMode.SINGLE) },
                                 onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     showQuickActionsSheet = true
@@ -571,10 +609,7 @@ fun MainShellScreen(
                                 toolsTargetCategory = ToolCategory.SCAN
                                 currentTab = MainTab.TOOLS
                             },
-                            onOpenPdfTools = {
-                                toolsTargetCategory = ToolCategory.CONVERT
-                                currentTab = MainTab.TOOLS
-                            },
+                            onOpenPdfTools = onOpenPdfTools,
                             onOpenDocument = ::openDocumentWithLockCheck,
                             onToggleSelect = homeViewModel::toggleSelection,
                             onShareDocument = { item ->
@@ -595,6 +630,7 @@ fun MainShellScreen(
                             onToggleViewMode = homeViewModel::toggleFilesViewMode,
                             onImportPdf = { dispatchTool(ScanKaroToolId.IMPORT_FILES) },
                             onImportImages = { dispatchTool(ScanKaroToolId.IMPORT_IMAGES) },
+                            onOpenDevicePdfs = { showDevicePdfSheet = true },
                             onRequestCreateFolder = { showCreateFolderDialog = true },
                             onOpenDocument = ::openDocumentWithLockCheck,
                             onToggleSelect = homeViewModel::toggleSelection,
@@ -625,7 +661,8 @@ fun MainShellScreen(
 
                         MainTab.ME -> SettingsTabContent(
                             snackbarHostState = snackbarHostState,
-                            onOpenMoreSettings = onOpenMoreSettings
+                            onOpenMoreSettings = onOpenMoreSettings,
+                            onOpenDevicePdfs = { showDevicePdfSheet = true }
                         )
                     }
                 }
@@ -666,6 +703,72 @@ fun MainShellScreen(
                 extractTargetDoc = null
                 toolsViewModel.extractPages(doc.document.id, pageIds, title)
             }
+        )
+    }
+
+    splitTargetDoc?.let { doc ->
+        SplitPdfSheet(
+            document = doc,
+            onDismiss = { splitTargetDoc = null },
+            onConfirmSplit = { groups, baseTitle ->
+                splitTargetDoc = null
+                toolsViewModel.splitDocument(doc.document.id, groups, baseTitle)
+            }
+        )
+    }
+
+    removeTargetDoc?.let { doc ->
+        RemovePagesSheet(
+            document = doc,
+            onDismiss = { removeTargetDoc = null },
+            onConfirmRemove = { pageIds ->
+                removeTargetDoc = null
+                toolsViewModel.removePages(doc.document.id, pageIds)
+            }
+        )
+    }
+
+    rotateTargetDoc?.let { doc ->
+        RotatePdfSheet(
+            document = doc,
+            onDismiss = { rotateTargetDoc = null },
+            onConfirmRotate = { pageIds, deg ->
+                rotateTargetDoc = null
+                toolsViewModel.rotatePages(doc.document.id, pageIds, deg)
+            }
+        )
+    }
+
+    pageNumberTargetDoc?.let { doc ->
+        AddPageNumbersSheet(
+            document = doc,
+            onDismiss = { pageNumberTargetDoc = null },
+            onConfirm = { pos, style ->
+                pageNumberTargetDoc = null
+                toolsViewModel.addPageNumbers(doc.document.id, pos, style)
+            }
+        )
+    }
+
+    if (showDevicePdfSheet) {
+        DevicePdfManagerSheet(
+            devicePdfs = devicePdfs,
+            isScanning = isScanningDevicePdfs,
+            onRefreshPdfs = toolsViewModel::refreshDevicePdfs,
+            onImportDevicePdf = { file ->
+                toolsViewModel.importDevicePdfFile(file, uiState.selectedFolderId)
+            },
+            onFallbackSystemPicker = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+            onDismiss = { showDevicePdfSheet = false }
+        )
+    }
+
+    pdfInfoSummary?.let { info ->
+        PdfInfoDialog(
+            info = info,
+            onDismiss = { pdfInfoSummary = null },
+            onOpenDocument = onOpenDocument,
+            onPrintDocument = { toolsViewModel.preparePrint(it) }
         )
     }
 

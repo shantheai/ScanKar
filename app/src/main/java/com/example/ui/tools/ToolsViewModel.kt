@@ -7,14 +7,19 @@ import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.CompressionLevel
 import com.example.data.model.ExportFormat
 import com.example.data.model.IdPhotoFormat
+import com.example.data.model.PageNumberPosition
+import com.example.data.model.PageNumberStyle
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.PinLockManager
+import com.example.data.storage.DevicePdfItem
+import com.example.data.storage.DevicePdfManager
 import com.example.scanner.CompressionStats
 import com.example.scanner.ExportFileResult
 import com.example.scanner.ImageBatchExportResult
 import com.example.scanner.NormalizedStroke
+import com.example.scanner.PdfInfoSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +41,7 @@ sealed interface ToolsEvent {
     data class PrintReady(val pdfFile: File, val title: String) : ToolsEvent
     data class ShareReady(val uri: Uri, val mimeType: String, val title: String) : ToolsEvent
     data class CompressionDone(val stats: CompressionStats) : ToolsEvent
+    data class PdfInfoLoaded(val info: PdfInfoSummary) : ToolsEvent
     data class ShowMessage(val key: ToolMessageKey, val detail: String = "") : ToolsEvent
 }
 
@@ -46,7 +52,12 @@ enum class ToolMessageKey {
     TIMESTAMP_CREATED,
     ID_PHOTO_CREATED,
     MERGED_SUCCESS,
+    SPLIT_SUCCESS,
     EXTRACTED_SUCCESS,
+    PAGES_REMOVED,
+    PAGES_ROTATED,
+    PAGE_NUMBERS_ADDED,
+    GRAYSCALE_APPLIED,
     EDIT_SAVED,
     EDIT_FAILED,
     WATERMARK_APPLIED,
@@ -61,17 +72,57 @@ class ToolsViewModel @Inject constructor(
     private val documentRepository: DocumentRepository,
     private val toolsRepository: DocumentToolsRepository,
     private val settingsRepository: SettingsRepository,
-    private val pinLockManager: PinLockManager
+    private val pinLockManager: PinLockManager,
+    private val devicePdfManager: DevicePdfManager
 ) : ViewModel() {
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _isScanningDevicePdfs = MutableStateFlow(false)
+    val isScanningDevicePdfs: StateFlow<Boolean> = _isScanningDevicePdfs.asStateFlow()
+
+    private val _devicePdfs = MutableStateFlow<List<DevicePdfItem>>(emptyList())
+    val devicePdfs: StateFlow<List<DevicePdfItem>> = _devicePdfs.asStateFlow()
 
     private val _estimatedDocBytes = MutableStateFlow(0L)
     val estimatedDocBytes: StateFlow<Long> = _estimatedDocBytes.asStateFlow()
 
     private val _events = MutableSharedFlow<ToolsEvent>()
     val events: SharedFlow<ToolsEvent> = _events.asSharedFlow()
+
+    fun refreshDevicePdfs() {
+        viewModelScope.launch {
+            _isScanningDevicePdfs.value = true
+            try {
+                _devicePdfs.value = devicePdfManager.scanDevicePdfs()
+            } finally {
+                _isScanningDevicePdfs.value = false
+            }
+        }
+    }
+
+    fun importDevicePdfFile(pdfFile: File, targetFolderId: Long? = null) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val settings = settingsRepository.settingsFlow.first()
+                val docId = toolsRepository.importPdfFile(
+                    pdfFile = pdfFile,
+                    defaultOcrLanguage = settings.defaultOcrLanguage,
+                    targetFolderId = targetFolderId
+                )
+                if (docId != null) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORTED))
+                    _events.emit(ToolsEvent.OpenDocument(docId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORT_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
 
     val allDocuments: StateFlow<List<DocumentWithDetails>> =
         documentRepository.observeDocuments(query = "", folderId = null)
@@ -416,4 +467,165 @@ class ToolsViewModel @Inject constructor(
             }
         }
     }
+
+    fun splitDocument(sourceDocumentId: Long, groupsOneBased: List<List<Int>>, baseTitle: String) {
+        if (groupsOneBased.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val settings = settingsRepository.settingsFlow.first()
+                val ids = toolsRepository.splitDocumentByGroups(
+                    sourceDocumentId = sourceDocumentId,
+                    pageGroupsOneBased = groupsOneBased,
+                    baseTitle = baseTitle,
+                    defaultOcrLanguage = settings.defaultOcrLanguage
+                )
+                if (ids.isNotEmpty()) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.SPLIT_SUCCESS, ids.size.toString()))
+                    _events.emit(ToolsEvent.OpenDocument(ids.first()))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun removePages(documentId: Long, pageIdsToRemove: Set<Long>) {
+        if (pageIdsToRemove.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val ok = toolsRepository.removePagesFromDocument(documentId, pageIdsToRemove)
+                if (ok) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_REMOVED))
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun rotatePages(documentId: Long, pageIds: Set<Long>, degrees: Int) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val ok = toolsRepository.rotateDocumentPages(documentId, pageIds, degrees)
+                if (ok) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_ROTATED))
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun addPageNumbers(documentId: Long, position: PageNumberPosition, style: PageNumberStyle) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val ok = toolsRepository.applyPageNumbersToDocument(documentId, position, style)
+                if (ok) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ADDED))
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun applyGrayscalePdf(documentId: Long) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val ok = toolsRepository.applyGrayscaleToDocument(documentId)
+                if (ok) {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.GRAYSCALE_APPLIED))
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun exportPdfToText(documentId: Long) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val settings = settingsRepository.settingsFlow.first()
+                val res = toolsRepository.exportPdfToText(documentId, settings.defaultOcrLanguage)
+                if (res != null) {
+                    _events.emit(ToolsEvent.ExportReady(res))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun loadPdfInfo(documentId: Long) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val info = toolsRepository.getPdfInfoSummary(documentId)
+                if (info != null) {
+                    _events.emit(ToolsEvent.PdfInfoLoaded(info))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun importImagesAsPdf(uris: List<Uri>, targetFolderId: Long? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val settings = settingsRepository.settingsFlow.first()
+                val docId = documentRepository.importScanResult(
+                    pageUris = uris,
+                    pdfUri = null,
+                    defaultOcrLanguage = settings.defaultOcrLanguage,
+                    targetFolderId = targetFolderId
+                )
+                if (docId != null) {
+                    val res = toolsRepository.exportDocumentDirect(
+                        documentId = docId,
+                        format = ExportFormat.PDF,
+                        ocrLanguage = settings.defaultOcrLanguage,
+                        organizationMode = settings.organizationModeEnabled,
+                        searchablePdf = settings.defaultSearchablePdf,
+                        pdfQuality = settings.defaultPdfQuality
+                    )
+                    if (res != null) {
+                        _events.emit(ToolsEvent.ExportReady(res))
+                    }
+                    _events.emit(ToolsEvent.OpenDocument(docId))
+                } else {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
 }
+

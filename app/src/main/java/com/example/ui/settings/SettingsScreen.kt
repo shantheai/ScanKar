@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -59,11 +60,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.ScannerCleanupMode
 import com.example.data.repository.AppSettings
+import com.example.data.storage.DevicePdfManager
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import java.util.Locale
@@ -74,11 +78,16 @@ import kotlin.math.roundToInt
 fun SettingsTabContent(
     snackbarHostState: SnackbarHostState,
     onOpenMoreSettings: () -> Unit,
+    onOpenDevicePdfs: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = ScanKaroTheme.extendedColors
+    var hasFileAccess by remember { mutableStateOf(DevicePdfManager.hasAllFilesAccess(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasFileAccess = DevicePdfManager.hasAllFilesAccess(context)
+    }
 
     var showScanSheet by remember { mutableStateOf(false) }
     var showManageDocsSheet by remember { mutableStateOf(false) }
@@ -211,6 +220,20 @@ fun SettingsTabContent(
                         subtitle = formatReadableBytes(uiState.storageStats.documentsBytes),
                         onClick = { showManageDocsSheet = true },
                         modifier = Modifier.testTag("me_row_manage_docs")
+                    )
+                    HorizontalDivider(
+                        color = ext.border.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(start = 56.dp, end = 16.dp)
+                    )
+                    MeGroupRow(
+                        icon = Icons.Default.Security,
+                        title = stringResource(R.string.settings_file_access_row),
+                        subtitle = stringResource(
+                            if (hasFileAccess) R.string.file_access_status_granted
+                            else R.string.file_access_status_not_granted
+                        ),
+                        onClick = onOpenDevicePdfs,
+                        modifier = Modifier.testTag("me_row_file_access")
                     )
                     HorizontalDivider(
                         color = ext.border.copy(alpha = 0.5f),

@@ -124,6 +124,39 @@ enum class ToolCategory {
     UTILITIES
 }
 
+enum class PageNumberPosition {
+    BOTTOM_CENTER,
+    BOTTOM_RIGHT,
+    TOP_RIGHT
+}
+
+enum class PageNumberStyle {
+    SIMPLE,
+    PAGE_PREFIX,
+    OF_TOTAL
+}
+
+enum class IdCardSubType {
+    GENERAL,
+    DRIVER_LICENSE,
+    PASSPORT
+}
+
+enum class ScanStudioMode {
+    TO_WORD,
+    TO_EXCEL,
+    SINGLE,
+    BATCH,
+    ID_CARDS,
+    QUESTION_SET,
+    BOOK,
+    WHITEBOARD,
+    SLIDES,
+    RESTORE_PHOTO,
+    TIMESTAMP,
+    SCAN_CODE
+}
+
 enum class ScanKaroToolId {
     // Scan
     SMART_SCAN,
@@ -132,6 +165,8 @@ enum class ScanKaroToolId {
     ID_PHOTO_MAKER,
     BOOK_SPLIT,
     SLIDES,
+    WHITEBOARD,
+    QUESTION_SET,
     TIMESTAMP,
     MEGA_SCAN,
     // Import
@@ -143,18 +178,27 @@ enum class ScanKaroToolId {
     TO_PPT,
     PDF_TO_IMAGES,
     PDF_TO_LONG_IMAGE,
-    // Edit
+    IMAGES_TO_PDF,
+    PDF_TO_TEXT,
+    // Edit & Organize PDF
     SIGN,
     ADD_WATERMARK,
     SMART_ERASE,
     ERASE_MARKS,
     RESTORE_PHOTO,
     MERGE_FILES,
+    SPLIT_PDF,
     EXTRACT_PDF_PAGES,
+    REMOVE_PAGES,
     REORDER_PAGES,
+    ROTATE_PDF,
+    ADD_PAGE_NUMBERS,
+    GRAYSCALE_PDF,
     LOCK_DOC,
     COMPRESS,
+    PDF_INFO,
     // Utilities
     PRINT,
     SCAN_CODE
 }
+

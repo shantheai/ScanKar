@@ -437,7 +437,7 @@
     <string name="language_system">System Default</string>
     <string name="language_english">English</string>
     <string name="language_hindi">हिंदी</string>
-    <string name="permissions_privacy_summary">ScanKaro uses the Android Photo Picker, Document Picker, and System Print Framework, so zero broad storage permissions are ever requested.</string>
+    <string name="permissions_privacy_summary">ScanKaro uses Camera permission for live scanning and optional All Files Access to browse device PDFs locally. Every feature runs 100% offline on your device.</string>
     <string name="permissions_open_app_info">Open System App Permissions</string>
 
     <!-- PIN Lock Security -->
@@ -460,4 +460,115 @@
     <string name="pin_unlock_app_title">Unlock ScanKaro</string>
     <string name="pin_unlock_app_subtitle">Enter your 4-digit PIN to continue</string>
     <string name="pin_unlock_doc_title">Unlock Document</string>
+
+    <!-- v0.0.4 Device PDFs & All Files Access -->
+    <string name="device_files_title">Device PDFs</string>
+    <string name="device_files_subtitle">Browse and manage PDFs from Downloads and other apps</string>
+    <string name="device_files_found_count">%1$d PDF(s) found on device</string>
+    <string name="device_files_search_hint">Search device PDFs…</string>
+    <string name="device_files_scanning">Scanning storage for PDF files…</string>
+    <string name="device_files_empty">No PDF files found in Downloads or Documents yet.</string>
+    <string name="file_access_prompt_title">Allow All Files Access</string>
+    <string name="file_access_prompt_desc">Grant file access so ScanKaro can directly discover, import, merge, compress, and edit PDFs saved by WhatsApp, browsers, and other apps — 100% offline.</string>
+    <string name="file_access_grant_cta">Grant All Files Access</string>
+    <string name="file_access_system_picker_cta">Browse via System Picker</string>
+    <string name="settings_file_access_row">All Files Access</string>
+    <string name="file_access_status_granted">Granted</string>
+    <string name="file_access_status_not_granted">Not enabled</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_import_pdf">Import PDF</string>
+    <string name="action_more">More</string>
+    <string name="page_number_label">Page %1$d</string>
+
+    <!-- v0.0.4 Expanded PDF Tools -->
+    <string name="tool_images_to_pdf">Images to PDF</string>
+    <string name="tool_pdf_to_text">PDF to Text</string>
+    <string name="tool_pdf_compress">PDF Compress</string>
+    <string name="tool_pdf_extract">PDF Extract</string>
+    <string name="tool_protect_pdf">Protect PDF</string>
+    <string name="tool_split_pdf">Split PDF</string>
+    <string name="tool_remove_pages">Remove Pages</string>
+    <string name="tool_rotate_pdf">Rotate PDF</string>
+    <string name="tool_page_numbers">Page Numbers</string>
+    <string name="tool_grayscale_pdf">Grayscale PDF</string>
+    <string name="tool_pdf_info">PDF Info</string>
+    <string name="tool_whiteboard">Whiteboard</string>
+    <string name="tool_question_set">Question Set</string>
+    <string name="pdf_tools_cat_manage">Manage &amp; Print</string>
+    <string name="pdf_manage_other_apps_banner">Seamlessly manage documents from other apps.</string>
+    <string name="pdf_split_subtitle">%1$s • %2$d pages</string>
+    <string name="pdf_split_mode_fixed">Every N Pages</string>
+    <string name="pdf_split_mode_range">Custom Ranges</string>
+    <string name="pdf_split_pages_per_part">Pages per split document</string>
+    <string name="pdf_split_range_label">Page ranges</string>
+    <string name="pdf_split_range_hint">Example: 1-2, 3-%1$d</string>
+    <string name="pdf_split_preview_count">Will create %1$d separate document(s)</string>
+    <string name="pdf_split_invalid_range">Enter a valid page range</string>
+    <string name="pdf_split_confirm_cta">Split Document</string>
+    <string name="pdf_remove_pages_hint">Select pages to delete permanently (at least 1 page must remain)</string>
+    <string name="pdf_remove_pages_cta">Remove %1$d Page(s)</string>
+    <string name="pdf_rotate_all_pages">All Pages (%1$d)</string>
+    <string name="pdf_rotate_pick_pages">Select Pages</string>
+    <string name="pdf_rotate_confirm_cta">Rotate %1$d°</string>
+    <string name="pdf_numbers_position_label">Position</string>
+    <string name="pdf_pos_bottom_center">Bottom Center</string>
+    <string name="pdf_pos_bottom_right">Bottom Right</string>
+    <string name="pdf_pos_top_right">Top Right</string>
+    <string name="pdf_numbers_style_label">Style</string>
+    <string name="pdf_numbers_preview">Preview badge</string>
+    <string name="pdf_numbers_confirm_cta">Stamp Page Numbers</string>
+    <string name="pdf_info_pages">Pages</string>
+    <string name="pdf_info_size">Document size</string>
+    <string name="pdf_info_resolution">Resolution</string>
+    <string name="pdf_info_words">OCR words</string>
+    <string name="pdf_info_protection">Protection</string>
+    <string name="pdf_info_unlocked">Unlocked</string>
+    <string name="pdf_info_updated">Last updated</string>
+    <string name="tool_split_success_msg">Split into %1$s document(s)</string>
+    <string name="tool_pages_removed_msg">Selected pages removed</string>
+    <string name="tool_pages_rotated_msg">Pages rotated cleanly</string>
+    <string name="tool_page_numbers_msg">Page numbers stamped</string>
+    <string name="tool_grayscale_applied_msg">Print-ready grayscale applied</string>
+
+    <!-- v0.0.4 Live CameraX Scan Studio -->
+    <string name="scan_mode_single">Single</string>
+    <string name="scan_mode_batch">Batch</string>
+    <string name="scan_all_features_title">All Features</string>
+    <string name="scan_all_cat_documents">Scan Documents</string>
+    <string name="scan_all_cat_convert">Convert Formats</string>
+    <string name="scan_all_cat_doc_tools">Doc Tools</string>
+    <string name="scan_all_cat_enhance">Enhance Images</string>
+    <string name="scan_all_cat_screens">Capture Screens</string>
+    <string name="scan_cd_flash">Toggle flash</string>
+    <string name="scan_cd_enhance">Toggle auto enhance</string>
+    <string name="scan_show_grid">Show grid overlay</string>
+    <string name="scan_hide_grid">Hide grid overlay</string>
+    <string name="scan_use_auto_crop">Smart Auto-Crop Scanner</string>
+    <string name="scan_discard_last_page">Discard last captured page</string>
+    <string name="scan_batch_done">Done (%1$d)</string>
+    <string name="scan_import_images_short">Images</string>
+    <string name="scan_import_files_short">Files</string>
+    <string name="scan_capture_failed">Could not capture photo. Please try again.</string>
+    <string name="scan_id_front_saved_next_back">Front side captured — now scan the back side</string>
+    <string name="scan_hint_book">Align book spine along the center guide</string>
+    <string name="scan_hint_id_front">Step 1/2: Align front side of ID card</string>
+    <string name="scan_hint_id_back">Step 2/2: Flip and align back side</string>
+    <string name="scan_hint_whiteboard">Whiteboard glare-reduction mode</string>
+    <string name="scan_hint_slides">Slide projection capture mode</string>
+    <string name="scan_hint_question_set">Frame numbered questions to group into a study sheet</string>
+    <string name="scan_hint_code">Center QR code or barcode inside frame</string>
+    <string name="scan_hint_to_word">Capture page to convert directly to Word (.docx)</string>
+    <string name="scan_hint_to_excel">Capture table to convert directly to Excel (.xlsx)</string>
+    <string name="scan_hint_restore">Restore clarity on faded or old photos</string>
+    <string name="scan_hint_timestamp">Stamps date and time automatically</string>
+    <string name="scan_hint_batch">Batch mode: capture multiple pages, then tap Done</string>
+    <string name="id_type_general">General</string>
+    <string name="id_type_driver_license">Driver License</string>
+    <string name="id_type_passport">Passport</string>
+    <string name="scan_camera_permission_title">Camera Access Needed</string>
+    <string name="scan_camera_permission_desc">Allow camera access to scan documents in Single, Batch, ID Card, Book, and Whiteboard modes.</string>
+    <string name="scan_grant_camera_cta">Allow Camera</string>
+    <string name="scan_camera_unavailable_title">Camera Unavailable</string>
+    <string name="scan_camera_unavailable_desc">Unable to open the camera on this device. You can still import photos or PDF files below.</string>
 </resources>
+

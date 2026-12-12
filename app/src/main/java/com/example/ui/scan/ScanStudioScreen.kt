@@ -1,0 +1,824 @@
+package com.example.ui.scan
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FlashAuto
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.IdCardSubType
+import com.example.data.model.ScanStudioMode
+import com.example.data.model.ScannerCleanupMode
+import com.example.scanner.ShareIntentHelper
+import com.example.ui.common.BarcodeResultsBottomSheet
+import kotlinx.coroutines.launch
+
+@Composable
+fun ScanStudioScreen(
+    initialModeName: String = ScanStudioMode.SINGLE.name,
+    onNavigateBack: () -> Unit,
+    onOpenDocument: (Long) -> Unit,
+    viewModel: ScanStudioViewModel = hiltViewModel()
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val sessionFiles by viewModel.sessionFiles.collectAsStateWithLifecycle()
+    val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+    val barcodeResults by viewModel.barcodeResults.collectAsStateWithLifecycle()
+
+    val startMode = remember(initialModeName) {
+        ScanStudioMode.entries.firstOrNull { it.name == initialModeName } ?: ScanStudioMode.SINGLE
+    }
+
+    var activeMode by rememberSaveable { mutableStateOf(startMode) }
+    var idCardSubType by rememberSaveable { mutableStateOf(IdCardSubType.GENERAL) }
+    var flashMode by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
+    var autoEnhance by rememberSaveable { mutableStateOf(true) }
+    var hdEnabled by rememberSaveable { mutableStateOf(true) }
+    var showGrid by rememberSaveable { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showAllFeatures by remember { mutableStateOf(false) }
+    var isTakingPhoto by remember { mutableStateOf(false) }
+    var cameraBindError by remember { mutableStateOf(false) }
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importGalleryImages(uris)
+    }
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importPdfUri(uri)
+    }
+
+    val mlKitScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val payload = viewModel.scannerManager.parseActivityResult(result.data)
+            if (payload != null) {
+                viewModel.importMlKitPayload(payload)
+            }
+        }
+    }
+
+    val imageCaptureRef = remember { mutableStateOf<ImageCapture?>(null) }
+    val modeListState = rememberLazyListState()
+    val allModes = remember { ScanStudioMode.entries }
+
+    LaunchedEffect(activeMode) {
+        val idx = allModes.indexOf(activeMode).coerceAtLeast(0)
+        modeListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+        if (activeMode != ScanStudioMode.BATCH && activeMode != ScanStudioMode.ID_CARDS) {
+            viewModel.clearSession()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is ScanStudioEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is ScanStudioEvent.ExportReady -> {
+                    ShareIntentHelper.openExportedFile(context, event.result.shareUri, event.result.mimeType)
+                    onOpenDocument(event.documentId)
+                }
+                is ScanStudioEvent.ShowMessage -> {
+                    val msg = when (event.key) {
+                        ScanStudioMessageKey.CAPTURE_FAILED -> context.getString(R.string.scan_capture_failed)
+                        ScanStudioMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
+                        ScanStudioMessageKey.ID_FRONT_CAPTURED -> context.getString(R.string.scan_id_front_saved_next_back)
+                        ScanStudioMessageKey.SAVE_FAILED -> context.getString(R.string.home_scan_failed)
+                        ScanStudioMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
+                        ScanStudioMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
+                    }
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = showAllFeatures) {
+        showAllFeatures = false
+    }
+
+    fun triggerShutterCapture() {
+        val capture = imageCaptureRef.value ?: return
+        if (isTakingPhoto || isProcessing) return
+        isTakingPhoto = true
+        capture.flashMode = flashMode
+        val outputFile = viewModel.createCaptureTempFile()
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+        capture.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    isTakingPhoto = false
+                    viewModel.onPhotoCaptured(
+                        capturedFile = outputFile,
+                        mode = activeMode,
+                        idCardSubType = idCardSubType,
+                        autoEnhance = autoEnhance
+                    )
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isTakingPhoto = false
+                    runCatching { outputFile.delete() }
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.scan_capture_failed))
+                    }
+                }
+            }
+        )
+    }
+
+    fun launchMlKitAutoCrop() {
+        if (activity == null) return
+        scope.launch {
+            try {
+                val sender = viewModel.scannerManager.getStartScanIntentSender(
+                    activity = activity,
+                    allowGalleryImport = true,
+                    pageLimit = if (activeMode == ScanStudioMode.BATCH) 30 else 10,
+                    cleanupMode = ScannerCleanupMode.FULL
+                )
+                mlKitScannerLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            } catch (_: Exception) {
+                snackbarHostState.showSnackbar(context.getString(R.string.scanner_fallback_dialog_message))
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = Color.Black,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { _ ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top Control Bar: Close | Flash | Auto-Enhance | HD | More
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = {
+                            viewModel.clearSession()
+                            onNavigateBack()
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("scan_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            flashMode = when (flashMode) {
+                                ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                                ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                                else -> ImageCapture.FLASH_MODE_AUTO
+                            }
+                            imageCaptureRef.value?.flashMode = flashMode
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("scan_flash_btn")
+                    ) {
+                        Icon(
+                            imageVector = when (flashMode) {
+                                ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                                ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
+                                else -> Icons.Default.FlashAuto
+                            },
+                            contentDescription = stringResource(R.string.scan_cd_flash),
+                            tint = if (flashMode == ImageCapture.FLASH_MODE_ON) MaterialTheme.colorScheme.primary else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { autoEnhance = !autoEnhance },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("scan_enhance_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = stringResource(R.string.scan_cd_enhance),
+                            tint = if (autoEnhance) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f)
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (hdEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { hdEnabled = !hdEnabled }
+                            .padding(horizontal = 2.dp)
+                            .testTag("scan_hd_toggle")
+                    ) {
+                        Text(
+                            text = "HD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hdEnabled) MaterialTheme.colorScheme.primary else Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showMoreMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("scan_more_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = stringResource(R.string.action_more),
+                                tint = Color.White
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (showGrid) R.string.scan_hide_grid else R.string.scan_show_grid
+                                        )
+                                    )
+                                },
+                                onClick = {
+                                    showGrid = !showGrid
+                                    showMoreMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.scan_use_auto_crop)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    launchMlKitAutoCrop()
+                                }
+                            )
+                            if (sessionFiles.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.scan_discard_last_page)) },
+                                    onClick = {
+                                        viewModel.removeLastCaptured()
+                                        showMoreMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Live CameraX Preview Area + Mode Overlays
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF101316))
+                ) {
+                    if (hasCameraPermission && !cameraBindError) {
+                        CameraPreviewSurface(
+                            hdEnabled = hdEnabled,
+                            flashMode = flashMode,
+                            onImageCaptureReady = { imageCaptureRef.value = it },
+                            onBindFailed = { cameraBindError = true }
+                        )
+
+                        ModeGuidanceOverlay(
+                            mode = activeMode,
+                            showGrid = showGrid,
+                            idCardSubType = idCardSubType,
+                            capturedIdSideCount = if (activeMode == ScanStudioMode.ID_CARDS) sessionFiles.size else 0,
+                            onSelectIdCardSubType = { idCardSubType = it }
+                        )
+                    } else {
+                        CameraPermissionOrUnavailableCard(
+                            permissionMissing = !hasCameraPermission,
+                            onRequestPermission = {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            onImportImages = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onImportFiles = { pdfImportLauncher.launch(arrayOf("application/pdf")) }
+                        )
+                    }
+
+                    if (isProcessing || isTakingPhoto) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+
+                // Swipeable Horizontal Mode Switcher Bar
+                LazyRow(
+                    state = modeListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp)
+                ) {
+                    itemsIndexed(allModes, key = { _, m -> m.name }) { _, mode ->
+                        val selected = mode == activeMode
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { activeMode = mode }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("scan_mode_tab_${mode.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(24.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(scanModeLabelRes(mode)),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFFB5BDC4)
+                            )
+                        }
+                    }
+                }
+
+                // Bottom Shutter Bar: All Features | Shutter | Import Images & Files (or Batch Done)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Left slot: All Features button (always accessible!)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(86.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showAllFeatures = true }
+                            .padding(vertical = 6.dp)
+                            .testTag("scan_all_features_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Apps,
+                            contentDescription = stringResource(R.string.scan_all_features_title),
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.scan_all_features_title),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Center slot: Large Shutter Button with Teal outer ring
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .border(4.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .clickable(enabled = hasCameraPermission && !cameraBindError && !isTakingPhoto && !isProcessing) {
+                                triggerShutterCapture()
+                            }
+                            .padding(7.dp)
+                            .testTag("scan_shutter_btn")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(Color.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (activeMode == ScanStudioMode.BATCH && sessionFiles.isNotEmpty()) {
+                                Text(
+                                    text = "+${sessionFiles.size}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black
+                                )
+                            }
+                        }
+                    }
+
+                    // Right slot: Batch "Done (N)" thumbnail CTA OR Import Images + Import Files
+                    if (activeMode == ScanStudioMode.BATCH && sessionFiles.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable(enabled = !isProcessing) {
+                                    viewModel.finishBatchSession(autoEnhance = autoEnhance)
+                                }
+                                .testTag("scan_batch_done_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AsyncImage(
+                                    model = sessionFiles.last(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                Text(
+                                    text = stringResource(R.string.scan_batch_done, sessionFiles.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompactBottomAction(
+                                icon = Icons.Default.Image,
+                                label = stringResource(R.string.scan_import_images_short),
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                tag = "scan_import_images_btn"
+                            )
+                            CompactBottomAction(
+                                icon = Icons.Default.FileOpen,
+                                label = stringResource(R.string.scan_import_files_short),
+                                onClick = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                                tag = "scan_import_files_btn"
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showAllFeatures) {
+                AllFeaturesOverlay(
+                    activeMode = activeMode,
+                    onSelectMode = { selected -> activeMode = selected },
+                    onDismiss = { showAllFeatures = false }
+                )
+            }
+        }
+    }
+
+    barcodeResults?.let { detections ->
+        BarcodeResultsBottomSheet(
+            detections = detections,
+            onDismiss = viewModel::dismissBarcodeResults
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            // CameraX lifecycle binding automatically releases hardware when leaving screen.
+        }
+    }
+}
+
+@Composable
+private fun CameraPreviewSurface(
+    hdEnabled: Boolean,
+    flashMode: Int,
+    onImageCaptureReady: (ImageCapture) -> Unit,
+    onBindFailed: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    LaunchedEffect(hdEnabled) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        cameraProviderFuture.addListener(
+            {
+                try {
+                    val provider = cameraProviderFuture.get()
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(
+                            if (hdEnabled) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                            else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                        )
+                        .setFlashMode(flashMode)
+                        .build()
+
+                    provider.unbindAll()
+                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    onImageCaptureReady(capture)
+                } catch (_: Exception) {
+                    onBindFailed()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun CompactBottomAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .testTag(tag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = Color.White,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun CameraPermissionOrUnavailableCard(
+    permissionMissing: Boolean,
+    onRequestPermission: () -> Unit,
+    onImportImages: () -> Unit,
+    onImportFiles: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.CameraAlt,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(48.dp)
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = stringResource(
+                if (permissionMissing) R.string.scan_camera_permission_title
+                else R.string.scan_camera_unavailable_title
+            ),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(
+                if (permissionMissing) R.string.scan_camera_permission_desc
+                else R.string.scan_camera_unavailable_desc
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFFB5BDC4),
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        if (permissionMissing) {
+            Button(
+                onClick = onRequestPermission,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("scan_grant_camera_btn")
+            ) {
+                Text(stringResource(R.string.scan_grant_camera_cta))
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onImportImages,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(stringResource(R.string.scan_import_images_short))
+            }
+            OutlinedButton(
+                onClick = onImportFiles,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(stringResource(R.string.scan_import_files_short))
+            }
+        }
+    }
+}
+
+private fun scanModeLabelRes(mode: ScanStudioMode): Int = when (mode) {
+    ScanStudioMode.TO_WORD -> R.string.tool_to_word
+    ScanStudioMode.TO_EXCEL -> R.string.tool_to_excel
+    ScanStudioMode.SINGLE -> R.string.scan_mode_single
+    ScanStudioMode.BATCH -> R.string.scan_mode_batch
+    ScanStudioMode.ID_CARDS -> R.string.tool_id_cards
+    ScanStudioMode.QUESTION_SET -> R.string.tool_question_set
+    ScanStudioMode.BOOK -> R.string.tool_book
+    ScanStudioMode.WHITEBOARD -> R.string.tool_whiteboard
+    ScanStudioMode.SLIDES -> R.string.tool_slides
+    ScanStudioMode.RESTORE_PHOTO -> R.string.tool_restore_photo
+    ScanStudioMode.TIMESTAMP -> R.string.tool_timestamp
+    ScanStudioMode.SCAN_CODE -> R.string.tool_scan_code
+}

@@ -28,25 +28,35 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CallMerge
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FilterFrames
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Portrait
+import androidx.compose.material.icons.filled.PresentToAll
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -112,6 +122,8 @@ fun ToolsTabContent(
                     ToolGridItem(ScanKaroToolId.ID_PHOTO_MAKER, R.string.tool_id_photo_maker, Icons.Default.Portrait, ext.badgeCyanBg, ext.badgeCyanFg),
                     ToolGridItem(ScanKaroToolId.BOOK_SPLIT, R.string.tool_book, Icons.AutoMirrored.Filled.MenuBook, ext.badgeTealBg, ext.badgeTealFg),
                     ToolGridItem(ScanKaroToolId.SLIDES, R.string.tool_slides, Icons.Default.FilterFrames, ext.badgeAmberBg, ext.badgeAmberFg),
+                    ToolGridItem(ScanKaroToolId.WHITEBOARD, R.string.tool_whiteboard, Icons.Default.PresentToAll, ext.badgeTealBg, ext.badgeTealFg),
+                    ToolGridItem(ScanKaroToolId.QUESTION_SET, R.string.tool_question_set, Icons.Default.Quiz, ext.badgeBlueBg, ext.badgeBlueFg),
                     ToolGridItem(ScanKaroToolId.TIMESTAMP, R.string.tool_timestamp, Icons.Default.AccessTime, ext.badgeCyanBg, ext.badgeCyanFg),
                     ToolGridItem(ScanKaroToolId.MEGA_SCAN, R.string.tool_mega_scan, Icons.Default.BurstMode, ext.badgeBlueBg, ext.badgeBlueFg)
                 )
@@ -132,7 +144,9 @@ fun ToolsTabContent(
                     ToolGridItem(ScanKaroToolId.TO_EXCEL, R.string.tool_to_excel, Icons.Default.TableChart, ext.badgeTealBg, ext.badgeTealFg),
                     ToolGridItem(ScanKaroToolId.TO_PPT, R.string.tool_to_ppt, Icons.Default.Slideshow, ext.badgeAmberBg, ext.badgeAmberFg),
                     ToolGridItem(ScanKaroToolId.PDF_TO_IMAGES, R.string.tool_pdf_to_images, Icons.Default.PhotoLibrary, ext.badgeCoralBg, ext.badgeCoralFg),
-                    ToolGridItem(ScanKaroToolId.PDF_TO_LONG_IMAGE, R.string.tool_pdf_to_long_image, Icons.Default.ViewStream, ext.badgeCoralBg, ext.badgeCoralFg)
+                    ToolGridItem(ScanKaroToolId.PDF_TO_LONG_IMAGE, R.string.tool_pdf_to_long_image, Icons.Default.ViewStream, ext.badgeCoralBg, ext.badgeCoralFg),
+                    ToolGridItem(ScanKaroToolId.IMAGES_TO_PDF, R.string.tool_images_to_pdf, Icons.Default.PictureAsPdf, ext.badgeCoralBg, ext.badgeCoralFg),
+                    ToolGridItem(ScanKaroToolId.PDF_TO_TEXT, R.string.tool_pdf_to_text, Icons.Default.TextSnippet, ext.badgeBlueBg, ext.badgeBlueFg)
                 )
             ),
             ToolSectionSpec(
@@ -145,8 +159,13 @@ fun ToolsTabContent(
                     ToolGridItem(ScanKaroToolId.ERASE_MARKS, R.string.tool_erase_marks, Icons.Default.CleaningServices, ext.badgeBlueBg, ext.badgeBlueFg),
                     ToolGridItem(ScanKaroToolId.RESTORE_PHOTO, R.string.tool_restore_photo, Icons.Default.Restore, ext.badgeCoralBg, ext.badgeCoralFg),
                     ToolGridItem(ScanKaroToolId.MERGE_FILES, R.string.tool_merge_files, Icons.Default.CallMerge, ext.badgeCyanBg, ext.badgeCyanFg),
+                    ToolGridItem(ScanKaroToolId.SPLIT_PDF, R.string.tool_split_pdf, Icons.Default.CallSplit, ext.badgeAmberBg, ext.badgeAmberFg),
                     ToolGridItem(ScanKaroToolId.EXTRACT_PDF_PAGES, R.string.tool_extract_pdf_pages, Icons.Default.ContentCut, ext.badgeBlueBg, ext.badgeBlueFg),
+                    ToolGridItem(ScanKaroToolId.REMOVE_PAGES, R.string.tool_remove_pages, Icons.Default.DeleteSweep, ext.badgeCoralBg, ext.badgeCoralFg),
                     ToolGridItem(ScanKaroToolId.REORDER_PAGES, R.string.tool_reorder_pages, Icons.Default.SwapVert, ext.badgeBlueBg, ext.badgeBlueFg),
+                    ToolGridItem(ScanKaroToolId.ROTATE_PDF, R.string.tool_rotate_pdf, Icons.Default.RotateRight, ext.badgeCyanBg, ext.badgeCyanFg),
+                    ToolGridItem(ScanKaroToolId.ADD_PAGE_NUMBERS, R.string.tool_page_numbers, Icons.Default.FormatListNumbered, ext.badgeBlueBg, ext.badgeBlueFg),
+                    ToolGridItem(ScanKaroToolId.GRAYSCALE_PDF, R.string.tool_grayscale_pdf, Icons.Default.Contrast, ext.surfacePill, onSurfaceColor),
                     ToolGridItem(ScanKaroToolId.LOCK_DOC, R.string.tool_lock, Icons.Default.Lock, ext.badgeTealBg, ext.badgeTealFg),
                     ToolGridItem(ScanKaroToolId.COMPRESS, R.string.tool_compress, Icons.Default.Compress, ext.badgeBlueBg, ext.badgeBlueFg)
                 )
@@ -155,6 +174,7 @@ fun ToolsTabContent(
                 category = ToolCategory.UTILITIES,
                 titleRes = R.string.tools_cat_utilities,
                 tools = listOf(
+                    ToolGridItem(ScanKaroToolId.PDF_INFO, R.string.tool_pdf_info, Icons.Default.Info, ext.badgeCyanBg, ext.badgeCyanFg),
                     ToolGridItem(ScanKaroToolId.PRINT, R.string.tool_print, Icons.Default.Print, ext.surfacePill, onSurfaceColor),
                     ToolGridItem(ScanKaroToolId.SCAN_CODE, R.string.tool_scan_code, Icons.Default.QrCodeScanner, ext.badgeTealBg, ext.badgeTealFg)
                 )
