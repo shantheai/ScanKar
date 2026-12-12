@@ -1,0 +1,761 @@
+package com.example.ui.scan
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.scanner.NormalizedCropRect
+import com.example.scanner.ScanFilterEngine
+import com.example.scanner.ScanPageFilter
+import com.example.scanner.ScanReviewMath
+import kotlinx.coroutines.launch
+
+private val ReviewBackgroundDark = Color(0xFF141618)
+private val ReviewToolbarBg = Color(0xFF1B1F23)
+
+private enum class ReviewBottomPanelMode {
+    PRIMARY,
+    FILTER,
+    CROP
+}
+
+@Composable
+fun ScanReviewScreen(
+    pages: List<CapturedReviewPage>,
+    initialPageIndex: Int,
+    documentTitle: String,
+    isSaving: Boolean,
+    filterEngine: ScanFilterEngine,
+    snackbarHostState: SnackbarHostState,
+    onNavigateBackToCamera: () -> Unit,
+    onAddPage: () -> Unit,
+    onRetakePage: (Int) -> Unit,
+    onDeletePage: (Int) -> Unit,
+    onRotatePageLeft: (Int) -> Unit,
+    onUpdatePageFilter: (Int, ScanPageFilter, Float, Float) -> Unit,
+    onApplyFilterToAll: (ScanPageFilter, Float, Float) -> Unit,
+    onUpdatePageCrop: (Int, NormalizedCropRect) -> Unit,
+    onUpdateTitle: (String) -> Unit,
+    onConfirmSave: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val safeInitial = initialPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(
+        initialPage = safeInitial,
+        pageCount = { pages.size + 1 } // Final slot is the dashed "Add Page" card
+    )
+
+    var bottomMode by remember { mutableStateOf(ReviewBottomPanelMode.PRIMARY) }
+    var isComparingOriginal by remember { mutableStateOf(false) }
+    var applyFilterToAll by remember { mutableStateOf(false) }
+    var showAdjustSliders by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var draftCropRect by remember { mutableStateOf(NormalizedCropRect.FULL) }
+
+    val currentPagerIndex = pagerState.currentPage
+    val isAddPageCard = currentPagerIndex >= pages.size
+    val activePage = if (!isAddPageCard && currentPagerIndex in pages.indices) pages[currentPagerIndex] else null
+
+    LaunchedEffect(initialPageIndex, pages.size) {
+        val target = initialPageIndex.coerceIn(0, pages.size)
+        if (pagerState.currentPage != target && pages.isNotEmpty() && pagerState.currentPage >= pages.size) {
+            pagerState.scrollToPage(target.coerceAtMost(pages.lastIndex))
+        }
+    }
+
+    // Reset sub-panels cleanly when swiping between pages
+    LaunchedEffect(currentPagerIndex) {
+        isComparingOriginal = false
+        if (isAddPageCard && bottomMode != ReviewBottomPanelMode.PRIMARY) {
+            bottomMode = ReviewBottomPanelMode.PRIMARY
+            showAdjustSliders = false
+        }
+    }
+
+    // Render miniature filter thumbnails once per active page geometry when Filter panel is open
+    val filterThumbnails by produceState<Map<ScanPageFilter, Bitmap>>(
+        initialValue = emptyMap(),
+        key1 = activePage?.id,
+        key2 = activePage?.rotationDegrees,
+        key3 = activePage?.cropRect
+    ) {
+        val page = activePage
+        value = if (page != null) {
+            filterEngine.renderFilterThumbnails(
+                originalFile = page.originalFile,
+                rotationDegrees = page.rotationDegrees,
+                cropRect = page.cropRect,
+                thumbSizePx = 180
+            )
+        } else {
+            emptyMap()
+        }
+    }
+
+    // Uncropped rotated bitmap specifically for interactive Crop mode
+    val cropSourceBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = bottomMode == ReviewBottomPanelMode.CROP,
+        key2 = activePage?.id,
+        key3 = activePage?.rotationDegrees
+    ) {
+        val page = activePage
+        value = if (bottomMode == ReviewBottomPanelMode.CROP && page != null) {
+            filterEngine.renderPreviewBitmap(
+                originalFile = page.originalFile,
+                rotationDegrees = page.rotationDegrees,
+                cropRect = NormalizedCropRect.FULL,
+                filter = page.filter,
+                brightness = page.brightness,
+                contrast = page.contrast,
+                maxEdgePx = 1280
+            )
+        } else {
+            null
+        }
+    }
+
+    BackHandler(enabled = !isSaving) {
+        if (bottomMode != ReviewBottomPanelMode.PRIMARY) {
+            bottomMode = ReviewBottomPanelMode.PRIMARY
+            showAdjustSliders = false
+        } else {
+            onNavigateBackToCamera()
+        }
+    }
+
+    Scaffold(
+        containerColor = ReviewBackgroundDark,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { _ ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReviewBackgroundDark)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top Bar: Back arrow + Editable Dashed-Underline Document Title
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (bottomMode != ReviewBottomPanelMode.PRIMARY) {
+                                bottomMode = ReviewBottomPanelMode.PRIMARY
+                                showAdjustSliders = false
+                            } else {
+                                onNavigateBackToCamera()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("review_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = Color.White
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    // Editable title with dashed underline matching screenshots
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isSaving) { showRenameDialog = true }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                            .testTag("review_title_btn")
+                    ) {
+                        Text(
+                            text = documentTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth(0.88f)
+                                .height(2.dp)
+                        ) {
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.55f),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, 0f),
+                                strokeWidth = 1.2.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                            )
+                        }
+                    }
+                }
+
+                // Center Workspace: Interactive Crop Canvas OR Swipeable Page Pager + Add Page Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (bottomMode == ReviewBottomPanelMode.CROP && cropSourceBitmap != null) {
+                        val bmp = cropSourceBitmap!!
+                        val aspect = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.45f, 1.8f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp, vertical = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ReviewCropEditorOverlay(
+                                bitmap = bmp,
+                                cropRect = draftCropRect,
+                                onCropRectChange = { draftCropRect = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+                            )
+                        }
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            contentPadding = PaddingValues(horizontal = 36.dp),
+                            pageSpacing = 16.dp,
+                            userScrollEnabled = bottomMode == ReviewBottomPanelMode.PRIMARY,
+                            modifier = Modifier.fillMaxSize()
+                        ) { pageIdx ->
+                            if (pageIdx < pages.size) {
+                                val page = pages[pageIdx]
+                                val isCurrent = pageIdx == currentPagerIndex
+                                ReviewPageCard(
+                                    page = page,
+                                    filterEngine = filterEngine,
+                                    showOriginalCompare = isCurrent && isComparingOriginal,
+                                    onToggleCompare = {
+                                        if (isCurrent) isComparingOriginal = !isComparingOriginal
+                                    },
+                                    onDelete = { onDeletePage(pageIdx) }
+                                )
+                            } else {
+                                AddPageDashedCard(onClick = onAddPage)
+                            }
+                        }
+                    }
+                }
+
+                // Page Stepper Row: <  1/N  > (hidden during Filter/Crop sub-panels just like Screenshot 4!)
+                if (bottomMode == ReviewBottomPanelMode.PRIMARY) {
+                    val displayedNumber = (currentPagerIndex + 1).coerceAtMost(pages.size)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        val canPrev = currentPagerIndex > 0
+                        val canNext = currentPagerIndex < pages.size
+
+                        StepperCircleButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            enabled = canPrev,
+                            contentDescription = stringResource(R.string.review_prev_page_cd),
+                            onClick = {
+                                scope.launch {
+                                    pagerState.animateScrollToPage((currentPagerIndex - 1).coerceAtLeast(0))
+                                }
+                            },
+                            tag = "review_prev_page_btn"
+                        )
+
+                        Text(
+                            text = "$displayedNumber/${pages.size}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color(0xFFD0D6DC),
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+
+                        StepperCircleButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            enabled = canNext,
+                            contentDescription = stringResource(R.string.review_next_page_cd),
+                            onClick = {
+                                scope.launch {
+                                    pagerState.animateScrollToPage((currentPagerIndex + 1).coerceAtMost(pages.size))
+                                }
+                            },
+                            tag = "review_next_page_btn"
+                        )
+                    }
+                }
+
+                // Bottom Studio Toolbar / Filter Strip / Crop Controls
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ReviewToolbarBg)
+                        .navigationBarsPadding()
+                ) {
+                    AnimatedContent(
+                        targetState = bottomMode,
+                        label = "review_bottom_panel"
+                    ) { panel ->
+                        when (panel) {
+                            ReviewBottomPanelMode.PRIMARY -> {
+                                ReviewPrimaryBottomBar(
+                                    pageActionsEnabled = activePage != null,
+                                    isSaving = isSaving,
+                                    onRetake = {
+                                        if (activePage != null) onRetakePage(currentPagerIndex)
+                                    },
+                                    onRotateLeft = {
+                                        if (activePage != null) onRotatePageLeft(currentPagerIndex)
+                                    },
+                                    onOpenFilter = {
+                                        if (activePage != null) {
+                                            bottomMode = ReviewBottomPanelMode.FILTER
+                                        }
+                                    },
+                                    onOpenCrop = {
+                                        if (activePage != null) {
+                                            draftCropRect = activePage.cropRect
+                                            bottomMode = ReviewBottomPanelMode.CROP
+                                        }
+                                    },
+                                    onConfirmSave = onConfirmSave
+                                )
+                            }
+
+                            ReviewBottomPanelMode.FILTER -> {
+                                val page = activePage
+                                if (page != null) {
+                                    ReviewFilterStudioPanel(
+                                        selectedFilter = page.filter,
+                                        brightness = page.brightness,
+                                        contrast = page.contrast,
+                                        applyToAll = applyFilterToAll,
+                                        showAdjustSliders = showAdjustSliders,
+                                        thumbnails = filterThumbnails,
+                                        onSelectFilter = { preset ->
+                                            onUpdatePageFilter(
+                                                currentPagerIndex,
+                                                preset,
+                                                page.brightness,
+                                                page.contrast
+                                            )
+                                        },
+                                        onToggleAdjustSliders = { showAdjustSliders = !showAdjustSliders },
+                                        onBrightnessChange = { newB ->
+                                            onUpdatePageFilter(
+                                                currentPagerIndex,
+                                                page.filter,
+                                                newB,
+                                                page.contrast
+                                            )
+                                        },
+                                        onContrastChange = { newC ->
+                                            onUpdatePageFilter(
+                                                currentPagerIndex,
+                                                page.filter,
+                                                page.brightness,
+                                                newC
+                                            )
+                                        },
+                                        onResetAdjustments = {
+                                            onUpdatePageFilter(
+                                                currentPagerIndex,
+                                                page.filter,
+                                                ScanReviewMath.DEFAULT_BRIGHTNESS,
+                                                ScanReviewMath.DEFAULT_CONTRAST
+                                            )
+                                        },
+                                        onToggleApplyToAll = { applyFilterToAll = !applyFilterToAll },
+                                        onConfirmFilter = {
+                                            if (applyFilterToAll) {
+                                                onApplyFilterToAll(page.filter, page.brightness, page.contrast)
+                                            }
+                                            showAdjustSliders = false
+                                            bottomMode = ReviewBottomPanelMode.PRIMARY
+                                        }
+                                    )
+                                }
+                            }
+
+                            ReviewBottomPanelMode.CROP -> {
+                                ReviewCropBottomBar(
+                                    onCancel = {
+                                        bottomMode = ReviewBottomPanelMode.PRIMARY
+                                    },
+                                    onReset = {
+                                        draftCropRect = NormalizedCropRect.FULL
+                                    },
+                                    onConfirmCrop = {
+                                        if (activePage != null) {
+                                            onUpdatePageCrop(currentPagerIndex, draftCropRect)
+                                        }
+                                        bottomMode = ReviewBottomPanelMode.PRIMARY
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isSaving) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.review_saving_pages),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showRenameDialog) {
+        var titleDraft by remember(documentTitle) { mutableStateOf(documentTitle) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(stringResource(R.string.review_rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.action_rename)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("review_rename_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateTitle(titleDraft)
+                        showRenameDialog = false
+                    },
+                    modifier = Modifier.testTag("review_rename_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReviewPageCard(
+    page: CapturedReviewPage,
+    filterEngine: ScanFilterEngine,
+    showOriginalCompare: Boolean,
+    onToggleCompare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val teal = MaterialTheme.colorScheme.primary
+    val previewBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = page,
+        key2 = showOriginalCompare
+    ) {
+        value = filterEngine.renderPreviewBitmap(
+            originalFile = page.originalFile,
+            rotationDegrees = page.rotationDegrees,
+            cropRect = page.cropRect,
+            filter = if (showOriginalCompare) ScanPageFilter.ORIGINAL else page.filter,
+            brightness = if (showOriginalCompare) ScanReviewMath.DEFAULT_BRIGHTNESS else page.brightness,
+            contrast = if (showOriginalCompare) ScanReviewMath.DEFAULT_CONTRAST else page.contrast,
+            maxEdgePx = 1280
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // Top-right Compare pill directly above the page (matches Screenshots 3 & 4)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (showOriginalCompare) teal else Color(0xFF34383E).copy(alpha = 0.88f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onToggleCompare)
+                    .testTag("review_compare_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Compare,
+                        contentDescription = stringResource(R.string.review_action_compare),
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(
+                            if (showOriginalCompare) R.string.filter_preset_original
+                            else R.string.review_action_compare
+                        ),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // Page Image Frame + Top-Left Circular Delete Icon
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF1D2024))
+            ) {
+                val bmp = previewBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = stringResource(R.string.review_page_preview_cd),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AsyncImage(
+                        model = page.originalFile,
+                        contentDescription = stringResource(R.string.review_page_preview_cd),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            // Translucent circular Trash button on top-left corner (matches Screenshots 3 & 4)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete)
+                    .testTag("review_delete_page_btn")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD5D9DF).copy(alpha = 0.86f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = Color(0xFF181B1F),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddPageDashedCard(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 22.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF1A1D20))
+            .clickable(onClick = onClick)
+            .testTag("review_add_page_card"),
+        contentAlignment = Alignment.Center
+    ) {
+        // Dashed border + solid crisp white corner brackets matching Screenshot 2
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 1.4.dp.toPx()
+            val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+            drawRect(
+                color = Color.White.copy(alpha = 0.45f),
+                topLeft = Offset(stroke, stroke),
+                size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                style = Stroke(width = stroke, pathEffect = dash)
+            )
+
+            val bracketLen = 20.dp.toPx()
+            val bracketStroke = 2.6.dp.toPx()
+            val c = Color.White
+            // Top-left
+            drawLine(c, Offset(0f, 0f), Offset(bracketLen, 0f), bracketStroke)
+            drawLine(c, Offset(0f, 0f), Offset(0f, bracketLen), bracketStroke)
+            // Top-right
+            drawLine(c, Offset(size.width, 0f), Offset(size.width - bracketLen, 0f), bracketStroke)
+            drawLine(c, Offset(size.width, 0f), Offset(size.width, bracketLen), bracketStroke)
+            // Bottom-left
+            drawLine(c, Offset(0f, size.height), Offset(bracketLen, size.height), bracketStroke)
+            drawLine(c, Offset(0f, size.height), Offset(0f, size.height - bracketLen), bracketStroke)
+            // Bottom-right
+            drawLine(c, Offset(size.width, size.height), Offset(size.width - bracketLen, size.height), bracketStroke)
+            drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - bracketLen), bracketStroke)
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.AddAPhoto,
+                contentDescription = stringResource(R.string.review_add_page),
+                tint = Color(0xFF8B929A),
+                modifier = Modifier.size(54.dp)
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = stringResource(R.string.review_add_page),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color(0xFF9AA2AA),
+                fontWeight = FontWeight.Normal
+            )
+        }
+    }
+}
+
+@Composable
+private fun StepperCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(tag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (enabled) Color(0xFF42474E) else Color(0xFF23272C))
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) Color.White else Color(0xFF5A6068),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}

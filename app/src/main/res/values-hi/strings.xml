@@ -561,7 +561,7 @@
     <string name="scan_hint_to_excel">सीधे Excel (.xlsx) में बदलने के लिए तालिका कैप्चर करें</string>
     <string name="scan_hint_restore">पुरानी या धुंधली फ़ोटो की स्पष्टता बढ़ाएं</string>
     <string name="scan_hint_timestamp">तारीख और समय स्वतः जोड़ता है</string>
-    <string name="scan_hint_batch">बैच मोड: कई पेज कैप्चर करें, फिर पूर्ण दबाएं</string>
+    <string name="scan_hint_batch">बैच मोड: पेज कैप्चर करें, फिर समीक्षा के लिए थंबनेल दबाएं</string>
     <string name="id_type_general">सामान्य</string>
     <string name="id_type_driver_license">ड्राइविंग लाइसेंस</string>
     <string name="id_type_passport">पासपोर्ट</string>
@@ -570,5 +570,36 @@
     <string name="scan_grant_camera_cta">कैमरा अनुमति दें</string>
     <string name="scan_camera_unavailable_title">कैमरा उपलब्ध नहीं</string>
     <string name="scan_camera_unavailable_desc">इस डिवाइस पर कैमरा नहीं खुल सका। आप नीचे से फ़ोटो या PDF फ़ाइलें आयात कर सकते हैं।</string>
+
+    <!-- v0.0.5 Post-Capture Review & Live Filter Studio -->
+    <string name="action_back">वापस</string>
+    <string name="review_open_cd">%1$d कैप्चर पेज की समीक्षा करें</string>
+    <string name="review_retaking_page_banner">पेज %1$d दोबारा कैप्चर हो रहा है</string>
+    <string name="review_action_retake">दोबारा लें</string>
+    <string name="review_action_left">बाएं घुमाएं</string>
+    <string name="review_action_filter">फ़िल्टर</string>
+    <string name="review_action_crop">क्रॉप</string>
+    <string name="review_action_compare">तुलना</string>
+    <string name="review_action_reset">रीसेट</string>
+    <string name="review_add_page">पेज जोड़ें</string>
+    <string name="review_apply_all_pages">सभी पेज पर लागू करें</string>
+    <string name="review_filter_applied_all_msg">फ़िल्टर सभी पेज पर लागू किया गया</string>
+    <string name="review_adjust_title">समायोजन</string>
+    <string name="review_slider_brightness">चमक</string>
+    <string name="review_slider_contrast">कंट्रास्ट</string>
+    <string name="review_save_document_cd">स्कैन दस्तावेज़ सहेजें</string>
+    <string name="review_saving_pages">स्कैन किए गए पेज सहेजे जा रहे हैं…</string>
+    <string name="review_rename_title">स्कैन का नाम बदलें</string>
+    <string name="review_page_preview_cd">कैप्चर पेज पूर्वावलोकन</string>
+    <string name="review_prev_page_cd">पिछला पेज</string>
+    <string name="review_next_page_cd">अगला पेज</string>
+    <string name="filter_preset_original">मूल</string>
+    <string name="filter_preset_lighten">हल्का</string>
+    <string name="filter_preset_enhance">एन्हांस</string>
+    <string name="filter_preset_no_shadow">बिना छाया</string>
+    <string name="filter_preset_bw">B&amp;W</string>
+    <string name="filter_preset_eco">इको</string>
+    <string name="filter_preset_color_pop">रंगीन</string>
+    <string name="filter_preset_grayscale">ग्रे</string>
 </resources>
 

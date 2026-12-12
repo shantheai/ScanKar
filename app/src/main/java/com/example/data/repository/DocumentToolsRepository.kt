@@ -826,7 +826,8 @@ class DocumentToolsRepository @Inject constructor(
         bookSplit: Boolean = false,
         timestamp: Boolean = false,
         restorePhoto: Boolean = false,
-        targetFolderId: Long? = null
+        targetFolderId: Long? = null,
+        customTitle: String? = null
     ): Long? = withContext(Dispatchers.IO) {
         if (imageFiles.isEmpty()) return@withContext null
         val docDir = fileStorageManager.createDocumentDirectory()
@@ -865,10 +866,12 @@ class DocumentToolsRepository @Inject constructor(
                 docDir.deleteRecursively()
                 return@withContext null
             }
+            val resolvedTitle = customTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "$titlePrefix ${formatTimestampShort(now)}"
             createDocumentFromPageFiles(
                 docDir = docDir,
                 pageFiles = outFiles,
-                title = "$titlePrefix ${formatTimestampShort(now)}",
+                title = resolvedTitle,
                 folderId = targetFolderId,
                 tagsCsv = tagsCsv,
                 defaultOcrLanguage = defaultOcrLanguage,

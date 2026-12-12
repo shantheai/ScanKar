@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,10 +40,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FlashAuto
@@ -63,6 +65,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +87,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -98,6 +102,8 @@ import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.BarcodeResultsBottomSheet
 import kotlinx.coroutines.launch
 
+private val BatchBadgeCoral = Color(0xFFF26457)
+
 @Composable
 fun ScanStudioScreen(
     initialModeName: String = ScanStudioMode.SINGLE.name,
@@ -107,11 +113,15 @@ fun ScanStudioScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val sessionFiles by viewModel.sessionFiles.collectAsStateWithLifecycle()
+    val reviewPages by viewModel.reviewPages.collectAsStateWithLifecycle()
+    val idCardFrontFile by viewModel.idCardFrontFile.collectAsStateWithLifecycle()
+    val stage by viewModel.stage.collectAsStateWithLifecycle()
+    val documentTitle by viewModel.documentTitle.collectAsStateWithLifecycle()
+    val retakePageIndex by viewModel.retakePageIndex.collectAsStateWithLifecycle()
+    val preferredReviewIndex by viewModel.preferredReviewIndex.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val barcodeResults by viewModel.barcodeResults.collectAsStateWithLifecycle()
 
@@ -178,8 +188,8 @@ fun ScanStudioScreen(
     LaunchedEffect(activeMode) {
         val idx = allModes.indexOf(activeMode).coerceAtLeast(0)
         modeListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
-        if (activeMode != ScanStudioMode.BATCH && activeMode != ScanStudioMode.ID_CARDS) {
-            viewModel.clearSession()
+        if (activeMode != ScanStudioMode.ID_CARDS) {
+            viewModel.clearIdCardSession()
         }
     }
 
@@ -199,6 +209,7 @@ fun ScanStudioScreen(
                         ScanStudioMessageKey.SAVE_FAILED -> context.getString(R.string.home_scan_failed)
                         ScanStudioMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
                         ScanStudioMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
+                        ScanStudioMessageKey.FILTER_APPLIED_ALL -> context.getString(R.string.review_filter_applied_all_msg)
                     }
                     snackbarHostState.showSnackbar(msg)
                 }
@@ -208,6 +219,10 @@ fun ScanStudioScreen(
 
     BackHandler(enabled = showAllFeatures) {
         showAllFeatures = false
+    }
+
+    BackHandler(enabled = stage == ScanStudioStage.CAMERA && retakePageIndex != null) {
+        viewModel.cancelRetake()
     }
 
     fun triggerShutterCapture() {
@@ -259,6 +274,36 @@ fun ScanStudioScreen(
         }
     }
 
+    if (stage == ScanStudioStage.REVIEW && reviewPages.isNotEmpty()) {
+        ScanReviewScreen(
+            pages = reviewPages,
+            initialPageIndex = preferredReviewIndex,
+            documentTitle = documentTitle,
+            isSaving = isProcessing,
+            filterEngine = viewModel.filterEngine,
+            snackbarHostState = snackbarHostState,
+            onNavigateBackToCamera = { viewModel.returnToCameraFromReview() },
+            onAddPage = { viewModel.returnToCameraToAddPage() },
+            onRetakePage = { idx -> viewModel.startRetakePage(idx) },
+            onDeletePage = { idx -> viewModel.deleteReviewPage(idx) },
+            onRotatePageLeft = { idx -> viewModel.rotatePageLeft(idx) },
+            onUpdatePageFilter = { idx, filter, brightness, contrast ->
+                viewModel.updatePageFilter(idx, filter, brightness, contrast)
+            },
+            onApplyFilterToAll = { filter, brightness, contrast ->
+                viewModel.applyFilterToAllPages(filter, brightness, contrast)
+            },
+            onUpdatePageCrop = { idx, crop -> viewModel.updatePageCrop(idx, crop) },
+            onUpdateTitle = { newTitle -> viewModel.updateDocumentTitle(newTitle) },
+            onConfirmSave = { viewModel.saveReviewedDocument(activeMode) }
+        )
+        return
+    }
+
+    val showBatchCapturedBar = retakePageIndex == null &&
+        (activeMode == ScanStudioMode.BATCH || activeMode == ScanStudioMode.SINGLE) &&
+        reviewPages.isNotEmpty()
+
     Scaffold(
         containerColor = Color.Black,
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -280,8 +325,12 @@ fun ScanStudioScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            viewModel.clearSession()
-                            onNavigateBack()
+                            if (retakePageIndex != null) {
+                                viewModel.cancelRetake()
+                            } else {
+                                viewModel.clearSession()
+                                onNavigateBack()
+                            }
                         },
                         modifier = Modifier
                             .size(48.dp)
@@ -390,11 +439,11 @@ fun ScanStudioScreen(
                                     launchMlKitAutoCrop()
                                 }
                             )
-                            if (sessionFiles.isNotEmpty()) {
+                            if (reviewPages.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.scan_discard_last_page)) },
                                     onClick = {
-                                        viewModel.removeLastCaptured()
+                                        viewModel.undoLastCaptured()
                                         showMoreMenu = false
                                     }
                                 )
@@ -423,9 +472,42 @@ fun ScanStudioScreen(
                             mode = activeMode,
                             showGrid = showGrid,
                             idCardSubType = idCardSubType,
-                            capturedIdSideCount = if (activeMode == ScanStudioMode.ID_CARDS) sessionFiles.size else 0,
+                            capturedIdSideCount = if (activeMode == ScanStudioMode.ID_CARDS && idCardFrontFile != null) 1 else 0,
                             onSelectIdCardSubType = { idCardSubType = it }
                         )
+
+                        if (retakePageIndex != null) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = Color.Black.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.review_retaking_page_banner, (retakePageIndex ?: 0) + 1),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    TextButton(
+                                        onClick = { viewModel.cancelRetake() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.action_cancel),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         CameraPermissionOrUnavailableCard(
                             permissionMissing = !hasCameraPermission,
@@ -453,75 +535,127 @@ fun ScanStudioScreen(
                     }
                 }
 
-                // Swipeable Horizontal Mode Switcher Bar
-                LazyRow(
-                    state = modeListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 6.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    itemsIndexed(allModes, key = { _, m -> m.name }) { _, mode ->
-                        val selected = mode == activeMode
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { activeMode = mode }
-                                .padding(horizontal = 4.dp, vertical = 4.dp)
-                                .testTag("scan_mode_tab_${mode.name.lowercase()}")
-                        ) {
-                            Box(
+                // Mode indicator / Swipeable Horizontal Mode Switcher Bar
+                if (retakePageIndex == null && !showBatchCapturedBar) {
+                    LazyRow(
+                        state = modeListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp)
+                    ) {
+                        itemsIndexed(allModes, key = { _, m -> m.name }) { _, mode ->
+                            val selected = mode == activeMode
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .width(24.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(scanModeLabelRes(mode)),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFFB5BDC4)
-                            )
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { activeMode = mode }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("scan_mode_tab_${mode.name.lowercase()}")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(scanModeLabelRes(mode)),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFFB5BDC4)
+                                )
+                            }
                         }
+                    }
+                } else {
+                    // Focused active mode pill (matches Screenshot 1 centered "Batch" teal indicator)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (retakePageIndex != null) {
+                                stringResource(R.string.review_action_retake)
+                            } else {
+                                stringResource(scanModeLabelRes(activeMode))
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 
-                // Bottom Shutter Bar: All Features | Shutter | Import Images & Files (or Batch Done)
+                // Bottom Shutter Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left slot: All Features button (always accessible!)
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .width(86.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showAllFeatures = true }
-                            .padding(vertical = 6.dp)
-                            .testTag("scan_all_features_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Apps,
-                            contentDescription = stringResource(R.string.scan_all_features_title),
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.scan_all_features_title),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            maxLines = 1
-                        )
+                    // Left slot: Curved Undo arrow (when Batch pages captured) OR All Features
+                    if (showBatchCapturedBar) {
+                        Box(
+                            modifier = Modifier.width(86.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.undoLastCaptured() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("scan_batch_undo_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = stringResource(R.string.scan_discard_last_page),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                    } else if (retakePageIndex != null) {
+                        Spacer(modifier = Modifier.width(86.dp))
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(86.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showAllFeatures = true }
+                                .padding(vertical = 6.dp)
+                                .testTag("scan_all_features_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = stringResource(R.string.scan_all_features_title),
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.scan_all_features_title),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     // Center slot: Large Shutter Button with Teal outer ring
@@ -541,60 +675,64 @@ fun ScanStudioScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(CircleShape)
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (activeMode == ScanStudioMode.BATCH && sessionFiles.isNotEmpty()) {
-                                Text(
-                                    text = "+${sessionFiles.size}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.Black
-                                )
-                            }
-                        }
+                                .background(Color.White)
+                        )
                     }
 
-                    // Right slot: Batch "Done (N)" thumbnail CTA OR Import Images + Import Files
-                    if (activeMode == ScanStudioMode.BATCH && sessionFiles.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .clickable(enabled = !isProcessing) {
-                                    viewModel.finishBatchSession(autoEnhance = autoEnhance)
-                                }
-                                .testTag("scan_batch_done_btn")
+                    // Right slot: Thumbnail + Coral-Red Badge + Chevron (opens Review) OR Import Images/Files
+                    if (showBatchCapturedBar) {
+                        Box(
+                            modifier = Modifier.width(86.dp),
+                            contentAlignment = Alignment.CenterEnd
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isProcessing) {
+                                        viewModel.openReviewFromCamera()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("scan_batch_review_thumb_btn")
                             ) {
-                                AsyncImage(
-                                    model = sessionFiles.last(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                )
-                                Text(
-                                    text = stringResource(R.string.scan_batch_done, sessionFiles.size),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
+                                Box(modifier = Modifier.size(54.dp)) {
+                                    AsyncImage(
+                                        model = reviewPages.last().originalFile,
+                                        contentDescription = stringResource(R.string.review_open_cd, reviewPages.size),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .align(Alignment.BottomStart)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 2.dp, y = (-2).dp)
+                                            .clip(CircleShape)
+                                            .background(BatchBadgeCoral)
+                                    ) {
+                                        Text(
+                                            text = reviewPages.size.toString(),
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                                 Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = stringResource(R.string.review_open_cd, reviewPages.size),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
+                    } else if (retakePageIndex != null) {
+                        Spacer(modifier = Modifier.width(86.dp))
                     } else {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -640,7 +778,7 @@ fun ScanStudioScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            // CameraX lifecycle binding automatically releases hardware when leaving screen.
+            // CameraX lifecycle binding releases hardware automatically.
         }
     }
 }

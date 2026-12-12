@@ -561,7 +561,7 @@
     <string name="scan_hint_to_excel">Capture table to convert directly to Excel (.xlsx)</string>
     <string name="scan_hint_restore">Restore clarity on faded or old photos</string>
     <string name="scan_hint_timestamp">Stamps date and time automatically</string>
-    <string name="scan_hint_batch">Batch mode: capture multiple pages, then tap Done</string>
+    <string name="scan_hint_batch">Batch mode: capture pages freely, then tap the thumbnail to review</string>
     <string name="id_type_general">General</string>
     <string name="id_type_driver_license">Driver License</string>
     <string name="id_type_passport">Passport</string>
@@ -570,5 +570,36 @@
     <string name="scan_grant_camera_cta">Allow Camera</string>
     <string name="scan_camera_unavailable_title">Camera Unavailable</string>
     <string name="scan_camera_unavailable_desc">Unable to open the camera on this device. You can still import photos or PDF files below.</string>
+
+    <!-- v0.0.5 Post-Capture Review & Live Filter Studio -->
+    <string name="action_back">Back</string>
+    <string name="review_open_cd">Review %1$d captured pages</string>
+    <string name="review_retaking_page_banner">Retaking Page %1$d</string>
+    <string name="review_action_retake">Retake</string>
+    <string name="review_action_left">Left</string>
+    <string name="review_action_filter">Filter</string>
+    <string name="review_action_crop">Crop</string>
+    <string name="review_action_compare">Compare</string>
+    <string name="review_action_reset">Reset</string>
+    <string name="review_add_page">Add Page</string>
+    <string name="review_apply_all_pages">Apply to all pages</string>
+    <string name="review_filter_applied_all_msg">Filter applied to all pages</string>
+    <string name="review_adjust_title">Adjust</string>
+    <string name="review_slider_brightness">Brightness</string>
+    <string name="review_slider_contrast">Contrast</string>
+    <string name="review_save_document_cd">Save scanned document</string>
+    <string name="review_saving_pages">Saving scanned pages…</string>
+    <string name="review_rename_title">Rename Scan</string>
+    <string name="review_page_preview_cd">Captured page preview</string>
+    <string name="review_prev_page_cd">Previous page</string>
+    <string name="review_next_page_cd">Next page</string>
+    <string name="filter_preset_original">Original</string>
+    <string name="filter_preset_lighten">Lighten</string>
+    <string name="filter_preset_enhance">Enhance</string>
+    <string name="filter_preset_no_shadow">No Shadow</string>
+    <string name="filter_preset_bw">B&amp;W</string>
+    <string name="filter_preset_eco">Eco</string>
+    <string name="filter_preset_color_pop">Color</string>
+    <string name="filter_preset_grayscale">Gray</string>
 </resources>
 
