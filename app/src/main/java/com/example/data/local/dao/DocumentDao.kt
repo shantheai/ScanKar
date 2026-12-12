@@ -10,7 +10,9 @@ import com.example.data.local.entity.DocumentEntity
 import com.example.data.local.entity.DocumentFtsEntity
 import com.example.data.local.entity.PageEntity
 import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.TableData
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.Json
 
 @Dao
 interface DocumentDao {
@@ -22,6 +24,13 @@ interface DocumentDao {
     @Transaction
     @Query("SELECT * FROM documents WHERE folderId = :folderId ORDER BY updatedAt DESC")
     fun observeDocumentsByFolder(folderId: Long): Flow<List<DocumentWithDetails>>
+
+    @Transaction
+    @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
+    suspend fun getAllDocumentsSnapshot(): List<DocumentWithDetails>
+
+    @Query("SELECT COUNT(*) FROM documents")
+    suspend fun getDocumentCount(): Int
 
     @Transaction
     @Query(
@@ -83,6 +92,9 @@ interface DocumentDao {
     @Update
     suspend fun updateDocument(document: DocumentEntity)
 
+    @Query("UPDATE documents SET isStarred = :isStarred, updatedAt = :updatedAt WHERE id = :documentId")
+    suspend fun setDocumentStarred(documentId: Long, isStarred: Boolean, updatedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPages(pages: List<PageEntity>): List<Long>
 
@@ -101,6 +113,9 @@ interface DocumentDao {
     @Query("DELETE FROM documents WHERE id IN (:documentIds)")
     suspend fun deleteDocumentsByIds(documentIds: List<Long>)
 
+    @Query("DELETE FROM documents")
+    suspend fun deleteAllDocuments()
+
     @Query("UPDATE documents SET folderId = :folderId, updatedAt = :updatedAt WHERE id IN (:documentIds)")
     suspend fun moveDocumentsToFolder(
         documentIds: List<Long>,
@@ -117,13 +132,28 @@ interface DocumentDao {
     @Query("DELETE FROM document_fts WHERE documentId IN (:documentIds)")
     suspend fun deleteFtsForDocuments(documentIds: List<Long>)
 
+    @Query("DELETE FROM document_fts")
+    suspend fun deleteAllFts()
+
     @Transaction
     suspend fun refreshFtsIndex(documentId: Long) {
         val doc = getDocumentById(documentId) ?: return
         val pages = getPagesForDocument(documentId)
-        val combinedText = pages.map { it.extractedText.trim() }
+        val pageText = pages.map { it.extractedText.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(separator = "\n")
+        val tableText = doc.tableJson?.let { raw ->
+            try {
+                Json { ignoreUnknownKeys = true }.decodeFromString<TableData>(raw).toPlainSearchText()
+            } catch (_: Exception) {
+                ""
+            }
+        }.orEmpty()
+
+        val combinedText = listOf(pageText, tableText)
+            .filter { it.isNotBlank() }
+            .joinToString(separator = "\n")
+
         deleteFtsForDocument(documentId)
         insertFts(
             DocumentFtsEntity(

@@ -26,6 +26,7 @@ object DatabaseModule {
             ScanKarDatabase::class.java,
             ScanKarDatabase.DATABASE_NAME
         )
+            .addMigrations(ScanKarDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

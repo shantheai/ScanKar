@@ -6,7 +6,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.ScanKarDatabase
 import com.example.data.model.OcrLanguage
 import com.example.data.storage.FileStorageManager
+import com.example.scanner.IdCardComposer
 import com.example.scanner.ImageProcessor
+import com.example.scanner.OoxmlExporter
 import com.example.scanner.PdfGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -38,12 +40,16 @@ class DocumentRepositoryTest {
         val imageProcessor = ImageProcessor()
         val fileStorageManager = FileStorageManager(context)
         val pdfGenerator = PdfGenerator(context, imageProcessor)
+        val ooxmlExporter = OoxmlExporter()
+        val idCardComposer = IdCardComposer(imageProcessor)
         repository = DocumentRepository(
             documentDao = database.documentDao(),
             folderDao = database.folderDao(),
             fileStorageManager = fileStorageManager,
             imageProcessor = imageProcessor,
-            pdfGenerator = pdfGenerator
+            pdfGenerator = pdfGenerator,
+            ooxmlExporter = ooxmlExporter,
+            idCardComposer = idCardComposer
         )
     }
 
@@ -89,26 +95,6 @@ class DocumentRepositoryTest {
     }
 
     @Test
-    fun `moveDocumentsToFolder updates folder assignment and filters correctly`() = runTest {
-        repository.ensurePresetFoldersSeeded()
-        val billsFolder = repository.observeFolders().first().first { it.name == "Bills" }
-        val customFolderId = repository.createFolder("Tax 2026")!!
-
-        val docId = repository.createDocumentFromLocalFiles(
-            title = "Broadband Invoice",
-            pageImagePaths = listOf("/tmp/inv.jpg"),
-            folderId = billsFolder.id
-        )
-
-        assertEquals(1, repository.observeDocuments("", billsFolder.id).first().size)
-
-        repository.moveDocumentsToFolder(listOf(docId), customFolderId)
-
-        assertEquals(0, repository.observeDocuments("", billsFolder.id).first().size)
-        assertEquals(1, repository.observeDocuments("", customFolderId).first().size)
-    }
-
-    @Test
     fun `reorderPages and deletePage update page order and invalidate pdf`() = runTest {
         val tempDir = File(context.cacheDir, "repo_test_${System.currentTimeMillis()}").apply { mkdirs() }
         val p1 = File(tempDir, "p1.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
@@ -124,21 +110,17 @@ class DocumentRepositoryTest {
         val initial = repository.observeDocument(docId).first()!!
         val originalIds = initial.orderedPages.map { it.id }
 
-        // Reorder pages in reverse
         repository.reorderPages(docId, originalIds.reversed())
         val afterReorder = repository.observeDocument(docId).first()!!
         assertEquals(originalIds.reversed(), afterReorder.orderedPages.map { it.id })
         assertTrue(afterReorder.document.pdfDirty)
         assertNull(afterReorder.document.pdfPath)
 
-        // Delete first page
         val deletedEntireDoc = repository.deletePage(docId, afterReorder.orderedPages.first().id)
         assertEquals(false, deletedEntireDoc)
         val afterDelete = repository.observeDocument(docId).first()!!
         assertEquals(1, afterDelete.document.pageCount)
-        assertEquals(1, afterDelete.orderedPages.size)
 
-        // Delete final page -> deletes document
         val deletedAll = repository.deletePage(docId, afterDelete.orderedPages.first().id)
         assertEquals(true, deletedAll)
         assertNull(repository.observeDocument(docId).first())

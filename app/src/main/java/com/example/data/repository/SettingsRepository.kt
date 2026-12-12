@@ -11,27 +11,34 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppThemeMode
 import com.example.data.model.OcrLanguage
+import com.example.data.model.ScannerCleanupMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.scanKarDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "scankar_settings"
+private val Context.scanKaroDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "scankaro_settings"
 )
 
 data class AppSettings(
-    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
-    val defaultOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val defaultOcrLanguage: OcrLanguage = OcrLanguage.AUTO,
     val scanPageLimit: Int = DEFAULT_PAGE_LIMIT,
     val allowGalleryImport: Boolean = true,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
+    val scannerCleanupMode: ScannerCleanupMode = ScannerCleanupMode.FULL,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val hasCompletedOnboarding: Boolean = false,
+    val organizationModeEnabled: Boolean = false,
+    val organizationBoundToken: String = "",
+    val organizationLabel: String = "",
+    val organizationSupportContact: String = ""
 ) {
     companion object {
         const val DEFAULT_PAGE_LIMIT = 10
         const val MIN_PAGE_LIMIT = 1
-        const val MAX_PAGE_LIMIT = 20
+        const val MAX_PAGE_LIMIT = 30
     }
 }
 
@@ -44,38 +51,80 @@ class SettingsRepository @Inject constructor(
         val DEFAULT_OCR_LANGUAGE = stringPreferencesKey("default_ocr_language")
         val SCAN_PAGE_LIMIT = intPreferencesKey("scan_page_limit")
         val ALLOW_GALLERY_IMPORT = booleanPreferencesKey("allow_gallery_import")
+        val SCANNER_CLEANUP_MODE = stringPreferencesKey("scanner_cleanup_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
+        val ORG_MODE_ENABLED = booleanPreferencesKey("org_mode_enabled")
+        val ORG_BOUND_TOKEN = stringPreferencesKey("org_bound_token")
+        val ORG_LABEL = stringPreferencesKey("org_label")
+        val ORG_SUPPORT_CONTACT = stringPreferencesKey("org_support_contact")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.scanKarDataStore.data.map { prefs ->
+    val settingsFlow: Flow<AppSettings> = context.scanKaroDataStore.data.map { prefs ->
         AppSettings(
             appLanguage = AppLanguage.fromTag(prefs[Keys.APP_LANGUAGE]),
             defaultOcrLanguage = OcrLanguage.fromKey(prefs[Keys.DEFAULT_OCR_LANGUAGE]),
             scanPageLimit = (prefs[Keys.SCAN_PAGE_LIMIT] ?: AppSettings.DEFAULT_PAGE_LIMIT)
                 .coerceIn(AppSettings.MIN_PAGE_LIMIT, AppSettings.MAX_PAGE_LIMIT),
             allowGalleryImport = prefs[Keys.ALLOW_GALLERY_IMPORT] ?: true,
-            themeMode = AppThemeMode.fromKey(prefs[Keys.THEME_MODE])
+            scannerCleanupMode = ScannerCleanupMode.fromKey(prefs[Keys.SCANNER_CLEANUP_MODE]),
+            themeMode = AppThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+            hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
+            organizationModeEnabled = prefs[Keys.ORG_MODE_ENABLED] ?: false,
+            organizationBoundToken = prefs[Keys.ORG_BOUND_TOKEN] ?: "",
+            organizationLabel = prefs[Keys.ORG_LABEL] ?: "",
+            organizationSupportContact = prefs[Keys.ORG_SUPPORT_CONTACT] ?: ""
         )
     }
 
     suspend fun setAppLanguage(language: AppLanguage) {
-        context.scanKarDataStore.edit { it[Keys.APP_LANGUAGE] = language.tag }
+        context.scanKaroDataStore.edit { it[Keys.APP_LANGUAGE] = language.tag }
     }
 
     suspend fun setDefaultOcrLanguage(language: OcrLanguage) {
-        context.scanKarDataStore.edit { it[Keys.DEFAULT_OCR_LANGUAGE] = language.storageKey }
+        context.scanKaroDataStore.edit { it[Keys.DEFAULT_OCR_LANGUAGE] = language.storageKey }
     }
 
     suspend fun setScanPageLimit(limit: Int) {
         val clamped = limit.coerceIn(AppSettings.MIN_PAGE_LIMIT, AppSettings.MAX_PAGE_LIMIT)
-        context.scanKarDataStore.edit { it[Keys.SCAN_PAGE_LIMIT] = clamped }
+        context.scanKaroDataStore.edit { it[Keys.SCAN_PAGE_LIMIT] = clamped }
     }
 
     suspend fun setAllowGalleryImport(allowed: Boolean) {
-        context.scanKarDataStore.edit { it[Keys.ALLOW_GALLERY_IMPORT] = allowed }
+        context.scanKaroDataStore.edit { it[Keys.ALLOW_GALLERY_IMPORT] = allowed }
+    }
+
+    suspend fun setScannerCleanupMode(mode: ScannerCleanupMode) {
+        context.scanKaroDataStore.edit { it[Keys.SCANNER_CLEANUP_MODE] = mode.storageKey }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
-        context.scanKarDataStore.edit { it[Keys.THEME_MODE] = mode.storageKey }
+        context.scanKaroDataStore.edit { it[Keys.THEME_MODE] = mode.storageKey }
+    }
+
+    suspend fun setHasCompletedOnboarding(completed: Boolean) {
+        context.scanKaroDataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
+    }
+
+    suspend fun saveOrganizationActivation(
+        boundToken: String,
+        orgLabel: String,
+        supportContact: String
+    ) {
+        context.scanKaroDataStore.edit {
+            it[Keys.ORG_MODE_ENABLED] = true
+            it[Keys.ORG_BOUND_TOKEN] = boundToken
+            it[Keys.ORG_LABEL] = orgLabel
+            it[Keys.ORG_SUPPORT_CONTACT] = supportContact
+        }
+    }
+
+    suspend fun clearOrganizationActivation() {
+        context.scanKaroDataStore.edit {
+            it[Keys.ORG_MODE_ENABLED] = false
+            it.remove(Keys.ORG_BOUND_TOKEN)
+            it.remove(Keys.ORG_LABEL)
+            it.remove(Keys.ORG_SUPPORT_CONTACT)
+        }
     }
 }

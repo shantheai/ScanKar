@@ -5,46 +5,54 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer camera viewfinder brackets -->
+    <!-- Outer scanner viewfinder brackets -->
     <path
-        android:fillColor="#9DB2F7"
+        android:fillColor="#93C5FD"
         android:pathData="M24,24 L37,24 L37,28 L28,28 L28,37 L24,37 Z" />
     <path
-        android:fillColor="#9DB2F7"
+        android:fillColor="#93C5FD"
         android:pathData="M84,24 L84,37 L80,37 L80,28 L71,28 L71,24 Z" />
     <path
-        android:fillColor="#9DB2F7"
+        android:fillColor="#93C5FD"
         android:pathData="M24,84 L24,71 L28,71 L28,80 L37,80 L37,84 Z" />
     <path
-        android:fillColor="#9DB2F7"
+        android:fillColor="#93C5FD"
         android:pathData="M84,84 L71,84 L71,80 L80,80 L80,71 L84,71 Z" />
 
-    <!-- Warm paper document sheet -->
+    <!-- Crisp white document sheet -->
     <path
-        android:fillColor="#FAF7F2"
+        android:fillColor="#F8FAFF"
         android:pathData="M35,30 L61,30 L73,42 L73,78 C73,80.2 71.2,82 69,82 L39,82 C36.8,82 35,80.2 35,78 Z" />
 
-    <!-- Folded paper corner -->
+    <!-- Folded corner -->
     <path
-        android:fillColor="#D9CFC0"
+        android:fillColor="#BFDBFE"
         android:pathData="M61,30 L61,42 L73,42 Z" />
 
-    <!-- Subtle document text lines -->
+    <!-- Table & text grid lines inside page -->
     <path
-        android:fillColor="#22326B"
-        android:fillAlpha="0.35"
-        android:pathData="M42,46 L63,46 L63,49 L42,49 Z" />
+        android:fillColor="#1D4ED8"
+        android:fillAlpha="0.30"
+        android:pathData="M41,46 L67,46 L67,49 L41,49 Z" />
     <path
-        android:fillColor="#22326B"
-        android:fillAlpha="0.35"
-        android:pathData="M42,53 L66,53 L66,56 L42,56 Z" />
+        android:fillColor="#1D4ED8"
+        android:fillAlpha="0.24"
+        android:pathData="M41,53 L53,53 L53,56 L41,56 Z" />
     <path
-        android:fillColor="#22326B"
-        android:fillAlpha="0.28"
-        android:pathData="M42,67 L58,67 L58,70 L42,70 Z" />
+        android:fillColor="#1D4ED8"
+        android:fillAlpha="0.24"
+        android:pathData="M56,53 L67,53 L67,56 L56,56 Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:fillAlpha="0.24"
+        android:pathData="M41,68 L53,68 L53,71 L41,71 Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:fillAlpha="0.24"
+        android:pathData="M56,68 L67,68 L67,71 L56,71 Z" />
 
-    <!-- Terracotta active scan beam -->
+    <!-- Luminous blue-emerald scan beam -->
     <path
-        android:fillColor="#D96B43"
-        android:pathData="M28,59 L80,59 C81.1,59 82,59.9 82,61 C82,62.1 81.1,63 80,63 L28,63 C26.9,63 26,62.1 26,61 C26,59.9 26.9,59 28,59 Z" />
+        android:fillColor="#22C55E"
+        android:pathData="M28,60 L80,60 C81.1,60 82,60.9 82,62 C82,63.1 81.1,64 80,64 L28,64 C26.9,64 26,63.1 26,62 C26,60.9 26.9,60 28,60 Z" />
 </vector>

@@ -7,14 +7,27 @@ import com.example.data.local.entity.DocumentEntity
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.PageEntity
 import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.DocumentType
+import com.example.data.model.ExportFormat
+import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfQuality
+import com.example.data.model.TableData
 import com.example.data.storage.FileStorageManager
+import com.example.data.storage.StorageStats
+import com.example.scanner.ExportFileResult
+import com.example.scanner.IdCardComposer
 import com.example.scanner.ImageProcessor
-import com.example.scanner.PdfExportResult
+import com.example.scanner.OoxmlExporter
+import com.example.scanner.PdfBuildOptions
 import com.example.scanner.PdfGenerator
+import com.example.scanner.PdfPageInput
+import com.example.scanner.SmartNameGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -22,14 +35,22 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class ClearHistoryResult(
+    val deletedDocumentCount: Int,
+    val freedBytes: Long
+)
+
 @Singleton
 class DocumentRepository @Inject constructor(
     private val documentDao: DocumentDao,
     private val folderDao: FolderDao,
     private val fileStorageManager: FileStorageManager,
     private val imageProcessor: ImageProcessor,
-    private val pdfGenerator: PdfGenerator
+    private val pdfGenerator: PdfGenerator,
+    private val ooxmlExporter: OoxmlExporter,
+    private val idCardComposer: IdCardComposer
 ) {
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAllFolders()
 
@@ -61,6 +82,14 @@ class DocumentRepository @Inject constructor(
     fun observeDocument(documentId: Long): Flow<DocumentWithDetails?> =
         documentDao.observeDocumentById(documentId)
 
+    suspend fun getDocumentSnapshot(documentId: Long): DocumentWithDetails? = withContext(Dispatchers.IO) {
+        documentDao.getDocumentWithDetails(documentId)
+    }
+
+    suspend fun getDocumentCount(): Int = withContext(Dispatchers.IO) {
+        documentDao.getDocumentCount()
+    }
+
     suspend fun ensurePresetFoldersSeeded() = withContext(Dispatchers.IO) {
         if (folderDao.count() == 0) {
             folderDao.insertAll(FolderEntity.defaultPresets())
@@ -78,16 +107,13 @@ class DocumentRepository @Inject constructor(
         folderDao.deleteCustomFolder(folderId)
     }
 
-    /**
-     * Imports page JPEGs and optional ML Kit PDF from scanner temp URIs into app-private storage,
-     * creates a downsampled thumbnail, inserts Room + FTS records, and deletes temp URIs.
-     */
     suspend fun importScanResult(
         pageUris: List<Uri>,
         pdfUri: Uri?,
         defaultOcrLanguage: OcrLanguage,
         targetFolderId: Long? = null,
-        customTitle: String? = null
+        customTitle: String? = null,
+        docType: DocumentType = DocumentType.DOCUMENT
     ): Long? = withContext(Dispatchers.IO) {
         if (pageUris.isEmpty()) return@withContext null
 
@@ -134,18 +160,22 @@ class DocumentRepository @Inject constructor(
                     pdfPath = if (hasValidPdf) pdfFile.absolutePath else null,
                     pdfDirty = !hasValidPdf,
                     ocrLanguage = defaultOcrLanguage.storageKey,
+                    docType = docType.storageKey,
                     createdAt = now,
                     updatedAt = now
                 )
             )
 
             val pageEntities = copiedPageFiles.mapIndexed { index, file ->
+                val (w, h) = imageProcessor.readImageDimensions(file)
                 PageEntity(
                     documentId = documentId,
                     pageOrder = index,
                     imagePath = file.absolutePath,
                     rotationDegrees = 0,
                     extractedText = "",
+                    imageWidth = w,
+                    imageHeight = h,
                     updatedAt = now
                 )
             }
@@ -159,18 +189,144 @@ class DocumentRepository @Inject constructor(
     }
 
     /**
-     * Direct local insertion helper used by tests and programmatic flows where image files
-     * already exist on disk.
+     * Composes a front and back ID card image onto a clean print-ready A4 page and stores it
+     * inside the preset IDs folder (if present) as a [DocumentType.ID_CARD] document.
      */
+    suspend fun createIdCardDocument(
+        frontUri: Uri,
+        backUri: Uri,
+        defaultOcrLanguage: OcrLanguage,
+        customTitle: String? = null
+    ): Long? = withContext(Dispatchers.IO) {
+        val docDir = fileStorageManager.createDocumentDirectory()
+        val frontRaw = File(docDir, "id_front_raw.jpg")
+        val backRaw = File(docDir, "id_back_raw.jpg")
+        val composed = File(docDir, "id_card_sheet.jpg")
+
+        try {
+            val frontOk = fileStorageManager.copyUriToFile(frontUri, frontRaw)
+            val backOk = fileStorageManager.copyUriToFile(backUri, backRaw)
+            fileStorageManager.deleteTempUri(frontUri)
+            fileStorageManager.deleteTempUri(backUri)
+
+            if (!frontOk || !backOk) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+
+            val composedOk = idCardComposer.composeTwoSideIdSheet(frontRaw, backRaw, composed)
+            frontRaw.delete()
+            backRaw.delete()
+
+            if (!composedOk) {
+                docDir.deleteRecursively()
+                return@withContext null
+            }
+
+            val thumbFile = File(docDir, "thumb.jpg")
+            val thumbOk = imageProcessor.createDownsampledThumbnail(composed, thumbFile)
+            val (w, h) = imageProcessor.readImageDimensions(composed)
+
+            val idsFolderId = folderDao.getAllFoldersSnapshot()
+                .firstOrNull { it.name.equals("IDs", ignoreCase = true) }?.id
+
+            val now = System.currentTimeMillis()
+            val title = customTitle?.takeIf { it.isNotBlank() }
+                ?: SmartNameGenerator.suggestName(null, DocumentType.ID_CARD, "IDs", now)
+
+            val documentId = documentDao.insertDocument(
+                DocumentEntity(
+                    title = title,
+                    folderId = idsFolderId,
+                    tagsCsv = "ID Card",
+                    pageCount = 1,
+                    thumbnailPath = if (thumbOk) thumbFile.absolutePath else null,
+                    pdfPath = null,
+                    pdfDirty = true,
+                    ocrLanguage = defaultOcrLanguage.storageKey,
+                    docType = DocumentType.ID_CARD.storageKey,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            documentDao.insertPages(
+                listOf(
+                    PageEntity(
+                        documentId = documentId,
+                        pageOrder = 0,
+                        imagePath = composed.absolutePath,
+                        imageWidth = w,
+                        imageHeight = h,
+                        updatedAt = now
+                    )
+                )
+            )
+            documentDao.refreshFtsIndex(documentId)
+            documentId
+        } catch (e: Exception) {
+            docDir.deleteRecursively()
+            throw e
+        }
+    }
+
+    suspend fun appendPagesToDocument(
+        documentId: Long,
+        pageUris: List<Uri>
+    ): Int = withContext(Dispatchers.IO) {
+        if (pageUris.isEmpty()) return@withContext 0
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext 0
+        val existingPages = details.orderedPages
+        val docDir = existingPages.firstOrNull()?.let { File(it.imagePath).parentFile }
+            ?: fileStorageManager.createDocumentDirectory()
+
+        val now = System.currentTimeMillis()
+        val startOrder = existingPages.size
+        val newPages = mutableListOf<PageEntity>()
+
+        pageUris.forEachIndexed { idx, uri ->
+            val pageFile = File(docDir, "page_${startOrder + idx + 1}_${now + idx}.jpg")
+            if (fileStorageManager.copyUriToFile(uri, pageFile)) {
+                val (w, h) = imageProcessor.readImageDimensions(pageFile)
+                newPages.add(
+                    PageEntity(
+                        documentId = documentId,
+                        pageOrder = startOrder + newPages.size,
+                        imagePath = pageFile.absolutePath,
+                        imageWidth = w,
+                        imageHeight = h,
+                        updatedAt = now
+                    )
+                )
+            }
+            fileStorageManager.deleteTempUri(uri)
+        }
+
+        if (newPages.isEmpty()) return@withContext 0
+
+        documentDao.insertPages(newPages)
+        fileStorageManager.deleteFileQuietly(details.document.pdfPath)
+        documentDao.updateDocument(
+            details.document.copy(
+                pageCount = existingPages.size + newPages.size,
+                pdfPath = null,
+                pdfDirty = true,
+                updatedAt = now
+            )
+        )
+        documentDao.refreshFtsIndex(documentId)
+        newPages.size
+    }
+
     suspend fun createDocumentFromLocalFiles(
         title: String,
         pageImagePaths: List<String>,
         folderId: Long? = null,
         tags: List<String> = emptyList(),
-        ocrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
+        ocrLanguage: OcrLanguage = OcrLanguage.AUTO,
         initialPageTexts: List<String> = emptyList(),
         thumbnailPath: String? = null,
-        pdfPath: String? = null
+        pdfPath: String? = null,
+        docType: DocumentType = DocumentType.DOCUMENT
     ): Long = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val normalizedTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
@@ -184,6 +340,7 @@ class DocumentRepository @Inject constructor(
                 pdfPath = pdfPath,
                 pdfDirty = pdfPath == null,
                 ocrLanguage = ocrLanguage.storageKey,
+                docType = docType.storageKey,
                 createdAt = now,
                 updatedAt = now
             )
@@ -200,6 +357,10 @@ class DocumentRepository @Inject constructor(
         documentDao.insertPages(pages)
         documentDao.refreshFtsIndex(documentId)
         documentId
+    }
+
+    suspend fun toggleStar(documentId: Long, starred: Boolean) = withContext(Dispatchers.IO) {
+        documentDao.setDocumentStarred(documentId, starred, System.currentTimeMillis())
     }
 
     suspend fun renameDocument(documentId: Long, newTitle: String): Boolean = withContext(Dispatchers.IO) {
@@ -254,12 +415,25 @@ class DocumentRepository @Inject constructor(
         documentDao.deleteFtsForDocuments(documentIds)
         documentDao.deleteDocumentsByIds(documentIds)
         fileStorageManager.deleteDocumentFiles(pathsToDelete)
+        pruneOrphansInternal()
     }
 
-    /**
-     * Rotates a page JPEG 90° clockwise, refreshes the thumbnail if it's the cover page,
-     * and marks the ML Kit PDF dirty so the next export/share regenerates it locally.
-     */
+    suspend fun clearAllHistory(): ClearHistoryResult = withContext(Dispatchers.IO) {
+        val count = documentDao.getDocumentCount()
+        documentDao.deleteAllFts()
+        documentDao.deleteAllDocuments()
+        val freed = fileStorageManager.clearAllDocumentFiles()
+        ClearHistoryResult(deletedDocumentCount = count, freedBytes = freed)
+    }
+
+    suspend fun computeStorageStats(): StorageStats = withContext(Dispatchers.IO) {
+        fileStorageManager.computeStorageStats()
+    }
+
+    suspend fun clearCache(): Long = withContext(Dispatchers.IO) {
+        fileStorageManager.clearCache()
+    }
+
     suspend fun rotatePage(documentId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
         val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
         val page = documentDao.getPageById(pageId) ?: return@withContext false
@@ -268,10 +442,13 @@ class DocumentRepository @Inject constructor(
         val rotated = imageProcessor.rotateImageFile(pageFile, 90f)
         if (!rotated) return@withContext false
 
+        val (w, h) = imageProcessor.readImageDimensions(pageFile)
         val now = System.currentTimeMillis()
         documentDao.updatePage(
             page.copy(
                 rotationDegrees = (page.rotationDegrees + 90) % 360,
+                imageWidth = w,
+                imageHeight = h,
                 updatedAt = now
             )
         )
@@ -285,7 +462,6 @@ class DocumentRepository @Inject constructor(
             }
         }
 
-        // Invalidate previous ML Kit PDF because page orientation changed
         fileStorageManager.deleteFileQuietly(doc.pdfPath)
         documentDao.updateDocument(
             doc.copy(
@@ -298,9 +474,6 @@ class DocumentRepository @Inject constructor(
         true
     }
 
-    /**
-     * Deletes a single page. Returns true if the entire document was deleted because it was the last page.
-     */
     suspend fun deletePage(documentId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
         val ordered = details.orderedPages
@@ -343,10 +516,6 @@ class DocumentRepository @Inject constructor(
         false
     }
 
-    /**
-     * Reorders pages according to [orderedPageIds], refreshes cover thumbnail if page 0 changed,
-     * and marks PDF dirty for local regeneration.
-     */
     suspend fun reorderPages(documentId: Long, orderedPageIds: List<Long>) =
         withContext(Dispatchers.IO) {
             val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext
@@ -383,34 +552,95 @@ class DocumentRepository @Inject constructor(
             documentDao.refreshFtsIndex(documentId)
         }
 
-    suspend fun savePageOcrText(documentId: Long, pageId: Long, extractedText: String) =
-        withContext(Dispatchers.IO) {
-            val page = documentDao.getPageById(pageId) ?: return@withContext
-            val now = System.currentTimeMillis()
-            documentDao.updatePage(
-                page.copy(extractedText = extractedText, updatedAt = now)
+    suspend fun savePageOcrText(
+        documentId: Long,
+        pageId: Long,
+        extractedText: String,
+        blocks: List<OcrBlockData>? = null,
+        imageWidth: Int? = null,
+        imageHeight: Int? = null
+    ) = withContext(Dispatchers.IO) {
+        val page = documentDao.getPageById(pageId) ?: return@withContext
+        val now = System.currentTimeMillis()
+        val encodedBlocks = blocks?.let { json.encodeToString(it) } ?: page.ocrBlocksJson
+        documentDao.updatePage(
+            page.copy(
+                extractedText = extractedText,
+                ocrBlocksJson = encodedBlocks,
+                imageWidth = imageWidth ?: page.imageWidth,
+                imageHeight = imageHeight ?: page.imageHeight,
+                updatedAt = now
             )
-            documentDao.refreshFtsIndex(documentId)
-        }
+        )
+        documentDao.refreshFtsIndex(documentId)
+    }
 
-    /**
-     * Guarantees an up-to-date local PDF file exists for [documentId].
-     * If pages were edited (pdfDirty = true) or the PDF is missing, regenerates it locally using
-     * [android.graphics.pdf.PdfDocument].
-     */
-    suspend fun ensureUpToDatePdf(documentId: Long): File? = withContext(Dispatchers.IO) {
+    suspend fun saveDocumentStructure(
+        documentId: Long,
+        docType: DocumentType,
+        table: TableData?
+    ) = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+        val encodedTable = table?.let { json.encodeToString(it) }
+        documentDao.updateDocument(
+            doc.copy(
+                docType = docType.storageKey,
+                tableJson = encodedTable,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        documentDao.refreshFtsIndex(documentId)
+    }
+
+    fun decodeTable(tableJson: String?): TableData? {
+        if (tableJson.isNullOrBlank()) return null
+        return try {
+            json.decodeFromString<TableData>(tableJson)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeBlocks(ocrBlocksJson: String): List<OcrBlockData> {
+        if (ocrBlocksJson.isBlank()) return emptyList()
+        return try {
+            json.decodeFromString<List<OcrBlockData>>(ocrBlocksJson)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun ensureUpToDatePdf(
+        documentId: Long,
+        searchable: Boolean = true,
+        quality: PdfQuality = PdfQuality.STANDARD
+    ): File? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
         val existingPdf = details.document.pdfPath?.let { File(it) }
-        if (!details.document.pdfDirty && existingPdf != null && existingPdf.exists() && existingPdf.length() > 0L) {
+        if (!searchable && quality == PdfQuality.STANDARD && !details.document.pdfDirty &&
+            existingPdf != null && existingPdf.exists() && existingPdf.length() > 0L
+        ) {
             return@withContext existingPdf
         }
 
-        val pageFiles = details.orderedPages.map { File(it.imagePath) }
-        if (pageFiles.isEmpty()) return@withContext null
+        val pageInputs = details.orderedPages.map { page ->
+            PdfPageInput(
+                imageFile = File(page.imagePath),
+                ocrBlocks = decodeBlocks(page.ocrBlocksJson),
+                sourceWidth = page.imageWidth,
+                sourceHeight = page.imageHeight
+            )
+        }
+        if (pageInputs.isEmpty()) return@withContext null
 
-        val targetDir = pageFiles.first().parentFile ?: fileStorageManager.createDocumentDirectory()
-        val rebuiltPdf = File(targetDir, "document_rebuilt.pdf")
-        val success = pdfGenerator.generatePdfFromImages(pageFiles, rebuiltPdf)
+        val targetDir = pageInputs.first().imageFile.parentFile ?: fileStorageManager.createDocumentDirectory()
+        val fileName = if (searchable) "document_searchable.pdf" else "document_rebuilt.pdf"
+        val rebuiltPdf = File(targetDir, fileName)
+        val success = pdfGenerator.generatePdfFromPages(
+            pages = pageInputs,
+            outputPdfFile = rebuiltPdf,
+            options = PdfBuildOptions(searchable = searchable, quality = quality)
+        )
         if (!success) return@withContext null
 
         documentDao.updateDocument(
@@ -423,10 +653,94 @@ class DocumentRepository @Inject constructor(
         rebuiltPdf
     }
 
-    suspend fun exportPdfToDownloads(documentId: Long): PdfExportResult? = withContext(Dispatchers.IO) {
+    suspend fun exportDocument(
+        documentId: Long,
+        fileNameBase: String,
+        format: ExportFormat,
+        searchablePdf: Boolean = true,
+        pdfQuality: PdfQuality = PdfQuality.STANDARD,
+        pageRange: IntRange? = null
+    ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
-        val pdfFile = ensureUpToDatePdf(documentId) ?: return@withContext null
-        pdfGenerator.exportPdfToDownloads(pdfFile, details.document.title)
+        val safeBase = SmartNameGenerator.sanitizeFileName(fileNameBase)
+        val table = decodeTable(details.document.tableJson)
+        val orderedPages = details.orderedPages
+
+        when (format) {
+            ExportFormat.PDF -> {
+                val selectedPages = if (pageRange != null) {
+                    orderedPages.filterIndexed { idx, _ -> (idx + 1) in pageRange }
+                } else {
+                    orderedPages
+                }.ifEmpty { orderedPages }
+
+                val tempPdf = fileStorageManager.createExportTempFile("$safeBase.pdf")
+                val inputs = selectedPages.map { page ->
+                    PdfPageInput(
+                        imageFile = File(page.imagePath),
+                        ocrBlocks = decodeBlocks(page.ocrBlocksJson),
+                        sourceWidth = page.imageWidth,
+                        sourceHeight = page.imageHeight
+                    )
+                }
+                val ok = pdfGenerator.generatePdfFromPages(
+                    pages = inputs,
+                    outputPdfFile = tempPdf,
+                    options = PdfBuildOptions(searchable = searchablePdf, quality = pdfQuality)
+                )
+                if (!ok) return@withContext null
+                pdfGenerator.saveFileToDownloads(tempPdf, "$safeBase.pdf", PdfGenerator.MIME_PDF)
+            }
+
+            ExportFormat.EXCEL -> {
+                val resolvedTable = table ?: return@withContext null
+                val tempXlsx = fileStorageManager.createExportTempFile("$safeBase.xlsx")
+                val meta = buildMap {
+                    put("Pages", orderedPages.size.toString())
+                    details.folder?.name?.let { put("Folder", it) }
+                }
+                val ok = ooxmlExporter.writeXlsx(resolvedTable, details.document.title, meta, tempXlsx)
+                if (!ok) return@withContext null
+                pdfGenerator.saveFileToDownloads(tempXlsx, "$safeBase.xlsx", PdfGenerator.MIME_XLSX)
+            }
+
+            ExportFormat.WORD -> {
+                val paragraphs = orderedPages.flatMap { page ->
+                    val blocks = decodeBlocks(page.ocrBlocksJson)
+                    if (blocks.isNotEmpty()) blocks.map { it.text }
+                    else page.extractedText.lines().filter { it.isNotBlank() }
+                }
+                val tempDocx = fileStorageManager.createExportTempFile("$safeBase.docx")
+                val ok = ooxmlExporter.writeDocx(details.document.title, paragraphs, table, tempDocx)
+                if (!ok) return@withContext null
+                pdfGenerator.saveFileToDownloads(tempDocx, "$safeBase.docx", PdfGenerator.MIME_DOCX)
+            }
+
+            ExportFormat.TXT -> {
+                val combinedText = orderedPages.map { it.extractedText.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+                val tempTxt = fileStorageManager.createExportTempFile("$safeBase.txt")
+                val ok = ooxmlExporter.writeTxt(details.document.title, combinedText, table, tempTxt)
+                if (!ok) return@withContext null
+                pdfGenerator.saveFileToDownloads(tempTxt, "$safeBase.txt", PdfGenerator.MIME_TXT)
+            }
+        }
+    }
+
+    suspend fun exportPdfToDownloads(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val suggested = SmartNameGenerator.suggestName(
+            documentTitle = details.document.title,
+            docType = details.document.parsedDocType(),
+            folderName = details.folder?.name
+        )
+        exportDocument(
+            documentId = documentId,
+            fileNameBase = suggested,
+            format = ExportFormat.PDF,
+            searchablePdf = true
+        )
     }
 
     suspend fun getShareablePdfUri(documentId: Long): Uri? = withContext(Dispatchers.IO) {
@@ -438,6 +752,17 @@ class DocumentRepository @Inject constructor(
         val file = File(imagePath)
         if (!file.exists()) return null
         return fileStorageManager.getFileProviderUri(file)
+    }
+
+    private suspend fun pruneOrphansInternal() {
+        val remaining = documentDao.getAllDocumentsSnapshot()
+        val referenced = mutableSetOf<String>()
+        remaining.forEach { d ->
+            d.document.thumbnailPath?.let { referenced.add(it) }
+            d.document.pdfPath?.let { referenced.add(it) }
+            d.pages.forEach { referenced.add(it.imagePath) }
+        }
+        fileStorageManager.pruneOrphanDirectories(referenced)
     }
 
     companion object {

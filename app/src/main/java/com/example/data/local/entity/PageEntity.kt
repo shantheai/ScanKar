@@ -24,5 +24,8 @@ data class PageEntity(
     val imagePath: String,
     val rotationDegrees: Int = 0,
     val extractedText: String = "",
+    val ocrBlocksJson: String = "",
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
 )

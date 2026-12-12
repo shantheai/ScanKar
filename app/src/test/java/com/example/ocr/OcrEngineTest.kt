@@ -1,5 +1,7 @@
 package com.example.ocr
 
+import com.example.data.model.OcrBlockData
+import com.example.data.model.OcrBox
 import com.example.data.model.OcrLanguage
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -10,32 +12,35 @@ class OcrEngineTest {
 
     private class FakeTextRecognizerAdapter(
         private val response: String = "",
+        private val blocks: List<OcrBlockData> = emptyList(),
         private val error: Throwable? = null
     ) : TextRecognizerAdapter {
         var callCount: Int = 0
             private set
 
-        override suspend fun recognizeText(imagePath: String): String {
+        override suspend fun recognizePage(imagePath: String): RecognizedPageData {
             callCount++
             error?.let { throw it }
-            return response
+            return RecognizedPageData(fullText = response, blocks = blocks, imageWidth = 1000, imageHeight = 1400)
         }
 
         override fun close() = Unit
     }
 
     @Test
-    fun `english mode uses latin recognizer only`() = runTest {
-        val latin = FakeTextRecognizerAdapter(response = "Electricity Bill Rs. 1250")
+    fun `english mode uses latin recognizer only and preserves blocks`() = runTest {
+        val sampleBlock = OcrBlockData("b0", "Electricity Bill Rs. 1250", OcrBox(10, 20, 400, 60), 0.94f)
+        val latin = FakeTextRecognizerAdapter(response = "Electricity Bill Rs. 1250", blocks = listOf(sampleBlock))
         val devanagari = FakeTextRecognizerAdapter(response = "बिजली का बिल")
         val engine = OcrEngine(latin, devanagari)
 
         val result = engine.recognize("page1.jpg", OcrLanguage.ENGLISH)
 
-        assertEquals(
-            OcrResult.Success("Electricity Bill Rs. 1250", OcrLanguage.ENGLISH),
-            result
-        )
+        assertTrue(result is OcrResult.Success)
+        val ok = result as OcrResult.Success
+        assertEquals("Electricity Bill Rs. 1250", ok.text)
+        assertEquals(OcrLanguage.ENGLISH, ok.resolvedLanguage)
+        assertEquals(1, ok.blocks.size)
         assertEquals(1, latin.callCount)
         assertEquals(0, devanagari.callCount)
     }
@@ -48,10 +53,10 @@ class OcrEngineTest {
 
         val result = engine.recognize("page1.jpg", OcrLanguage.HINDI)
 
-        assertEquals(
-            OcrResult.Success("आधार पहचान पत्र", OcrLanguage.HINDI),
-            result
-        )
+        assertTrue(result is OcrResult.Success)
+        val ok = result as OcrResult.Success
+        assertEquals("आधार पहचान पत्र", ok.text)
+        assertEquals(OcrLanguage.HINDI, ok.resolvedLanguage)
         assertEquals(0, latin.callCount)
         assertEquals(1, devanagari.callCount)
     }
@@ -62,12 +67,10 @@ class OcrEngineTest {
         val devanagari = FakeTextRecognizerAdapter(response = "चालान")
         val engine = OcrEngine(latin, devanagari)
 
-        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO)
+        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO) as OcrResult.Success
 
-        assertEquals(
-            OcrResult.Success("Invoice #4821 Total INR 850", OcrLanguage.ENGLISH),
-            result
-        )
+        assertEquals("Invoice #4821 Total INR 850", result.text)
+        assertEquals(OcrLanguage.ENGLISH, result.resolvedLanguage)
         assertEquals(1, latin.callCount)
         assertEquals(0, devanagari.callCount)
     }
@@ -78,12 +81,10 @@ class OcrEngineTest {
         val devanagari = FakeTextRecognizerAdapter(response = "नाम: रमेश कुमार")
         val engine = OcrEngine(latin, devanagari)
 
-        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO)
+        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO) as OcrResult.Success
 
-        assertEquals(
-            OcrResult.Success("नाम: रमेश कुमार", OcrLanguage.HINDI),
-            result
-        )
+        assertEquals("नाम: रमेश कुमार", result.text)
+        assertEquals(OcrLanguage.HINDI, result.resolvedLanguage)
         assertEquals(1, latin.callCount)
         assertEquals(1, devanagari.callCount)
     }
@@ -94,12 +95,10 @@ class OcrEngineTest {
         val devanagari = FakeTextRecognizerAdapter(response = "हिंदी नोट्स अध्याय 1")
         val engine = OcrEngine(latin, devanagari)
 
-        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO)
+        val result = engine.recognize("page1.jpg", OcrLanguage.AUTO) as OcrResult.Success
 
-        assertEquals(
-            OcrResult.Success("हिंदी नोट्स अध्याय 1", OcrLanguage.HINDI),
-            result
-        )
+        assertEquals("हिंदी नोट्स अध्याय 1", result.text)
+        assertEquals(OcrLanguage.HINDI, result.resolvedLanguage)
         assertEquals(1, latin.callCount)
         assertEquals(1, devanagari.callCount)
     }

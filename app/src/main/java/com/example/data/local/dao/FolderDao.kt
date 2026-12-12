@@ -12,6 +12,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders ORDER BY CASE WHEN presetKey IS NOT NULL THEN 0 ELSE 1 END, createdAt ASC")
     fun observeAllFolders(): Flow<List<FolderEntity>>
 
+    @Query("SELECT * FROM folders ORDER BY CASE WHEN presetKey IS NOT NULL THEN 0 ELSE 1 END, createdAt ASC")
+    suspend fun getAllFoldersSnapshot(): List<FolderEntity>
+
     @Query("SELECT * FROM folders WHERE id = :folderId")
     suspend fun getById(folderId: Long): FolderEntity?
 

@@ -1,140 +1,263 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ScanKar</string>
-    <string name="app_tagline">Offline Document Studio</string>
+    <string name="app_name">ScanKaro</string>
 
-    <!-- Home Screen -->
-    <string name="home_search_placeholder">Search titles, tags, or scanned text…</string>
-    <string name="home_clear_search">Clear search</string>
-    <string name="home_settings_cd">Open settings</string>
-    <string name="home_scan_fab">Scan</string>
-    <string name="home_scan_fab_cd">Scan new document</string>
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Common Actions & Content Descriptions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_create">Create</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_tags">Tags</string>
+    <string name="action_move">Move</string>
+    <string name="action_share">Share</string>
+    <string name="action_open">Open</string>
+    <string name="action_close">Close</string>
+    <string name="action_done">Done</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="action_import_photos">Import Photos</string>
+    <string name="action_update_play_services">Update Play Services</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_toggle_theme">Switch light or dark theme</string>
+    <string name="cd_toggle_star">Toggle star</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_scan_fab">Scan a document. Long press for quick actions.</string>
+
+    <!-- Onboarding (S8) -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_get_started">Get Started</string>
+    <string name="onboarding_choose_language">Choose language</string>
+    <string name="onboarding_title_1">Fast Offline Document Scanner</string>
+    <string name="onboarding_body_1">Capture bills, notes, ID cards, and multi-page files with automatic edge detection and zero watermarks.</string>
+    <string name="onboarding_title_2">Tables to Excel &amp; Searchable PDF</string>
+    <string name="onboarding_body_2">Extract English and Hindi text on your device, edit detected tables inline, and export clean Excel, Word, or Searchable PDF files.</string>
+    <string name="onboarding_title_3">100% Private on Your Device</string>
+    <string name="onboarding_body_3">No account, no cloud upload, and no storage permission required. Every scan stays safely on your phone.</string>
+
+    <!-- Home (S1) -->
+    <string name="home_greeting">Namaste</string>
+    <string name="home_tagline">Offline scanner • Tables • Searchable PDF</string>
+    <string name="home_search_hint">Search documents, text, or tables</string>
+    <string name="home_cta_scan_title">Scan a document</string>
+    <string name="home_cta_scan_subtitle">Auto-crop • Hindi &amp; English OCR • No watermark</string>
+    <string name="home_chip_id_card">ID Card</string>
+    <string name="home_chip_qr">QR Code</string>
+    <string name="home_chip_import">Photos</string>
+    <string name="home_recent_title">Recent scans</string>
+    <string name="home_search_results_title">Search results</string>
+    <string name="home_see_all">See all</string>
+    <string name="home_empty_title">No documents yet</string>
+    <string name="home_empty_subtitle">Tap Scan a document or the camera button to capture your first page.</string>
+    <string name="home_empty_search_title">No matching documents</string>
+    <string name="home_empty_search_subtitle">Try a different keyword from a title, tag, table, or extracted text.</string>
     <string name="home_folder_all">All</string>
+    <string name="home_folder_unfiled">Unfiled</string>
     <string name="home_folder_new">New folder</string>
     <string name="home_folder_preset_ids">IDs</string>
     <string name="home_folder_preset_bills">Bills</string>
     <string name="home_folder_preset_notes">Notes</string>
     <string name="home_folder_preset_receipts">Receipts</string>
-    <string name="home_folder_unfiled">Unfiled</string>
-    <string name="home_empty_title">Your offline vault is ready</string>
-    <string name="home_empty_subtitle">Scan IDs, bills, notes, or receipts. Everything stays private on your phone—no login, no watermark, no internet needed.</string>
-    <string name="home_empty_cta">Scan first document</string>
-    <string name="home_search_empty_title">No matching documents</string>
-    <string name="home_search_empty_subtitle">Try another keyword, folder, or extract text from your scans to search inside pages.</string>
-    <string name="home_page_count_single">1 page</string>
-    <string name="home_page_count_plural">%1$d pages</string>
     <string name="home_selected_count">%1$d selected</string>
-    <string name="home_select_all">Select all</string>
-    <string name="home_move_selected">Move</string>
-    <string name="home_delete_selected">Delete</string>
-    <string name="home_close_selection_cd">Exit selection mode</string>
-    <string name="home_doc_thumbnail_cd">Document preview for %1$s</string>
+    <string name="home_scan_saved">Scan saved</string>
+    <string name="home_scan_failed">Could not save scan</string>
+    <string name="home_deleted_message">Documents deleted</string>
+    <string name="home_moved_message">Moved to folder</string>
+    <string name="home_folder_created">Folder \"%1$s\" created</string>
+    <string name="doc_page_count">%1$d pg</string>
 
-    <!-- Dialogs & Sheets -->
-    <string name="dialog_new_folder_title">Create folder</string>
-    <string name="dialog_new_folder_hint">Folder name (e.g. College, Tax)</string>
+    <!-- Document Type Badges -->
+    <string name="doc_type_table">Table</string>
+    <string name="doc_type_text">Text</string>
+    <string name="doc_type_id_card">ID Card</string>
+    <string name="doc_type_document">Scan</string>
+
+    <!-- Library (S6) -->
+    <string name="library_filter_all">All</string>
+    <string name="library_filter_tables">Tables</string>
+    <string name="library_filter_text">Text</string>
+    <string name="library_filter_starred">Starred</string>
+    <string name="library_filter_week">This week</string>
+    <string name="library_sort_cd">Sort documents</string>
+    <string name="library_sort_recent">Most recent</string>
+    <string name="library_sort_name">Name (A–Z)</string>
+    <string name="library_sort_pages">Most pages</string>
+    <string name="library_empty_title">Nothing in this view</string>
+    <string name="library_empty_subtitle">Try another filter or scan a new document.</string>
+    <string name="library_deleted_undo_msg">Deleted \"%1$s\"</string>
+
+    <!-- Quick Actions, ID Card & QR -->
+    <string name="quick_actions_title">Quick capture</string>
+    <string name="quick_action_import_sub">Pick existing images from gallery</string>
+    <string name="quick_action_id_card">ID Card (Front &amp; Back)</string>
+    <string name="quick_action_id_card_sub">Arrange both sides cleanly on one A4 page</string>
+    <string name="quick_action_qr_scan">Scan QR or Barcode</string>
+    <string name="quick_action_qr_scan_sub">Read links, UPI IDs, and codes offline</string>
+    <string name="id_card_sheet_title">Two-Side ID Card</string>
+    <string name="id_card_sheet_subtitle">Select the front and back photos to compose a print-ready A4 ID sheet.</string>
+    <string name="id_card_name_label">Document name (optional)</string>
+    <string name="id_card_name_placeholder">e.g., Aadhaar or Employee ID</string>
+    <string name="id_card_front_label">Front side</string>
+    <string name="id_card_back_label">Back side</string>
+    <string name="id_card_create_cta">Create A4 ID Sheet</string>
+    <string name="id_card_created_toast">ID Card sheet created</string>
+    <string name="barcode_results_title">Detected Codes</string>
+    <string name="barcode_none_found">No QR code or barcode detected in that image</string>
+    <string name="toast_copied">Copied to clipboard</string>
+
+    <!-- Document Studio (Pages / Table S3 / Text S4) -->
+    <string name="studio_tab_pages">Pages</string>
+    <string name="studio_tab_table">Table</string>
+    <string name="studio_tab_text">Text</string>
+    <string name="viewer_page_indicator">Page %1$d of %2$d</string>
+    <string name="viewer_run_ocr">Extract Text</string>
+    <string name="viewer_scan_qr_chip">Scan QR</string>
+    <string name="viewer_rotate">Rotate</string>
+    <string name="viewer_reorder">Reorder</string>
+    <string name="viewer_delete_page">Delete Page</string>
+    <string name="viewer_add_pages">Add pages from photos</string>
+    <string name="viewer_export_pdf">Export PDF</string>
+    <string name="viewer_ocr_copy">Copy</string>
+    <string name="viewer_ocr_done">Text extracted &amp; indexed</string>
+    <string name="viewer_ocr_no_text">No readable text found on this page</string>
+    <string name="viewer_ocr_failed">Text extraction failed</string>
+    <string name="viewer_page_rotated">Page rotated</string>
+    <string name="viewer_page_deleted">Page deleted</string>
+    <string name="viewer_pages_reordered">Page order updated</string>
+    <string name="viewer_pages_added">Added %1$s page(s)</string>
+    <string name="viewer_export_failed">Export failed</string>
+    <string name="viewer_share_failed">Could not prepare file for sharing</string>
+    <string name="viewer_renamed">Document renamed</string>
+    <string name="viewer_tags_saved">Tags saved</string>
+    <string name="viewer_delete_page_confirm">Delete this page from the document?</string>
+    <string name="viewer_delete_last_page_confirm">This is the last page. Deleting it will remove the entire document.</string>
+    <string name="viewer_reorder_title">Reorder pages</string>
+    <string name="viewer_reorder_hint">Drag handles or use arrows to arrange pages.</string>
+    <string name="viewer_reorder_drag_cd">Drag page %1$d</string>
+    <string name="viewer_reorder_move_up_cd">Move page up</string>
+    <string name="viewer_reorder_move_down_cd">Move page down</string>
+
+    <!-- Table Editor (S3) -->
+    <string name="table_empty_title">No table detected yet</string>
+    <string name="table_empty_subtitle">Run on-device OCR on this page to detect columns and rows automatically, or convert extracted text into a table.</string>
+    <string name="table_detect_cta">Detect Table with OCR</string>
+    <string name="table_convert_text_cta">Convert Text to Table</string>
+    <string name="table_dimensions_summary">%1$d rows • %2$d columns</string>
+    <string name="table_add_row">Add row</string>
+    <string name="table_add_col">Add column</string>
+    <string name="table_merge_row">Merge row</string>
+    <string name="table_merge_col">Merge col</string>
+    <string name="table_delete_row">Delete row</string>
+    <string name="table_delete_col">Delete col</string>
+    <string name="table_edit_header_title">Edit column %1$d header</string>
+    <string name="table_edit_cell_title">Edit row %1$d, column %2$d</string>
+    <string name="table_cell_value_label">Cell value</string>
+    <string name="table_saved_toast">Table saved</string>
+    <string name="toast_table_copied">Table copied for Excel / Sheets</string>
+
+    <!-- Text Editor (S4) -->
+    <string name="text_empty_title">No text extracted yet</string>
+    <string name="text_empty_subtitle">Run offline English &amp; Hindi OCR on your scan or add a manual text block below.</string>
+    <string name="text_add_block">Add block</string>
+    <string name="text_word_count">%1$d words</string>
+    <string name="text_find_hint">Find in this document</string>
+    <string name="text_saved_toast">Text changes saved</string>
+
+    <!-- Export Bottom Sheet (S5) -->
+    <string name="export_sheet_title">Export &amp; Share</string>
+    <string name="export_filename_label">File name</string>
+    <string name="export_pdf_cta">Save PDF</string>
+    <string name="export_excel_cta">Save Excel (.xlsx)</string>
+    <string name="export_excel_no_table">Excel (.xlsx) — detect a table first</string>
+    <string name="export_word_cta">Word (.docx)</string>
+    <string name="export_txt_cta">Text (.txt)</string>
+    <string name="export_searchable_pdf_title">Searchable PDF</string>
+    <string name="export_searchable_pdf_sub">Embed selectable OCR text layer inside PDF</string>
+    <string name="export_pdf_options_toggle">PDF quality &amp; page range</string>
+    <string name="export_quality_label">Image quality</string>
+    <string name="export_quality_standard">Standard</string>
+    <string name="export_quality_high">High</string>
+    <string name="export_page_range_label">Page range (1–%1$d)</string>
+    <string name="export_quick_share_label">Quick share</string>
+    <string name="export_share_whatsapp">WhatsApp</string>
+    <string name="export_saved_toast">Saved %1$s</string>
+
+    <!-- OCR Languages -->
+    <string name="ocr_lang_auto">Auto</string>
+    <string name="ocr_lang_english">English</string>
+    <string name="ocr_lang_hindi">Hindi</string>
+
+    <!-- Dialogs -->
+    <string name="dialog_new_folder_title">New folder</string>
+    <string name="dialog_new_folder_hint">Folder name</string>
     <string name="dialog_move_title">Move to folder</string>
-    <string name="dialog_delete_docs_title">Delete %1$d document(s)?</string>
-    <string name="dialog_delete_docs_message">Scanned pages and PDFs will be permanently removed from this device.</string>
-    <string name="dialog_delete_doc_title">Delete document?</string>
-    <string name="dialog_delete_page_title">Delete this page?</string>
-    <string name="dialog_delete_page_message">This page will be permanently removed. If it is the last page, the document will be deleted.</string>
+    <string name="dialog_delete_title">Delete documents?</string>
+    <string name="dialog_delete_message">Permanently delete %1$d document(s) and their local files from this device?</string>
     <string name="dialog_rename_title">Rename document</string>
     <string name="dialog_rename_hint">Document title</string>
     <string name="dialog_tags_title">Manage tags</string>
-    <string name="dialog_tags_hint">Add tag (e.g. Aadhaar, Paid, 2026)</string>
-    <string name="dialog_tags_add">Add</string>
-    <string name="dialog_tags_empty">No tags yet. Add quick labels to find documents faster.</string>
-    <string name="action_cancel">Cancel</string>
-    <string name="action_create">Create</string>
-    <string name="action_save">Save</string>
-    <string name="action_delete">Delete</string>
-    <string name="action_done">Done</string>
-    <string name="action_close">Close</string>
-    <string name="action_share">Share</string>
-    <string name="action_copy">Copy</string>
+    <string name="dialog_tags_hint">Add tag (e.g., Tax, GST)</string>
+    <string name="dialog_tags_add">Add tag</string>
+    <string name="dialog_tags_empty">No tags added yet.</string>
 
-    <!-- Scanner & Play Services States -->
-    <string name="scanner_importing">Saving scanned pages…</string>
-    <string name="scanner_canceled">Scan canceled</string>
-    <string name="scanner_failed">Could not start scanner. Please try again.</string>
-    <string name="scanner_import_photos_cd">Import photos from gallery</string>
-    <string name="scanner_import_photos">Import photos</string>
-    <string name="scanner_fallback_title">Scanner could not complete</string>
-    <string name="scanner_fallback_message">Google Play services document scanner encountered an issue on this device. You can try again, update Google Play services, or import photos directly from your gallery.</string>
-    <string name="scanner_play_services_title">Google Play services required</string>
-    <string name="scanner_play_services_message">ScanKar uses Google Play services on-device document detection for crisp scanning. Please install or update Google Play services to scan documents.</string>
-    <string name="scanner_play_services_update">Fix Play services</string>
+    <!-- Scanner Fallback -->
+    <string name="scanner_fallback_dialog_title">Use Photos Instead</string>
+    <string name="scanner_fallback_dialog_message">The camera document scanner could not complete right now. You can still import photos directly from your gallery.</string>
+    <string name="scanner_low_ram_message">This device has low memory for the live document scanner. You can import document photos directly from your gallery.</string>
+    <string name="scanner_play_services_title">Google Play Services Required</string>
+    <string name="scanner_play_services_unavailable">Update Google Play Services to use the live camera scanner, or import photos directly from your gallery.</string>
 
-    <!-- Document Viewer -->
-    <string name="viewer_back_cd">Back to documents</string>
-    <string name="viewer_page_indicator">Page %1$d of %2$d</string>
-    <string name="viewer_action_rotate">Rotate</string>
-    <string name="viewer_action_reorder">Reorder</string>
-    <string name="viewer_action_ocr">Extract text</string>
-    <string name="viewer_action_export_pdf">Export PDF</string>
-    <string name="viewer_action_share">Share</string>
-    <string name="viewer_action_delete_page">Delete page</string>
-    <string name="viewer_action_rename">Rename</string>
-    <string name="viewer_action_tags">Edit tags</string>
-    <string name="viewer_action_move">Move folder</string>
-    <string name="viewer_action_delete_doc">Delete document</string>
-    <string name="viewer_more_options_cd">More document options</string>
-    <string name="viewer_share_pdf">Share PDF</string>
-    <string name="viewer_share_page">Share current page (JPG)</string>
-    <string name="viewer_page_image_cd">Scanned page %1$d</string>
-    <string name="viewer_pdf_rebuilding">Generating PDF…</string>
-    <string name="viewer_pdf_exported_downloads">Saved %1$s to Downloads/ScanKar</string>
-    <string name="viewer_pdf_exported_private">Saved %1$s on device</string>
-    <string name="viewer_pdf_export_failed">Could not export PDF</string>
-    <string name="viewer_share_failed">Unable to share file</string>
-    <string name="viewer_rotate_failed">Could not rotate page</string>
-    <string name="viewer_reorder_title">Reorder pages</string>
-    <string name="viewer_reorder_hint">Drag pages or use arrows to rearrange order</string>
-    <string name="viewer_reorder_move_up_cd">Move page earlier</string>
-    <string name="viewer_reorder_move_down_cd">Move page later</string>
-    <string name="viewer_reorder_drag_cd">Drag handle for page %1$d</string>
-
-    <!-- OCR Sheet -->
-    <string name="ocr_title">Extracted text</string>
-    <string name="ocr_language_label">OCR language</string>
-    <string name="ocr_lang_english">English</string>
-    <string name="ocr_lang_hindi">Hindi (हिंदी)</string>
-    <string name="ocr_lang_auto">Auto</string>
-    <string name="ocr_running">Reading text on-device…</string>
-    <string name="ocr_empty_title">No text found on this page</string>
-    <string name="ocr_empty_subtitle">Try switching the OCR language (English / Hindi / Auto) or rotating the page upright.</string>
-    <string name="ocr_reextract">Re-scan text</string>
-    <string name="ocr_copied">Copied to clipboard</string>
-    <string name="ocr_share_subject">Extracted text — %1$s</string>
-    <string name="ocr_detected_badge">Detected: %1$s</string>
-    <string name="ocr_indexed_hint">Saved for offline search</string>
-
-    <!-- Settings Screen -->
+    <!-- Settings (S7) & Organization Mode (S9) -->
     <string name="settings_title">Settings</string>
-    <string name="settings_back_cd">Back</string>
-    <string name="settings_section_language">Language &amp; OCR</string>
-    <string name="settings_app_language">App language</string>
-    <string name="settings_lang_english">English</string>
-    <string name="settings_lang_hindi">हिंदी (Hindi)</string>
-    <string name="settings_default_ocr">Default OCR language</string>
-    <string name="settings_section_scanner">Scanner options</string>
-    <string name="settings_page_limit">Max pages per scan</string>
-    <string name="settings_page_limit_value">%1$d pages</string>
-    <string name="settings_gallery_import">Allow gallery import</string>
-    <string name="settings_gallery_import_subtitle">Import existing photos inside the scanner</string>
     <string name="settings_section_appearance">Appearance</string>
-    <string name="settings_theme_mode">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
-    <string name="settings_section_pro">Upgrade</string>
-    <string name="settings_pro_title">ScanKar Pro</string>
-    <string name="settings_pro_subtitle">PDF password lock, batch tools &amp; signatures</string>
-    <string name="settings_pro_badge">Soon</string>
-    <string name="settings_pro_dialog_title">ScanKar Pro is coming soon</string>
-    <string name="settings_pro_dialog_message">Core scanning, watermark-free PDFs, and offline English &amp; Hindi OCR will always stay free. Optional Pro extras are planned for a future update.</string>
-    <string name="settings_section_about">About</string>
-    <string name="settings_about_version">Version %1$s</string>
-    <string name="settings_about_privacy">100% offline on-device scanning &amp; OCR. No account, no cloud upload, no watermark.</string>
+    <string name="settings_section_language">Language</string>
+    <string name="settings_lang_system">System</string>
+    <string name="settings_lang_english">English</string>
+    <string name="settings_lang_hindi">हिंदी</string>
+    <string name="settings_section_scanning">Scanning</string>
+    <string name="settings_page_limit_label">Pages per scan: %1$d</string>
+    <string name="settings_gallery_import_title">Allow gallery import</string>
+    <string name="settings_gallery_import_subtitle">Import existing document photos from your device</string>
+    <string name="settings_cleanup_mode_label">Default scan cleanup</string>
+    <string name="settings_cleanup_full">Full enhance</string>
+    <string name="settings_cleanup_base">Basic filter</string>
+    <string name="settings_section_ocr">Text Recognition (OCR)</string>
+    <string name="settings_default_ocr_subtitle">Default language used when extracting text from new scans</string>
+    <string name="settings_section_storage">Local Storage</string>
+    <string name="settings_storage_docs_label">Saved documents (%1$d)</string>
+    <string name="settings_storage_cache_label">Temporary cache</string>
+    <string name="settings_clear_cache_cta">Clear cache</string>
+    <string name="settings_clear_history_cta">Clear history</string>
+    <string name="settings_cache_cleared">Cleared %1$s of temporary cache</string>
+    <string name="settings_history_cleared">Removed %1$d document(s), freed %2$s</string>
+    <string name="settings_clear_history_confirm_title">Clear all scan history?</string>
+    <string name="settings_clear_history_confirm_body">This will permanently delete all %1$d document(s) (%2$s) and local files from this device.</string>
+    <string name="org_activate_row_title">Activate organization mode</string>
+    <string name="org_activate_row_sub">Enter a team access code for Excel-first &amp; feeder sheet presets</string>
+    <string name="org_sheet_title">Organization Access</string>
+    <string name="org_sheet_subtitle">Enter your device-bound organization access code. Codes are verified offline and never logged.</string>
+    <string name="org_device_fingerprint">Device ID: %1$s</string>
+    <string name="org_code_label">Access code</string>
+    <string name="org_code_placeholder">Enter organization code</string>
+    <string name="org_code_invalid">Access code was not recognized for this device.</string>
+    <string name="org_activate_cta">Activate</string>
+    <string name="org_mode_active_title">Organization Mode Active</string>
+    <string name="org_mode_active_desc">Excel-first export ordering and feeder-sheet table templates are enabled on this device.</string>
+    <string name="org_support_contact">Support: %1$s</string>
+    <string name="org_deactivate_cta">Deactivate organization mode</string>
+    <string name="org_activated_toast">Organization mode enabled: %1$s</string>
+    <string name="org_deactivated_toast">Reverted to standard ScanKaro defaults</string>
+    <string name="settings_section_about">About ScanKaro</string>
+    <string name="settings_about_version">ScanKaro v%1$s</string>
+    <string name="settings_privacy_notice">100% offline processing. Your documents, tables, OCR text, and barcodes never leave your device, in line with DPDP data-minimization principles.</string>
 </resources>

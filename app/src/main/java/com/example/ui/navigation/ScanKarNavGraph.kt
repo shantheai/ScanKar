@@ -5,19 +5,15 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.home.HomeScreen
-import com.example.ui.settings.SettingsScreen
+import com.example.ui.main.MainShellScreen
 import com.example.ui.viewer.DocumentViewerScreen
 import kotlinx.serialization.Serializable
 
 @Serializable
-data object HomeRoute
+data object MainRoute
 
 @Serializable
 data class DocumentViewerRoute(val documentId: Long)
-
-@Serializable
-data object SettingsRoute
 
 @Composable
 fun ScanKarNavGraph(
@@ -25,27 +21,18 @@ fun ScanKarNavGraph(
 ) {
     NavHost(
         navController = navController,
-        startDestination = HomeRoute
+        startDestination = MainRoute
     ) {
-        composable<HomeRoute> {
-            HomeScreen(
+        composable<MainRoute> {
+            MainShellScreen(
                 onOpenDocument = { docId ->
                     navController.navigate(DocumentViewerRoute(docId))
-                },
-                onOpenSettings = {
-                    navController.navigate(SettingsRoute)
                 }
             )
         }
 
         composable<DocumentViewerRoute> {
             DocumentViewerScreen(
-                onNavigateBack = { navController.popBackStack() }
-            )
-        }
-
-        composable<SettingsRoute> {
-            SettingsScreen(
                 onNavigateBack = { navController.popBackStack() }
             )
         }

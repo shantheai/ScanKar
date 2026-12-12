@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.example.data.model.DocumentType
 import com.example.data.model.OcrLanguage
 
 @Entity(
@@ -18,7 +19,9 @@ import com.example.data.model.OcrLanguage
     ],
     indices = [
         Index(value = ["folderId"]),
-        Index(value = ["updatedAt"])
+        Index(value = ["updatedAt"]),
+        Index(value = ["isStarred"]),
+        Index(value = ["docType"])
     ]
 )
 data class DocumentEntity(
@@ -30,7 +33,10 @@ data class DocumentEntity(
     val thumbnailPath: String? = null,
     val pdfPath: String? = null,
     val pdfDirty: Boolean = false,
-    val ocrLanguage: String = OcrLanguage.ENGLISH.storageKey,
+    val ocrLanguage: String = OcrLanguage.AUTO.storageKey,
+    val docType: String = DocumentType.DOCUMENT.storageKey,
+    val isStarred: Boolean = false,
+    val tableJson: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -39,4 +45,6 @@ data class DocumentEntity(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+
+    fun parsedDocType(): DocumentType = DocumentType.fromKey(docType)
 }

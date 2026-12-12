@@ -48,6 +48,7 @@ hiltNavigationCompose = "1.2.0"
 mlkitDocumentScanner = "16.0.0"
 mlkitTextRecognition = "16.0.1"
 mlkitTextRecognitionDevanagari = "16.0.1"
+mlkitBarcodeScanning = "17.3.0"
 
 
 [libraries]
@@ -111,6 +112,7 @@ androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navig
 mlkit-document-scanner = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version.ref = "mlkitDocumentScanner" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 mlkit-text-recognition-devanagari = { group = "com.google.mlkit", name = "text-recognition-devanagari", version.ref = "mlkitTextRecognitionDevanagari" }
+mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcodeScanning" }
 
 
 [plugins]

@@ -9,15 +9,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Handles memory-safe image downsampling (inSampleSize) and in-place page rotations.
+ * Handles memory-safe image downsampling (inSampleSize), dimension reading, and in-place page rotations.
  */
 @Singleton
 class ImageProcessor @Inject constructor() {
 
-    /**
-     * Generates a downsampled JPEG thumbnail without ever decoding the full-resolution scan
-     * into memory.
-     */
+    fun readImageDimensions(file: File): Pair<Int, Int> {
+        if (!file.exists()) return 0 to 0
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        return opts.outWidth.coerceAtLeast(0) to opts.outHeight.coerceAtLeast(0)
+    }
+
     fun createDownsampledThumbnail(
         sourceImageFile: File,
         targetThumbnailFile: File,
@@ -38,10 +41,6 @@ class ImageProcessor @Inject constructor() {
         }
     }
 
-    /**
-     * Rotates a JPEG image file clockwise by [degrees] (typically 90) using a safe sampled decode
-     * ceiling and atomic file replacement.
-     */
     fun rotateImageFile(imageFile: File, degrees: Float = 90f): Boolean {
         if (!imageFile.exists()) return false
         val original = decodeSampledBitmap(imageFile, MAX_EDIT_DIMENSION_PX, MAX_EDIT_DIMENSION_PX)
@@ -77,10 +76,6 @@ class ImageProcessor @Inject constructor() {
         }
     }
 
-    /**
-     * Decodes a bitmap from [file] using a power-of-two [BitmapFactory.Options.inSampleSize]
-     * so large scanned photos never exhaust memory.
-     */
     fun decodeSampledBitmap(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
         if (!file.exists()) return null
         val boundsOptions = BitmapFactory.Options().apply {

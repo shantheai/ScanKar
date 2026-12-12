@@ -1,109 +1,193 @@
 package com.example.ui.home
 
-import android.app.Activity
-import android.content.Intent
-import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ads.AdManager
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.AppLanguage
+import com.example.data.model.AppThemeMode
+import com.example.data.model.BarcodeDetection
+import com.example.data.model.DocumentType
+import com.example.data.model.LibraryFilter
+import com.example.data.model.LibrarySort
 import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.SettingsRepository
+import com.example.ocr.OcrEngine
+import com.example.ocr.OcrResult
+import com.example.ocr.StructureEngine
+import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.DocumentScannerManager
+import com.example.scanner.ExportFileResult
 import com.example.scanner.PlayServicesStatus
+import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class HomeUiState(
-    val documents: List<DocumentWithDetails> = emptyList(),
-    val folders: List<FolderEntity> = emptyList(),
     val searchQuery: String = "",
     val selectedFolderId: Long? = null,
+    val activeFilter: LibraryFilter = LibraryFilter.ALL,
+    val sortOrder: LibrarySort = LibrarySort.RECENT,
+    val folders: List<FolderEntity> = emptyList(),
+    val documents: List<DocumentWithDetails> = emptyList(),
+    val recentDocuments: List<DocumentWithDetails> = emptyList(),
     val selectedDocumentIds: Set<Long> = emptySet(),
     val isImportingScan: Boolean = false,
-    val isLaunchingScanner: Boolean = false,
-    val playServicesError: PlayServicesStatus.Unavailable? = null,
-    val showScannerFallbackDialog: Boolean = false,
+    val isScanningBarcode: Boolean = false,
+    val barcodeResults: List<BarcodeDetection>? = null,
     val settings: AppSettings = AppSettings()
 ) {
-    val isMultiSelectMode: Boolean get() = selectedDocumentIds.isNotEmpty()
+    val isSelectionMode: Boolean get() = selectedDocumentIds.isNotEmpty()
 }
 
-sealed interface HomeUiEvent {
-    data class LaunchScanner(val intentSender: IntentSender) : HomeUiEvent
-    data class OpenDocument(val documentId: Long) : HomeUiEvent
-    data object ScanCanceled : HomeUiEvent
-    data object ScanFailed : HomeUiEvent
+sealed interface HomeEvent {
+    data class OpenDocument(val documentId: Long) : HomeEvent
+    data class ShowMessage(val messageKey: HomeMessageKey, val detail: String = "") : HomeEvent
+    data class ShowUndoDelete(val documentId: Long, val title: String) : HomeEvent
+    data class ExportReady(val result: ExportFileResult) : HomeEvent
 }
 
+enum class HomeMessageKey {
+    SCAN_IMPORTED,
+    ID_CARD_CREATED,
+    SCAN_FAILED,
+    DOCUMENTS_DELETED,
+    DOCUMENTS_MOVED,
+    FOLDER_CREATED,
+    NO_BARCODE_FOUND,
+    EXPORT_FAILED
+}
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val documentRepository: DocumentRepository,
     private val settingsRepository: SettingsRepository,
-    private val scannerManager: DocumentScannerManager,
-    private val adManager: AdManager
+    val scannerManager: DocumentScannerManager,
+    private val ocrEngine: OcrEngine,
+    private val structureEngine: StructureEngine,
+    private val barcodeScannerEngine: BarcodeScannerEngine
 ) : ViewModel() {
 
-    private val searchQueryFlow = MutableStateFlow("")
-    private val selectedFolderIdFlow = MutableStateFlow<Long?>(null)
-    private val selectedDocumentIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
-    private val isImportingScanFlow = MutableStateFlow(false)
-    private val isLaunchingScannerFlow = MutableStateFlow(false)
-    private val playServicesErrorFlow = MutableStateFlow<PlayServicesStatus.Unavailable?>(null)
-    private val showScannerFallbackDialogFlow = MutableStateFlow(false)
+    private val _searchQuery = MutableStateFlow("")
+    private val _selectedFolderId = MutableStateFlow<Long?>(null)
+    private val _activeFilter = MutableStateFlow(LibraryFilter.ALL)
+    private val _sortOrder = MutableStateFlow(LibrarySort.RECENT)
+    private val _selectedIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val _pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val _isImportingScan = MutableStateFlow(false)
+    private val _isScanningBarcode = MutableStateFlow(false)
+    private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
 
-    private val _events = MutableSharedFlow<HomeUiEvent>()
-    val events = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<HomeEvent>()
+    val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val documentsFlow = combine(searchQueryFlow, selectedFolderIdFlow) { query, folderId ->
+    private var pendingDeleteJobs = mutableMapOf<Long, Job>()
+
+    val settingsFlow: StateFlow<AppSettings> = settingsRepository.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AppSettings()
+    )
+
+    private val debouncedQuery = _searchQuery.debounce(150L)
+
+    private val rawDocumentsFlow = combine(
+        debouncedQuery,
+        _selectedFolderId
+    ) { query, folderId ->
         query to folderId
     }.flatMapLatest { (query, folderId) ->
         documentRepository.observeDocuments(query = query, folderId = folderId)
     }
 
-    val uiState: StateFlow<HomeUiState> = combine(
-        combine(documentsFlow, documentRepository.observeFolders(), settingsRepository.settingsFlow) { docs, folders, settings ->
-            Triple(docs, folders, settings)
-        },
-        combine(searchQueryFlow, selectedFolderIdFlow, selectedDocumentIdsFlow) { query, folderId, selected ->
-            Triple(query, folderId, selected)
-        },
-        combine(
-            isImportingScanFlow,
-            isLaunchingScannerFlow,
-            playServicesErrorFlow,
-            showScannerFallbackDialogFlow
-        ) { importing, launching, gmsError, fallbackDialog ->
-            ScannerUiFlags(importing, launching, gmsError, fallbackDialog)
+    private val allDocumentsFlow = documentRepository.observeDocuments(query = "", folderId = null)
+
+    private val filterAndSortFlow = combine(
+        rawDocumentsFlow,
+        _activeFilter,
+        _sortOrder,
+        _pendingDeleteIds
+    ) { docs, filter, sort, hiddenIds ->
+        val visible = docs.filter { it.document.id !in hiddenIds }
+        val weekCutoff = System.currentTimeMillis() - SEVEN_DAYS_MS
+        val filtered = when (filter) {
+            LibraryFilter.ALL -> visible
+            LibraryFilter.TABLES -> visible.filter { it.document.parsedDocType() == DocumentType.TABLE }
+            LibraryFilter.TEXT -> visible.filter { it.document.parsedDocType() == DocumentType.TEXT }
+            LibraryFilter.STARRED -> visible.filter { it.document.isStarred }
+            LibraryFilter.THIS_WEEK -> visible.filter { it.document.updatedAt >= weekCutoff }
         }
-    ) { (docs, folders, settings), (query, folderId, selected), flags ->
-        val validSelection = selected.intersect(docs.map { it.document.id }.toSet())
+        when (sort) {
+            LibrarySort.RECENT -> filtered.sortedByDescending { it.document.updatedAt }
+            LibrarySort.NAME -> filtered.sortedBy { it.document.title.lowercase() }
+            LibrarySort.PAGES -> filtered.sortedByDescending { it.document.pageCount }
+        }
+    }
+
+    private val baseStateFlow = combine(
+        _searchQuery,
+        _selectedFolderId,
+        _activeFilter,
+        _sortOrder,
+        documentRepository.observeFolders()
+    ) { query, folderId, filter, sort, folders ->
+        BaseState(query, folderId, filter, sort, folders)
+    }
+
+    private val auxStateFlow = combine(
+        _selectedIds,
+        _isImportingScan,
+        _isScanningBarcode,
+        _barcodeResults,
+        settingsFlow
+    ) { selected, importing, scanningQr, qrResults, settings ->
+        AuxState(selected, importing, scanningQr, qrResults, settings)
+    }
+
+    val uiState: StateFlow<HomeUiState> = combine(
+        baseStateFlow,
+        filterAndSortFlow,
+        allDocumentsFlow,
+        _pendingDeleteIds,
+        auxStateFlow
+    ) { base, filteredDocs, allDocs, hiddenIds, aux ->
+        val recent = if (base.query.isNotBlank()) {
+            filteredDocs.take(8)
+        } else {
+            allDocs.filter { it.document.id !in hiddenIds }.take(8)
+        }
         HomeUiState(
-            documents = docs,
-            folders = folders,
-            searchQuery = query,
-            selectedFolderId = folderId,
-            selectedDocumentIds = validSelection,
-            isImportingScan = flags.isImporting,
-            isLaunchingScanner = flags.isLaunching,
-            playServicesError = flags.gmsError,
-            showScannerFallbackDialog = flags.showFallbackDialog,
-            settings = settings
+            searchQuery = base.query,
+            selectedFolderId = base.folderId,
+            activeFilter = base.filter,
+            sortOrder = base.sort,
+            folders = base.folders,
+            documents = filteredDocs,
+            recentDocuments = recent,
+            selectedDocumentIds = aux.selectedIds,
+            isImportingScan = aux.importing,
+            isScanningBarcode = aux.scanningQr,
+            barcodeResults = aux.qrResults,
+            settings = aux.settings
         )
     }.stateIn(
         scope = viewModelScope,
@@ -114,190 +198,260 @@ class HomeViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             documentRepository.ensurePresetFoldersSeeded()
-        }
-        viewModelScope.launch {
             scannerManager.warmUpScannerModuleIfNeeded()
         }
     }
 
+    fun checkPlayServices(): PlayServicesStatus = scannerManager.checkPlayServicesAvailability()
+
+    fun hasSufficientRamForScanner(): Boolean = scannerManager.hasSufficientRamForScanner()
+
     fun onSearchQueryChange(query: String) {
-        searchQueryFlow.value = query
+        _searchQuery.value = query
     }
 
     fun onSelectFolder(folderId: Long?) {
-        selectedFolderIdFlow.value = folderId
+        _selectedFolderId.value = folderId
         clearSelection()
     }
 
-    fun onToggleSelection(documentId: Long) {
-        selectedDocumentIdsFlow.update { current ->
-            if (documentId in current) current - documentId else current + documentId
+    fun onSelectFilter(filter: LibraryFilter) {
+        _activeFilter.value = filter
+    }
+
+    fun onSelectSort(sort: LibrarySort) {
+        _sortOrder.value = sort
+    }
+
+    fun toggleLightDarkTheme() {
+        viewModelScope.launch {
+            val current = settingsFlow.value.themeMode
+            val next = if (current == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
+            settingsRepository.setThemeMode(next)
         }
     }
 
-    fun onSelectAll() {
-        val allIds = uiState.value.documents.map { it.document.id }.toSet()
-        selectedDocumentIdsFlow.value = allIds
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            settingsRepository.setAppLanguage(language)
+        }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            settingsRepository.setHasCompletedOnboarding(true)
+        }
+    }
+
+    fun toggleStar(documentId: Long, currentlyStarred: Boolean) {
+        viewModelScope.launch {
+            documentRepository.toggleStar(documentId, !currentlyStarred)
+        }
+    }
+
+    fun toggleSelection(documentId: Long) {
+        val current = _selectedIds.value
+        _selectedIds.value = if (documentId in current) current - documentId else current + documentId
     }
 
     fun clearSelection() {
-        selectedDocumentIdsFlow.value = emptySet()
+        _selectedIds.value = emptySet()
     }
 
     fun createFolder(name: String) {
         viewModelScope.launch {
-            documentRepository.createFolder(name)
+            val id = documentRepository.createFolder(name)
+            if (id != null) {
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.FOLDER_CREATED, name.trim()))
+            }
         }
     }
 
-    fun moveSelectedToFolder(targetFolderId: Long?) {
-        val ids = selectedDocumentIdsFlow.value.toList()
+    fun moveSelectedDocumentsToFolder(folderId: Long?) {
+        val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            documentRepository.moveDocumentsToFolder(ids, targetFolderId)
+            documentRepository.moveDocumentsToFolder(ids, folderId)
             clearSelection()
+            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_MOVED))
         }
     }
 
     fun deleteSelectedDocuments() {
-        val ids = selectedDocumentIdsFlow.value.toList()
+        val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
             documentRepository.deleteDocuments(ids)
             clearSelection()
+            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_DELETED))
         }
     }
 
-    fun requestScan(activity: Activity) {
-        // Guard against double taps launching overlapping GmsDocumentScanningDelegateActivity instances
-        if (isLaunchingScannerFlow.value || isImportingScanFlow.value) return
-
-        when (val status = scannerManager.checkPlayServicesAvailability()) {
-            is PlayServicesStatus.Unavailable -> {
-                playServicesErrorFlow.value = status
-                return
-            }
-
-            PlayServicesStatus.Available -> {
-                if (!scannerManager.hasSufficientRamForScanner()) {
-                    showScannerFallbackDialogFlow.value = true
-                    return
-                }
-                val currentSettings = uiState.value.settings
-                isLaunchingScannerFlow.value = true
-                viewModelScope.launch {
-                    try {
-                        val intentSender = scannerManager.getStartScanIntentSender(
-                            activity = activity,
-                            allowGalleryImport = currentSettings.allowGalleryImport,
-                            pageLimit = currentSettings.scanPageLimit
-                        )
-                        _events.emit(HomeUiEvent.LaunchScanner(intentSender))
-                    } catch (_: Exception) {
-                        isLaunchingScannerFlow.value = false
-                        showScannerFallbackDialogFlow.value = true
-                    }
-                }
+    fun exportSelectedDocumentPdf() {
+        val firstId = _selectedIds.value.firstOrNull() ?: return
+        viewModelScope.launch {
+            val result = documentRepository.exportPdfToDownloads(firstId)
+            clearSelection()
+            if (result != null) {
+                _events.emit(HomeEvent.ExportReady(result))
+            } else {
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.EXPORT_FAILED))
             }
         }
-    }
-
-    fun onScannerLaunchFailed() {
-        isLaunchingScannerFlow.value = false
-        showScannerFallbackDialogFlow.value = true
-    }
-
-    fun dismissPlayServicesDialog() {
-        playServicesErrorFlow.value = null
-    }
-
-    fun dismissScannerFallbackDialog() {
-        showScannerFallbackDialogFlow.value = false
-    }
-
-    fun resolvePlayServices(activity: Activity) {
-        val error = playServicesErrorFlow.value ?: return
-        playServicesErrorFlow.value = null
-        scannerManager.showPlayServicesResolution(activity, error.errorCode)
-    }
-
-    fun onScannerActivityResult(resultCode: Int, data: Intent?, activity: Activity?) {
-        isLaunchingScannerFlow.value = false
-
-        if (resultCode == Activity.RESULT_CANCELED) {
-            viewModelScope.launch {
-                _events.emit(HomeUiEvent.ScanCanceled)
-            }
-            return
-        }
-
-        if (resultCode != Activity.RESULT_OK) {
-            showScannerFallbackDialogFlow.value = true
-            return
-        }
-
-        val payload = scannerManager.parseActivityResult(data)
-        if (payload == null) {
-            showScannerFallbackDialogFlow.value = true
-            return
-        }
-
-        importPages(
-            pageUris = payload.pageUris,
-            pdfUri = payload.pdfUri,
-            activity = activity
-        )
     }
 
     /**
-     * Zero-permission fallback gallery import via Android Photo Picker when users prefer
-     * importing images directly or when Play Services scanner hits an upstream GMS error.
+     * Soft-hides a swiped document immediately and permanently deletes after Undo window unless cancelled.
      */
-    fun onGalleryPhotosPicked(uris: List<Uri>, activity: Activity?) {
-        if (uris.isEmpty()) return
-        val limit = uiState.value.settings.scanPageLimit
-        importPages(
-            pageUris = uris.take(limit),
-            pdfUri = null,
-            activity = activity
-        )
-    }
-
-    private fun importPages(
-        pageUris: List<Uri>,
-        pdfUri: Uri?,
-        activity: Activity?
-    ) {
-        val activeFolder = selectedFolderIdFlow.value
-        val defaultOcrLang = uiState.value.settings.defaultOcrLanguage
-
-        viewModelScope.launch {
-            isImportingScanFlow.value = true
-            try {
-                val documentId = documentRepository.importScanResult(
-                    pageUris = pageUris,
-                    pdfUri = pdfUri,
-                    defaultOcrLanguage = defaultOcrLang,
-                    targetFolderId = activeFolder
-                )
-                if (documentId != null) {
-                    adManager.onScanCompleted(activity)
-                    _events.emit(HomeUiEvent.OpenDocument(documentId))
-                } else {
-                    _events.emit(HomeUiEvent.ScanFailed)
-                }
-            } catch (_: Exception) {
-                _events.emit(HomeUiEvent.ScanFailed)
-            } finally {
-                isImportingScanFlow.value = false
+    fun scheduleSwipeDelete(documentId: Long, title: String) {
+        _pendingDeleteIds.value = _pendingDeleteIds.value + documentId
+        pendingDeleteJobs[documentId]?.cancel()
+        pendingDeleteJobs[documentId] = viewModelScope.launch {
+            _events.emit(HomeEvent.ShowUndoDelete(documentId, title))
+            delay(4_500L)
+            if (documentId in _pendingDeleteIds.value) {
+                documentRepository.deleteDocuments(listOf(documentId))
+                _pendingDeleteIds.value = _pendingDeleteIds.value - documentId
+                pendingDeleteJobs.remove(documentId)
             }
         }
     }
 
-    private data class ScannerUiFlags(
-        val isImporting: Boolean,
-        val isLaunching: Boolean,
-        val gmsError: PlayServicesStatus.Unavailable?,
-        val showFallbackDialog: Boolean
+    fun undoSwipeDelete(documentId: Long) {
+        pendingDeleteJobs.remove(documentId)?.cancel()
+        _pendingDeleteIds.value = _pendingDeleteIds.value - documentId
+    }
+
+    fun importScannedPayload(payload: ScannedPayload) {
+        viewModelScope.launch {
+            _isImportingScan.value = true
+            try {
+                val settings = settingsFlow.value
+                val docId = documentRepository.importScanResult(
+                    pageUris = payload.pageUris,
+                    pdfUri = payload.pdfUri,
+                    defaultOcrLanguage = settings.defaultOcrLanguage,
+                    targetFolderId = _selectedFolderId.value
+                )
+                if (docId != null) {
+                    analyzeFirstPageInBackground(docId, settings)
+                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_IMPORTED))
+                    _events.emit(HomeEvent.OpenDocument(docId))
+                } else {
+                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                }
+            } catch (_: Exception) {
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+            } finally {
+                _isImportingScan.value = false
+            }
+        }
+    }
+
+    fun importGalleryUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val maxPages = settingsFlow.value.scanPageLimit
+        importScannedPayload(
+            ScannedPayload(
+                pageUris = uris.take(maxPages),
+                pdfUri = null
+            )
+        )
+    }
+
+    fun createIdCardDocument(frontUri: Uri, backUri: Uri, title: String?) {
+        viewModelScope.launch {
+            _isImportingScan.value = true
+            try {
+                val settings = settingsFlow.value
+                val docId = documentRepository.createIdCardDocument(
+                    frontUri = frontUri,
+                    backUri = backUri,
+                    defaultOcrLanguage = settings.defaultOcrLanguage,
+                    customTitle = title
+                )
+                if (docId != null) {
+                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.ID_CARD_CREATED))
+                    _events.emit(HomeEvent.OpenDocument(docId))
+                } else {
+                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                }
+            } catch (_: Exception) {
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+            } finally {
+                _isImportingScan.value = false
+            }
+        }
+    }
+
+    fun scanBarcodeFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _isScanningBarcode.value = true
+            try {
+                val detections = barcodeScannerEngine.scanUri(uri)
+                if (detections.isEmpty()) {
+                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
+                } else {
+                    _barcodeResults.value = detections
+                }
+            } finally {
+                _isScanningBarcode.value = false
+            }
+        }
+    }
+
+    fun dismissBarcodeResults() {
+        _barcodeResults.value = null
+    }
+
+    private fun analyzeFirstPageInBackground(documentId: Long, settings: AppSettings) {
+        viewModelScope.launch {
+            try {
+                val details = documentRepository.getDocumentSnapshot(documentId) ?: return@launch
+                val firstPage = details.orderedPages.firstOrNull() ?: return@launch
+                val ocrResult = ocrEngine.recognize(firstPage.imagePath, settings.defaultOcrLanguage)
+                if (ocrResult is OcrResult.Success) {
+                    documentRepository.savePageOcrText(
+                        documentId = documentId,
+                        pageId = firstPage.id,
+                        extractedText = ocrResult.text,
+                        blocks = ocrResult.blocks,
+                        imageWidth = ocrResult.imageWidth.takeIf { it > 0 },
+                        imageHeight = ocrResult.imageHeight.takeIf { it > 0 }
+                    )
+                    val analysis = structureEngine.analyze(
+                        blocks = ocrResult.blocks,
+                        organizationMode = settings.organizationModeEnabled
+                    )
+                    documentRepository.saveDocumentStructure(
+                        documentId = documentId,
+                        docType = analysis.documentType,
+                        table = analysis.table
+                    )
+                }
+            } catch (_: Exception) {
+                // Non-fatal background enrichment; user can always re-run OCR in the Studio.
+            }
+        }
+    }
+
+    private data class BaseState(
+        val query: String,
+        val folderId: Long?,
+        val filter: LibraryFilter,
+        val sort: LibrarySort,
+        val folders: List<FolderEntity>
     )
+
+    private data class AuxState(
+        val selectedIds: Set<Long>,
+        val importing: Boolean,
+        val scanningQr: Boolean,
+        val qrResults: List<BarcodeDetection>?,
+        val settings: AppSettings
+    )
+
+    companion object {
+        private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+    }
 }

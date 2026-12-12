@@ -9,7 +9,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.AppSettings
 import com.example.data.repository.SettingsRepository
 import com.example.ui.navigation.ScanKarNavGraph
-import com.example.ui.theme.ScanKarTheme
+import com.example.ui.theme.ScanKaroTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -26,7 +26,7 @@ class MainActivity : AppCompatActivity() {
             val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
                 initialValue = AppSettings()
             )
-            ScanKarTheme(themeMode = settings.themeMode) {
+            ScanKaroTheme(themeMode = settings.themeMode) {
                 ScanKarNavGraph()
             }
         }

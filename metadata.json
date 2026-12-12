@@ -1,6 +1,6 @@
 {
-  "name": "ScanKar",
-  "description": "Offline document scanner with Hindi and English OCR, local full-text search, folders, page editing, and watermark-free PDF export.",
+  "name": "ScanKaro",
+  "description": "100% offline Android document scanner, Table-to-Excel converter, Searchable PDF exporter, ID Card composer, and QR scanner with Hindi and English OCR.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

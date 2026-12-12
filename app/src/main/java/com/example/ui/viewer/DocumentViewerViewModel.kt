@@ -1,95 +1,216 @@
 package com.example.ui.viewer
 
-import android.app.Activity
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
-import com.example.ads.AdManager
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.BarcodeDetection
+import com.example.data.model.DocumentType
+import com.example.data.model.ExportFormat
+import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfQuality
+import com.example.data.model.TableData
+import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
+import com.example.data.repository.SettingsRepository
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
-import com.example.scanner.PdfExportResult
+import com.example.ocr.StructureEngine
+import com.example.scanner.BarcodeScannerEngine
+import com.example.scanner.ExportFileResult
+import com.example.scanner.SmartNameGenerator
 import com.example.ui.navigation.DocumentViewerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 
-sealed interface OcrOverlayState {
-    data object Idle : OcrOverlayState
-    data object Running : OcrOverlayState
-    data class Content(
-        val text: String,
-        val resolvedLanguage: OcrLanguage?
-    ) : OcrOverlayState
-    data object EmptyPage : OcrOverlayState
-    data class Error(val message: String) : OcrOverlayState
+enum class StudioTab {
+    PAGES,
+    TABLE,
+    TEXT
 }
 
 data class DocumentViewerUiState(
     val documentDetails: DocumentWithDetails? = null,
     val folders: List<FolderEntity> = emptyList(),
-    val isProcessing: Boolean = false,
-    val imageCacheVersion: Long = 0L,
-    val ocrOverlayState: OcrOverlayState = OcrOverlayState.Idle,
-    val selectedOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH
-)
+    val settings: AppSettings = AppSettings(),
+    val activeTab: StudioTab = StudioTab.PAGES,
+    val isLoading: Boolean = true,
+    val isRunningOcr: Boolean = false,
+    val isMutatingPage: Boolean = false,
+    val isExporting: Boolean = false,
+    val ocrLanguage: OcrLanguage = OcrLanguage.AUTO,
+    val editableTable: TableData? = null,
+    val tableDirty: Boolean = false,
+    val canUndoTable: Boolean = false,
+    val canRedoTable: Boolean = false,
+    val highlightedColumn: Int? = null,
+    val editableBlocks: List<OcrBlockData> = emptyList(),
+    val textDirty: Boolean = false,
+    val findInDocumentQuery: String = "",
+    val barcodeResults: List<BarcodeDetection>? = null,
+    val imageVersionCounter: Int = 0
+) {
+    val suggestedExportName: String
+        get() = SmartNameGenerator.suggestName(
+            documentTitle = documentDetails?.document?.title,
+            docType = documentDetails?.document?.parsedDocType() ?: DocumentType.DOCUMENT,
+            folderName = documentDetails?.folder?.name,
+            timestampMillis = documentDetails?.document?.updatedAt ?: System.currentTimeMillis()
+        )
+}
 
-sealed interface DocumentViewerEvent {
-    data object DocumentDeleted : DocumentViewerEvent
-    data class PdfExported(val result: PdfExportResult) : DocumentViewerEvent
-    data object PdfExportFailed : DocumentViewerEvent
-    data class ShareFile(val uri: Uri, val mimeType: String, val title: String) : DocumentViewerEvent
-    data object ShareFailed : DocumentViewerEvent
-    data object RotateFailed : DocumentViewerEvent
+sealed interface ViewerEvent {
+    data object DocumentDeleted : ViewerEvent
+    data class ExportSaved(val result: ExportFileResult) : ViewerEvent
+    data class QuickShareReady(val result: ExportFileResult, val preferWhatsApp: Boolean) : ViewerEvent
+    data class ShowMessage(val key: ViewerMessageKey, val detail: String = "") : ViewerEvent
+}
+
+enum class ViewerMessageKey {
+    OCR_SUCCESS,
+    OCR_EMPTY,
+    OCR_ERROR,
+    TABLE_SAVED,
+    TEXT_SAVED,
+    PAGE_ROTATED,
+    PAGE_DELETED,
+    PAGES_REORDERED,
+    PAGES_ADDED,
+    EXPORT_FAILED,
+    SHARE_FAILED,
+    NO_BARCODE_FOUND,
+    DOCUMENT_RENAMED,
+    TAGS_SAVED,
+    DOCUMENT_MOVED
 }
 
 @HiltViewModel
 class DocumentViewerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
+    settingsRepository: SettingsRepository,
     private val ocrEngine: OcrEngine,
-    private val adManager: AdManager
+    private val structureEngine: StructureEngine,
+    private val barcodeScannerEngine: BarcodeScannerEngine
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<DocumentViewerRoute>()
-    private val documentId: Long = route.documentId
+    val documentId: Long = route.documentId
 
-    private val isProcessingFlow = MutableStateFlow(false)
-    private val imageCacheVersionFlow = MutableStateFlow(0L)
-    private val ocrOverlayStateFlow = MutableStateFlow<OcrOverlayState>(OcrOverlayState.Idle)
-    private val selectedOcrLanguageFlow = MutableStateFlow<OcrLanguage?>(null)
+    private val _activeTab = MutableStateFlow(StudioTab.PAGES)
+    private val _isRunningOcr = MutableStateFlow(false)
+    private val _isMutatingPage = MutableStateFlow(false)
+    private val _isExporting = MutableStateFlow(false)
+    private val _selectedOcrLanguage = MutableStateFlow<OcrLanguage?>(null)
+    private val _editableTable = MutableStateFlow<TableData?>(null)
+    private val _tableDirty = MutableStateFlow(false)
+    private val _tableUndoStack = MutableStateFlow<List<TableData>>(emptyList())
+    private val _tableRedoStack = MutableStateFlow<List<TableData>>(emptyList())
+    private val _highlightedColumn = MutableStateFlow<Int?>(null)
+    private val _editableBlocks = MutableStateFlow<List<OcrBlockData>>(emptyList())
+    private val _textDirty = MutableStateFlow(false)
+    private val _findQuery = MutableStateFlow("")
+    private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
+    private val _imageVersionCounter = MutableStateFlow(0)
 
-    private val _events = MutableSharedFlow<DocumentViewerEvent>()
-    val events = _events.asSharedFlow()
+    private var syncedTableSource: String? = null
+    private var syncedBlocksSignature: String = ""
+
+    private val _events = MutableSharedFlow<ViewerEvent>()
+    val events: SharedFlow<ViewerEvent> = _events.asSharedFlow()
+
+    private val docFlow = documentRepository.observeDocument(documentId)
+    private val foldersFlow = documentRepository.observeFolders()
+    private val settingsFlow = settingsRepository.settingsFlow
+
+    private val busyFlow = combine(
+        _activeTab,
+        _isRunningOcr,
+        _isMutatingPage,
+        _isExporting,
+        _selectedOcrLanguage
+    ) { tab, ocr, mutating, exporting, lang ->
+        BusyState(tab, ocr, mutating, exporting, lang)
+    }
+
+    private val tableEditorFlow = combine(
+        _editableTable,
+        _tableDirty,
+        _tableUndoStack,
+        _tableRedoStack,
+        _highlightedColumn
+    ) { table, dirty, undo, redo, col ->
+        TableEditorState(table, dirty, undo.isNotEmpty(), redo.isNotEmpty(), col)
+    }
+
+    private val textEditorFlow = combine(
+        _editableBlocks,
+        _textDirty,
+        _findQuery,
+        _barcodeResults,
+        _imageVersionCounter
+    ) { blocks, dirty, find, barcodes, imgVersion ->
+        TextEditorState(blocks, dirty, find, barcodes, imgVersion)
+    }
 
     val uiState: StateFlow<DocumentViewerUiState> = combine(
-        documentRepository.observeDocument(documentId),
-        documentRepository.observeFolders(),
-        isProcessingFlow,
-        imageCacheVersionFlow,
-        combine(ocrOverlayStateFlow, selectedOcrLanguageFlow) { ocr, lang -> ocr to lang }
-    ) { docDetails, folders, busy, cacheVersion, (ocrState, langOverride) ->
-        val resolvedLang = langOverride
-            ?: OcrLanguage.fromKey(docDetails?.document?.ocrLanguage)
+        docFlow,
+        foldersFlow,
+        settingsFlow,
+        busyFlow,
+        combine(tableEditorFlow, textEditorFlow) { t, txt -> t to txt }
+    ) { details, folders, settings, busy, (tableState, textState) ->
+        if (details != null) {
+            if (!_tableDirty.value && details.document.tableJson != syncedTableSource) {
+                syncedTableSource = details.document.tableJson
+                _editableTable.value = documentRepository.decodeTable(details.document.tableJson)
+            }
+            val blockSig = details.orderedPages.joinToString("|") { "${it.id}:${it.updatedAt}:${it.extractedText.length}" }
+            if (!_textDirty.value && blockSig != syncedBlocksSignature) {
+                syncedBlocksSignature = blockSig
+                _editableBlocks.value = extractBlocksFromDocument(details)
+            }
+        }
+
+        val resolvedLang = busy.selectedOcrLang
+            ?: details?.document?.ocrLanguage?.let { OcrLanguage.fromKey(it) }
+            ?: settings.defaultOcrLanguage
+
         DocumentViewerUiState(
-            documentDetails = docDetails,
+            documentDetails = details,
             folders = folders,
-            isProcessing = busy,
-            imageCacheVersion = cacheVersion,
-            ocrOverlayState = ocrState,
-            selectedOcrLanguage = resolvedLang
+            settings = settings,
+            activeTab = busy.tab,
+            isLoading = details == null,
+            isRunningOcr = busy.isRunningOcr,
+            isMutatingPage = busy.isMutatingPage,
+            isExporting = busy.isExporting,
+            ocrLanguage = resolvedLang,
+            editableTable = tableState.table,
+            tableDirty = tableState.dirty,
+            canUndoTable = tableState.canUndo,
+            canRedoTable = tableState.canRedo,
+            highlightedColumn = tableState.highlightedCol,
+            editableBlocks = textState.blocks,
+            textDirty = textState.dirty,
+            findInDocumentQuery = textState.findQuery,
+            barcodeResults = textState.barcodes,
+            imageVersionCounter = textState.imgVersion
         )
     }.stateIn(
         scope = viewModelScope,
@@ -97,186 +218,509 @@ class DocumentViewerViewModel @Inject constructor(
         initialValue = DocumentViewerUiState()
     )
 
-    fun renameDocument(newTitle: String) {
+    private fun extractBlocksFromDocument(details: DocumentWithDetails): List<OcrBlockData> {
+        val list = mutableListOf<OcrBlockData>()
+        details.orderedPages.forEachIndexed { pageIdx, page ->
+            val decoded = documentRepository.decodeBlocks(page.ocrBlocksJson)
+            if (decoded.isNotEmpty()) {
+                decoded.forEach { b -> list.add(b.copy(pageIndex = pageIdx)) }
+            } else if (page.extractedText.isNotBlank()) {
+                page.extractedText.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEachIndexed { lineIdx, line ->
+                        list.add(
+                            OcrBlockData(
+                                id = "p${page.id}_l$lineIdx",
+                                text = line,
+                                pageIndex = pageIdx
+                            )
+                        )
+                    }
+            }
+        }
+        return list
+    }
+
+    fun selectTab(tab: StudioTab) {
+        _activeTab.value = tab
+    }
+
+    fun selectOcrLanguage(language: OcrLanguage) {
+        _selectedOcrLanguage.value = language
         viewModelScope.launch {
-            documentRepository.renameDocument(documentId, newTitle)
+            documentRepository.updateDocumentOcrLanguage(documentId, language)
         }
     }
 
-    fun updateTags(tags: List<String>) {
+    fun toggleStar() {
+        val doc = uiState.value.documentDetails?.document ?: return
         viewModelScope.launch {
-            documentRepository.updateDocumentTags(documentId, tags)
+            documentRepository.toggleStar(doc.id, !doc.isStarred)
         }
     }
 
-    fun moveToFolder(folderId: Long?) {
-        viewModelScope.launch {
-            documentRepository.moveDocumentsToFolder(listOf(documentId), folderId)
-        }
-    }
+    fun runOcrOnPage(pageIndex: Int) {
+        val details = uiState.value.documentDetails ?: return
+        val pages = details.orderedPages
+        val page = pages.getOrNull(pageIndex) ?: pages.firstOrNull() ?: return
+        val lang = uiState.value.ocrLanguage
+        val orgMode = uiState.value.settings.organizationModeEnabled
 
-    fun createFolderAndMove(folderName: String) {
         viewModelScope.launch {
-            val newId = documentRepository.createFolder(folderName)
-            if (newId != null) {
-                documentRepository.moveDocumentsToFolder(listOf(documentId), newId)
+            _isRunningOcr.value = true
+            try {
+                when (val result = ocrEngine.recognize(page.imagePath, lang)) {
+                    is OcrResult.Success -> {
+                        documentRepository.savePageOcrText(
+                            documentId = documentId,
+                            pageId = page.id,
+                            extractedText = result.text,
+                            blocks = result.blocks,
+                            imageWidth = result.imageWidth.takeIf { it > 0 },
+                            imageHeight = result.imageHeight.takeIf { it > 0 }
+                        )
+                        val analysis = structureEngine.analyze(
+                            blocks = result.blocks,
+                            organizationMode = orgMode
+                        )
+                        if (analysis.table != null) {
+                            _tableDirty.value = false
+                            _tableUndoStack.value = emptyList()
+                            _tableRedoStack.value = emptyList()
+                            documentRepository.saveDocumentStructure(
+                                documentId = documentId,
+                                docType = analysis.documentType,
+                                table = analysis.table
+                            )
+                        } else if (details.document.parsedDocType() == DocumentType.DOCUMENT) {
+                            documentRepository.saveDocumentStructure(
+                                documentId = documentId,
+                                docType = DocumentType.TEXT,
+                                table = null
+                            )
+                        }
+                        _textDirty.value = false
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
+                    }
+
+                    OcrResult.Empty -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
+                    }
+
+                    is OcrResult.Error -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, result.message))
+                    }
+                }
+            } finally {
+                _isRunningOcr.value = false
             }
         }
     }
 
+    fun convertCurrentTextToTable() {
+        val combined = _editableBlocks.value.joinToString("\n") { it.text }.trim()
+        val built = structureEngine.buildTableFromPlainText(combined) ?: return
+        pushTableMutation(built)
+        saveTableChanges()
+    }
+
+    // --- S3 Table Editor mutations with full Undo/Redo ---
+
+    private fun pushTableMutation(next: TableData) {
+        val prev = _editableTable.value
+        if (prev != null) {
+            _tableUndoStack.value = (_tableUndoStack.value + prev).takeLast(30)
+        }
+        _tableRedoStack.value = emptyList()
+        _editableTable.value = next.normalized()
+        _tableDirty.value = true
+    }
+
+    fun highlightColumn(colIndex: Int?) {
+        _highlightedColumn.value = if (_highlightedColumn.value == colIndex) null else colIndex
+    }
+
+    fun updateHeaderCell(colIndex: Int, newValue: String) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (colIndex !in current.headers.indices) return
+        val updatedHeaders = current.headers.toMutableList().apply { this[colIndex] = newValue }
+        pushTableMutation(current.copy(headers = updatedHeaders))
+    }
+
+    fun updateBodyCell(rowIndex: Int, colIndex: Int, newValue: String) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (rowIndex !in current.rows.indices || colIndex !in 0 until current.columnCount) return
+        val updatedRows = current.rows.mapIndexed { r, row ->
+            if (r == rowIndex) row.toMutableList().apply { this[colIndex] = newValue } else row
+        }
+        pushTableMutation(current.copy(rows = updatedRows))
+    }
+
+    fun addTableRow() {
+        val current = _editableTable.value?.normalized() ?: return
+        val blankRow = List(current.columnCount) { "" }
+        pushTableMutation(current.copy(rows = current.rows + listOf(blankRow)))
+    }
+
+    fun deleteTableRow(rowIndex: Int) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (rowIndex !in current.rows.indices) return
+        val updated = current.rows.filterIndexed { idx, _ -> idx != rowIndex }
+        pushTableMutation(current.copy(rows = updated))
+    }
+
+    fun mergeRowWithNext(rowIndex: Int) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (rowIndex < 0 || rowIndex + 1 >= current.rows.size) return
+        val a = current.rows[rowIndex]
+        val b = current.rows[rowIndex + 1]
+        val merged = (0 until current.columnCount).map { col ->
+            listOf(a[col].trim(), b[col].trim()).filter { it.isNotEmpty() }.joinToString(" ")
+        }
+        val updated = current.rows.toMutableList().apply {
+            this[rowIndex] = merged
+            removeAt(rowIndex + 1)
+        }
+        pushTableMutation(current.copy(rows = updated))
+    }
+
+    fun addTableColumn() {
+        val current = _editableTable.value?.normalized() ?: return
+        val newHeaders = current.headers + "Col ${current.columnCount + 1}"
+        val newRows = current.rows.map { it + "" }
+        pushTableMutation(current.copy(headers = newHeaders, rows = newRows))
+    }
+
+    fun deleteTableColumn(colIndex: Int) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (current.columnCount <= 1 || colIndex !in current.headers.indices) return
+        val newHeaders = current.headers.filterIndexed { idx, _ -> idx != colIndex }
+        val newRows = current.rows.map { row -> row.filterIndexed { idx, _ -> idx != colIndex } }
+        _highlightedColumn.value = null
+        pushTableMutation(current.copy(headers = newHeaders, rows = newRows))
+    }
+
+    fun mergeColumnWithNext(colIndex: Int) {
+        val current = _editableTable.value?.normalized() ?: return
+        if (colIndex < 0 || colIndex + 1 >= current.columnCount) return
+        val mergedHeader = listOf(current.headers[colIndex].trim(), current.headers[colIndex + 1].trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        val newHeaders = current.headers.toMutableList().apply {
+            this[colIndex] = mergedHeader
+            removeAt(colIndex + 1)
+        }
+        val newRows = current.rows.map { row ->
+            val mergedCell = listOf(row[colIndex].trim(), row[colIndex + 1].trim())
+                .filter { it.isNotEmpty() }
+                .joinToString(" ")
+            row.toMutableList().apply {
+                this[colIndex] = mergedCell
+                removeAt(colIndex + 1)
+            }
+        }
+        _highlightedColumn.value = null
+        pushTableMutation(current.copy(headers = newHeaders, rows = newRows))
+    }
+
+    fun undoTableEdit() {
+        val undoList = _tableUndoStack.value
+        val current = _editableTable.value ?: return
+        if (undoList.isEmpty()) return
+        val previous = undoList.last()
+        _tableUndoStack.value = undoList.dropLast(1)
+        _tableRedoStack.value = (_tableRedoStack.value + current).takeLast(30)
+        _editableTable.value = previous
+        _tableDirty.value = true
+    }
+
+    fun redoTableEdit() {
+        val redoList = _tableRedoStack.value
+        val current = _editableTable.value ?: return
+        if (redoList.isEmpty()) return
+        val next = redoList.last()
+        _tableRedoStack.value = redoList.dropLast(1)
+        _tableUndoStack.value = (_tableUndoStack.value + current).takeLast(30)
+        _editableTable.value = next
+        _tableDirty.value = true
+    }
+
+    fun saveTableChanges() {
+        val table = _editableTable.value ?: return
+        viewModelScope.launch {
+            documentRepository.saveDocumentStructure(
+                documentId = documentId,
+                docType = DocumentType.TABLE,
+                table = table.normalized()
+            )
+            _tableDirty.value = false
+            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TABLE_SAVED))
+        }
+    }
+
+    // --- S4 Block Text Editor ---
+
+    fun updateFindQuery(query: String) {
+        _findQuery.value = query
+    }
+
+    fun updateBlockText(blockId: String, newText: String) {
+        _editableBlocks.value = _editableBlocks.value.map { block ->
+            if (block.id == blockId) block.copy(text = newText) else block
+        }
+        _textDirty.value = true
+    }
+
+    fun addTextBlock(initialText: String = "") {
+        val newBlock = OcrBlockData(
+            id = "usr_${UUID.randomUUID().toString().take(8)}",
+            text = initialText,
+            pageIndex = 0
+        )
+        _editableBlocks.value = _editableBlocks.value + newBlock
+        _textDirty.value = true
+    }
+
+    fun deleteTextBlock(blockId: String) {
+        _editableBlocks.value = _editableBlocks.value.filterNot { it.id == blockId }
+        _textDirty.value = true
+    }
+
+    fun saveTextBlocks() {
+        val details = uiState.value.documentDetails ?: return
+        val pages = details.orderedPages
+        if (pages.isEmpty()) return
+        val allBlocks = _editableBlocks.value
+
+        viewModelScope.launch {
+            pages.forEachIndexed { idx, page ->
+                val pageBlocks = if (pages.size == 1) {
+                    allBlocks
+                } else {
+                    allBlocks.filter { it.pageIndex == idx }
+                }
+                val combined = pageBlocks.map { it.text.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                documentRepository.savePageOcrText(
+                    documentId = documentId,
+                    pageId = page.id,
+                    extractedText = combined,
+                    blocks = pageBlocks
+                )
+            }
+            _textDirty.value = false
+            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TEXT_SAVED))
+        }
+    }
+
+    // --- Page Editing & Barcode Detection ---
+
+    fun scanBarcodesOnPage(pageIndex: Int) {
+        val page = uiState.value.documentDetails?.orderedPages?.getOrNull(pageIndex) ?: return
+        viewModelScope.launch {
+            val found = barcodeScannerEngine.scanImageFile(File(page.imagePath))
+            if (found.isEmpty()) {
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.NO_BARCODE_FOUND))
+            } else {
+                _barcodeResults.value = found
+            }
+        }
+    }
+
+    fun dismissBarcodeResults() {
+        _barcodeResults.value = null
+    }
+
     fun rotatePage(pageId: Long) {
         viewModelScope.launch {
-            isProcessingFlow.value = true
+            _isMutatingPage.value = true
             try {
                 val ok = documentRepository.rotatePage(documentId, pageId)
                 if (ok) {
-                    imageCacheVersionFlow.value = System.currentTimeMillis()
-                } else {
-                    _events.emit(DocumentViewerEvent.RotateFailed)
+                    _imageVersionCounter.value += 1
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_ROTATED))
                 }
             } finally {
-                isProcessingFlow.value = false
+                _isMutatingPage.value = false
             }
         }
     }
 
     fun deletePage(pageId: Long) {
         viewModelScope.launch {
-            isProcessingFlow.value = true
+            _isMutatingPage.value = true
             try {
                 val deletedEntireDoc = documentRepository.deletePage(documentId, pageId)
                 if (deletedEntireDoc) {
-                    _events.emit(DocumentViewerEvent.DocumentDeleted)
+                    _events.emit(ViewerEvent.DocumentDeleted)
+                } else {
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_DELETED))
                 }
             } finally {
-                isProcessingFlow.value = false
+                _isMutatingPage.value = false
             }
         }
     }
 
     fun reorderPages(orderedPageIds: List<Long>) {
         viewModelScope.launch {
-            isProcessingFlow.value = true
+            _isMutatingPage.value = true
             try {
                 documentRepository.reorderPages(documentId, orderedPageIds)
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_REORDERED))
             } finally {
-                isProcessingFlow.value = false
+                _isMutatingPage.value = false
             }
         }
     }
 
-    fun deleteDocument() {
+    fun appendPages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            isProcessingFlow.value = true
+            _isMutatingPage.value = true
             try {
-                documentRepository.deleteDocuments(listOf(documentId))
-                _events.emit(DocumentViewerEvent.DocumentDeleted)
+                val added = documentRepository.appendPagesToDocument(documentId, uris)
+                if (added > 0) {
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_ADDED, added.toString()))
+                }
             } finally {
-                isProcessingFlow.value = false
+                _isMutatingPage.value = false
             }
         }
     }
 
-    fun setOcrLanguage(language: OcrLanguage) {
-        selectedOcrLanguageFlow.value = language
+    // --- Document metadata ---
+
+    fun renameDocument(newTitle: String) {
         viewModelScope.launch {
-            documentRepository.updateDocumentOcrLanguage(documentId, language)
-        }
-    }
-
-    fun openOcrForPage(pageIndex: Int, forceRefresh: Boolean = false) {
-        val page = uiState.value.documentDetails?.orderedPages?.getOrNull(pageIndex) ?: return
-        if (!forceRefresh && page.extractedText.isNotBlank()) {
-            ocrOverlayStateFlow.value = OcrOverlayState.Content(
-                text = page.extractedText,
-                resolvedLanguage = null
-            )
-            return
-        }
-
-        val language = uiState.value.selectedOcrLanguage
-        viewModelScope.launch {
-            ocrOverlayStateFlow.value = OcrOverlayState.Running
-            when (val result = ocrEngine.recognize(page.imagePath, language)) {
-                is OcrResult.Success -> {
-                    documentRepository.savePageOcrText(documentId, page.id, result.text)
-                    ocrOverlayStateFlow.value = OcrOverlayState.Content(
-                        text = result.text,
-                        resolvedLanguage = result.resolvedLanguage
-                    )
-                }
-
-                OcrResult.Empty -> {
-                    ocrOverlayStateFlow.value = OcrOverlayState.EmptyPage
-                }
-
-                is OcrResult.Error -> {
-                    ocrOverlayStateFlow.value = OcrOverlayState.Error(result.message)
-                }
+            if (documentRepository.renameDocument(documentId, newTitle)) {
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_RENAMED))
             }
         }
     }
 
-    fun resetOcrOverlay() {
-        ocrOverlayStateFlow.value = OcrOverlayState.Idle
+    fun updateTags(tags: List<String>) {
+        viewModelScope.launch {
+            documentRepository.updateDocumentTags(documentId, tags)
+            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TAGS_SAVED))
+        }
     }
 
-    fun exportPdf(activity: Activity?) {
+    fun moveDocumentToFolder(folderId: Long?) {
         viewModelScope.launch {
-            isProcessingFlow.value = true
+            documentRepository.moveDocumentsToFolder(listOf(documentId), folderId)
+            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
+        }
+    }
+
+    fun createFolderAndMove(name: String) {
+        viewModelScope.launch {
+            val newId = documentRepository.createFolder(name)
+            if (newId != null) {
+                documentRepository.moveDocumentsToFolder(listOf(documentId), newId)
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
+            }
+        }
+    }
+
+    fun deleteEntireDocument() {
+        viewModelScope.launch {
+            documentRepository.deleteDocuments(listOf(documentId))
+            _events.emit(ViewerEvent.DocumentDeleted)
+        }
+    }
+
+    // --- S5 Multi-Format Export & WhatsApp-first Share ---
+
+    fun exportDocument(
+        fileNameBase: String,
+        format: ExportFormat,
+        searchablePdf: Boolean,
+        pdfQuality: PdfQuality,
+        pageRange: IntRange?
+    ) {
+        viewModelScope.launch {
+            _isExporting.value = true
             try {
-                val result = documentRepository.exportPdfToDownloads(documentId)
-                if (result != null) {
-                    adManager.onPdfExported(activity)
-                    _events.emit(DocumentViewerEvent.PdfExported(result))
-                } else {
-                    _events.emit(DocumentViewerEvent.PdfExportFailed)
+                // Save pending table/text edits first so export always reflects latest user changes
+                if (_tableDirty.value) {
+                    _editableTable.value?.let {
+                        documentRepository.saveDocumentStructure(documentId, DocumentType.TABLE, it.normalized())
+                        _tableDirty.value = false
+                    }
                 }
-            } finally {
-                isProcessingFlow.value = false
-            }
-        }
-    }
-
-    fun sharePdf() {
-        val title = uiState.value.documentDetails?.document?.title ?: "ScanKar"
-        viewModelScope.launch {
-            isProcessingFlow.value = true
-            try {
-                val uri = documentRepository.getShareablePdfUri(documentId)
-                if (uri != null) {
-                    _events.emit(
-                        DocumentViewerEvent.ShareFile(
-                            uri = uri,
-                            mimeType = "application/pdf",
-                            title = "$title.pdf"
-                        )
-                    )
-                } else {
-                    _events.emit(DocumentViewerEvent.ShareFailed)
-                }
-            } finally {
-                isProcessingFlow.value = false
-            }
-        }
-    }
-
-    fun sharePageImage(pageIndex: Int) {
-        val docDetails = uiState.value.documentDetails ?: return
-        val page = docDetails.orderedPages.getOrNull(pageIndex) ?: return
-        viewModelScope.launch {
-            val uri = documentRepository.getShareableImageUri(page.imagePath)
-            if (uri != null) {
-                _events.emit(
-                    DocumentViewerEvent.ShareFile(
-                        uri = uri,
-                        mimeType = "image/jpeg",
-                        title = "${docDetails.document.title}_p${pageIndex + 1}.jpg"
-                    )
+                val result = documentRepository.exportDocument(
+                    documentId = documentId,
+                    fileNameBase = fileNameBase,
+                    format = format,
+                    searchablePdf = searchablePdf,
+                    pdfQuality = pdfQuality,
+                    pageRange = pageRange
                 )
-            } else {
-                _events.emit(DocumentViewerEvent.ShareFailed)
+                if (result != null) {
+                    _events.emit(ViewerEvent.ExportSaved(result))
+                } else {
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
+                }
+            } finally {
+                _isExporting.value = false
             }
         }
     }
+
+    fun exportAndShare(
+        fileNameBase: String,
+        format: ExportFormat,
+        searchablePdf: Boolean,
+        pdfQuality: PdfQuality,
+        pageRange: IntRange?,
+        preferWhatsApp: Boolean
+    ) {
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val result = documentRepository.exportDocument(
+                    documentId = documentId,
+                    fileNameBase = fileNameBase,
+                    format = format,
+                    searchablePdf = searchablePdf,
+                    pdfQuality = pdfQuality,
+                    pageRange = pageRange
+                )
+                if (result != null) {
+                    _events.emit(ViewerEvent.QuickShareReady(result, preferWhatsApp))
+                } else {
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SHARE_FAILED))
+                }
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    private data class BusyState(
+        val tab: StudioTab,
+        val isRunningOcr: Boolean,
+        val isMutatingPage: Boolean,
+        val isExporting: Boolean,
+        val selectedOcrLang: OcrLanguage?
+    )
+
+    private data class TableEditorState(
+        val table: TableData?,
+        val dirty: Boolean,
+        val canUndo: Boolean,
+        val canRedo: Boolean,
+        val highlightedCol: Int?
+    )
+
+    private data class TextEditorState(
+        val blocks: List<OcrBlockData>,
+        val dirty: Boolean,
+        val findQuery: String,
+        val barcodes: List<BarcodeDetection>?,
+        val imgVersion: Int
+    )
 }

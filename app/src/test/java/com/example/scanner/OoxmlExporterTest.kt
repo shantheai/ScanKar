@@ -1,0 +1,86 @@
+package com.example.scanner
+
+import com.example.data.model.TableData
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.util.zip.ZipFile
+
+class OoxmlExporterTest {
+
+    private val exporter = OoxmlExporter()
+
+    @Test
+    fun `writeXlsx creates valid multi-sheet OOXML zip with UTF-8 Hindi and numeric cells`() {
+        val outFile = File.createTempFile("scankaro_test_", ".xlsx")
+        try {
+            val table = TableData(
+                headers = listOf("विवरण", "Qty", "Amount"),
+                rows = listOf(
+                    listOf("गेंहू", "2", "1250"),
+                    listOf("Sugar & Tea", "1", "340.5")
+                ),
+                templateUsed = "General"
+            )
+
+            val ok = exporter.writeXlsx(
+                table = table,
+                documentTitle = "Kirana Bill",
+                metadata = mapOf("Folder" to "Bills"),
+                outputFile = outFile
+            )
+            assertTrue(ok)
+            assertTrue(outFile.length() > 100L)
+
+            ZipFile(outFile).use { zip ->
+                val entries = zip.entries().toList().map { it.name }.toSet()
+                assertTrue("[Content_Types].xml" in entries)
+                assertTrue("xl/workbook.xml" in entries)
+                assertTrue("xl/worksheets/sheet1.xml" in entries)
+                assertTrue("xl/worksheets/sheet2.xml" in entries)
+
+                val sheet1Xml = zip.getInputStream(zip.getEntry("xl/worksheets/sheet1.xml"))
+                    .bufferedReader(Charsets.UTF_8).readText()
+                assertTrue(sheet1Xml.contains("विवरण"))
+                assertTrue(sheet1Xml.contains("Sugar &amp; Tea"))
+                assertTrue(sheet1Xml.contains("<v>1250.0</v>"))
+
+                val sheet2Xml = zip.getInputStream(zip.getEntry("xl/worksheets/sheet2.xml"))
+                    .bufferedReader(Charsets.UTF_8).readText()
+                assertTrue(sheet2Xml.contains("Kirana Bill"))
+                assertTrue(sheet2Xml.contains("ScanKaro"))
+            }
+        } finally {
+            outFile.delete()
+        }
+    }
+
+    @Test
+    fun `writeDocx creates valid Word OOXML zip with paragraphs and table`() {
+        val outFile = File.createTempFile("scankaro_test_", ".docx")
+        try {
+            val table = TableData(
+                headers = listOf("Name", "Score"),
+                rows = listOf(listOf("Asha", "95"))
+            )
+            val ok = exporter.writeDocx(
+                title = "Exam Sheet",
+                paragraphs = listOf("First line of notes", "हिंदी अनुच्छेद"),
+                table = table,
+                outputFile = outFile
+            )
+            assertTrue(ok)
+
+            ZipFile(outFile).use { zip ->
+                val docXml = zip.getInputStream(zip.getEntry("word/document.xml"))
+                    .bufferedReader(Charsets.UTF_8).readText()
+                assertTrue(docXml.contains("Exam Sheet"))
+                assertTrue(docXml.contains("हिंदी अनुच्छेद"))
+                assertTrue(docXml.contains("<w:tbl>"))
+                assertTrue(docXml.contains("Asha"))
+            }
+        } finally {
+            outFile.delete()
+        }
+    }
+}

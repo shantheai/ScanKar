@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
+import com.example.data.model.ScannerCleanupMode
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.moduleinstall.ModuleInstall
@@ -34,7 +35,7 @@ data class ScannedPayload(
 
 /**
  * Wraps Google ML Kit Document Scanner API, Play Services availability checks,
- * dynamic module pre-checks, and defensive result parsing.
+ * dynamic module pre-checks, cleanup mode preferences, and defensive result parsing.
  */
 @Singleton
 class DocumentScannerManager @Inject constructor(
@@ -60,7 +61,6 @@ class DocumentScannerManager @Inject constructor(
                 ?: return true
             val memInfo = ActivityManager.MemoryInfo()
             am.getMemoryInfo(memInfo)
-            // ML Kit Document Scanner requires at least ~1.7 GB total RAM
             memInfo.totalMem >= MIN_SCANNER_RAM_BYTES
         } catch (_: Exception) {
             true
@@ -77,12 +77,17 @@ class DocumentScannerManager @Inject constructor(
 
     private fun buildClient(
         allowGalleryImport: Boolean,
-        pageLimit: Int
+        pageLimit: Int,
+        cleanupMode: ScannerCleanupMode
     ): GmsDocumentScanner {
+        val gmsMode = when (cleanupMode) {
+            ScannerCleanupMode.FULL -> GmsDocumentScannerOptions.SCANNER_MODE_FULL
+            ScannerCleanupMode.BASE_WITH_FILTER -> GmsDocumentScannerOptions.SCANNER_MODE_BASE_WITH_FILTER
+        }
         val options = GmsDocumentScannerOptions.Builder()
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setScannerMode(gmsMode)
             .setGalleryImportAllowed(allowGalleryImport)
-            .setPageLimit(pageLimit.coerceIn(1, 20))
+            .setPageLimit(pageLimit.coerceIn(1, 30))
             .setResultFormats(
                 GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
                 GmsDocumentScannerOptions.RESULT_FORMAT_PDF
@@ -91,14 +96,14 @@ class DocumentScannerManager @Inject constructor(
         return GmsDocumentScanning.getClient(options)
     }
 
-    /**
-     * Proactively requests the Play Services Document Scanner module if not yet installed
-     * on the device, preventing downstream delegate failures.
-     */
     suspend fun warmUpScannerModuleIfNeeded() {
         if (checkPlayServicesAvailability() !is PlayServicesStatus.Available) return
         try {
-            val client = buildClient(allowGalleryImport = true, pageLimit = 10)
+            val client = buildClient(
+                allowGalleryImport = true,
+                pageLimit = 10,
+                cleanupMode = ScannerCleanupMode.FULL
+            )
             val moduleInstall = ModuleInstall.getClient(context)
             val availability = moduleInstall.areModulesAvailable(client).await()
             if (!availability.areModulesAvailable()) {
@@ -115,11 +120,13 @@ class DocumentScannerManager @Inject constructor(
     suspend fun getStartScanIntentSender(
         activity: Activity,
         allowGalleryImport: Boolean,
-        pageLimit: Int
+        pageLimit: Int,
+        cleanupMode: ScannerCleanupMode = ScannerCleanupMode.FULL
     ): IntentSender {
         val scanner = buildClient(
             allowGalleryImport = allowGalleryImport,
-            pageLimit = pageLimit
+            pageLimit = pageLimit,
+            cleanupMode = cleanupMode
         )
         return scanner.getStartScanIntent(activity).await()
     }

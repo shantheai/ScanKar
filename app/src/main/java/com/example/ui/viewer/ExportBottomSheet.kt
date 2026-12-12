@@ -1,0 +1,424 @@
+package com.example.ui.viewer
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.ExportFormat
+import com.example.data.model.PdfQuality
+import com.example.ui.theme.ScanKaroSpacing
+import com.example.ui.theme.ScanKaroTheme
+import com.example.ui.theme.fontFamilyForText
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExportBottomSheet(
+    suggestedFileName: String,
+    pageCount: Int,
+    hasTable: Boolean,
+    organizationMode: Boolean,
+    isExporting: Boolean,
+    onDismiss: () -> Unit,
+    onExport: (
+        fileName: String,
+        format: ExportFormat,
+        searchablePdf: Boolean,
+        quality: PdfQuality,
+        pageRange: IntRange?
+    ) -> Unit,
+    onShare: (
+        fileName: String,
+        format: ExportFormat,
+        searchablePdf: Boolean,
+        quality: PdfQuality,
+        pageRange: IntRange?,
+        preferWhatsApp: Boolean
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val extended = ScanKaroTheme.extendedColors
+
+    var fileName by remember(suggestedFileName) { mutableStateOf(suggestedFileName) }
+    var searchablePdf by remember { mutableStateOf(true) }
+    var pdfQuality by remember { mutableStateOf(PdfQuality.STANDARD) }
+    var showPdfOptions by remember { mutableStateOf(false) }
+    var fromPageText by remember(pageCount) { mutableStateOf("1") }
+    var toPageText by remember(pageCount) { mutableStateOf(pageCount.coerceAtLeast(1).toString()) }
+
+    val primaryShareFormat = if (organizationMode && hasTable) ExportFormat.EXCEL else ExportFormat.PDF
+
+    fun parsedPageRange(): IntRange? {
+        if (pageCount <= 1) return null
+        val start = fromPageText.toIntOrNull()?.coerceIn(1, pageCount) ?: 1
+        val end = toPageText.toIntOrNull()?.coerceIn(start, pageCount) ?: pageCount
+        return if (start == 1 && end == pageCount) null else start..end
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
+        ) {
+            Text(
+                text = stringResource(R.string.export_sheet_title),
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            // Always-visible Hindi-safe label above filename input
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.export_filename_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = fontFamilyForText(fileName)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_filename_input")
+                )
+            }
+
+            // Excel-first ordering when Organization Mode is enabled and table exists
+            if (organizationMode && hasTable) {
+                Button(
+                    onClick = {
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("export_excel_primary")
+                ) {
+                    Icon(Icons.Default.TableChart, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.export_excel_cta))
+                }
+            }
+
+            // Save PDF primary button (or secondary when Org Mode promotes Excel)
+            if (organizationMode && hasTable) {
+                OutlinedButton(
+                    onClick = {
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("export_pdf_button")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.export_pdf_cta))
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("export_pdf_button")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.export_pdf_cta))
+                }
+            }
+
+            // Expandable PDF Options (Searchable PDF toggle, Quality, Page Range)
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = extended.surfaceAlt,
+                border = BorderStroke(1.dp, extended.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(ScanKaroSpacing.md)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.export_searchable_pdf_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(R.string.export_searchable_pdf_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extended.textMuted
+                            )
+                        }
+                        Switch(
+                            checked = searchablePdf,
+                            onCheckedChange = { searchablePdf = it },
+                            modifier = Modifier.testTag("export_searchable_switch")
+                        )
+                    }
+
+                    TextButton(
+                        onClick = { showPdfOptions = !showPdfOptions },
+                        modifier = Modifier.testTag("export_more_pdf_options")
+                    ) {
+                        Text(stringResource(R.string.export_pdf_options_toggle))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (showPdfOptions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    if (showPdfOptions) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.export_quality_label),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            FilterChip(
+                                selected = pdfQuality == PdfQuality.STANDARD,
+                                onClick = { pdfQuality = PdfQuality.STANDARD },
+                                label = { Text(stringResource(R.string.export_quality_standard)) }
+                            )
+                            FilterChip(
+                                selected = pdfQuality == PdfQuality.HIGH,
+                                onClick = { pdfQuality = PdfQuality.HIGH },
+                                label = { Text(stringResource(R.string.export_quality_high)) }
+                            )
+                        }
+
+                        if (pageCount > 1) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.export_page_range_label, pageCount),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = fromPageText,
+                                    onValueChange = { v -> fromPageText = v.filter { it.isDigit() } },
+                                    singleLine = true,
+                                    placeholder = { Text("1") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = toPageText,
+                                    onValueChange = { v -> toPageText = v.filter { it.isDigit() } },
+                                    singleLine = true,
+                                    placeholder = { Text("$pageCount") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Secondary Excel / Word / TXT buttons
+            if (!(organizationMode && hasTable)) {
+                OutlinedButton(
+                    onClick = {
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && hasTable && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("export_excel_button")
+                ) {
+                    Icon(Icons.Default.TableChart, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (hasTable) {
+                            stringResource(R.string.export_excel_cta)
+                        } else {
+                            stringResource(R.string.export_excel_no_table)
+                        }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("export_word_button")
+                ) {
+                    Icon(Icons.Default.Description, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.export_word_cta))
+                }
+                OutlinedButton(
+                    onClick = {
+                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, parsedPageRange())
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("export_txt_button")
+                ) {
+                    Icon(Icons.Default.TextSnippet, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.export_txt_cta))
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // WhatsApp-first share row + System share
+            Text(
+                text = stringResource(R.string.export_quick_share_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = extended.textMuted
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+            ) {
+                Button(
+                    onClick = {
+                        onShare(
+                            fileName,
+                            primaryShareFormat,
+                            searchablePdf,
+                            pdfQuality,
+                            parsedPageRange(),
+                            true
+                        )
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extended.whatsApp,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .height(48.dp)
+                        .testTag("export_whatsapp_share")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.export_share_whatsapp))
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onShare(
+                            fileName,
+                            primaryShareFormat,
+                            searchablePdf,
+                            pdfQuality,
+                            parsedPageRange(),
+                            false
+                        )
+                        onDismiss()
+                    },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("export_system_share")
+                ) {
+                    Icon(Icons.Default.Share, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_share))
+                }
+            }
+
+            Spacer(Modifier.height(ScanKaroSpacing.sm))
+        }
+    }
+}
