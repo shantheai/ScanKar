@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ScanKar</string>
+    <string name="app_tagline">ऑफ़लाइन डॉक्यूमेंट स्टूडियो</string>
+
+    <!-- Home Screen -->
+    <string name="home_search_placeholder">नाम, टैग या स्कैन किया टेक्स्ट खोजें…</string>
+    <string name="home_clear_search">खोज साफ़ करें</string>
+    <string name="home_settings_cd">सेटिंग्स खोलें</string>
+    <string name="home_scan_fab">स्कैन करें</string>
+    <string name="home_scan_fab_cd">नया डॉक्यूमेंट स्कैन करें</string>
+    <string name="home_folder_all">सभी</string>
+    <string name="home_folder_new">नया फ़ोल्डर</string>
+    <string name="home_folder_preset_ids">पहचान पत्र</string>
+    <string name="home_folder_preset_bills">बिल</string>
+    <string name="home_folder_preset_notes">नोट्स</string>
+    <string name="home_folder_preset_receipts">रसीदें</string>
+    <string name="home_folder_unfiled">बिना फ़ोल्डर</string>
+    <string name="home_empty_title">आपका ऑफ़लाइन वॉल्ट तैयार है</string>
+    <string name="home_empty_subtitle">आधार, बिल, नोट्स या रसीदें स्कैन करें। सब कुछ आपके फ़ोन में सुरक्षित रहता है—न लॉगिन, न वॉटरमार्क, न इंटरनेट की ज़रूरत।</string>
+    <string name="home_empty_cta">पहला डॉक्यूमेंट स्कैन करें</string>
+    <string name="home_search_empty_title">कोई डॉक्यूमेंट नहीं मिला</string>
+    <string name="home_search_empty_subtitle">कोई दूसरा शब्द या फ़ोल्डर चुनें, या पेजों के अंदर खोजने के लिए टेक्स्ट निकालें।</string>
+    <string name="home_page_count_single">1 पेज</string>
+    <string name="home_page_count_plural">%1$d पेज</string>
+    <string name="home_selected_count">%1$d चुने गए</string>
+    <string name="home_select_all">सभी चुनें</string>
+    <string name="home_move_selected">भेजें</string>
+    <string name="home_delete_selected">हटाएँ</string>
+    <string name="home_close_selection_cd">चयन बंद करें</string>
+    <string name="home_doc_thumbnail_cd">%1$s का प्रीव्यू</string>
+
+    <!-- Dialogs & Sheets -->
+    <string name="dialog_new_folder_title">नया फ़ोल्डर बनाएँ</string>
+    <string name="dialog_new_folder_hint">फ़ोल्डर का नाम (जैसे कॉलेज, टैक्स)</string>
+    <string name="dialog_move_title">फ़ोल्डर में भेजें</string>
+    <string name="dialog_delete_docs_title">%1$d डॉक्यूमेंट हटाएँ?</string>
+    <string name="dialog_delete_docs_message">स्कैन किए गए पेज और PDF इस फ़ोन से हमेशा के लिए हट जाएँगे।</string>
+    <string name="dialog_delete_doc_title">डॉक्यूमेंट हटाएँ?</string>
+    <string name="dialog_delete_page_title">यह पेज हटाएँ?</string>
+    <string name="dialog_delete_page_message">यह पेज हमेशा के लिए हट जाएगा। अगर यह आखिरी पेज है, तो पूरा डॉक्यूमेंट हट जाएगा।</string>
+    <string name="dialog_rename_title">नाम बदलें</string>
+    <string name="dialog_rename_hint">डॉक्यूमेंट का नाम</string>
+    <string name="dialog_tags_title">टैग संभालें</string>
+    <string name="dialog_tags_hint">टैग जोड़ें (जैसे आधार, पेड, 2026)</string>
+    <string name="dialog_tags_add">जोड़ें</string>
+    <string name="dialog_tags_empty">अभी कोई टैग नहीं है। डॉक्यूमेंट जल्दी ढूँढने के लिए टैग जोड़ें।</string>
+    <string name="action_cancel">रद्द करें</string>
+    <string name="action_create">बनाएँ</string>
+    <string name="action_save">सेव करें</string>
+    <string name="action_delete">हटाएँ</string>
+    <string name="action_done">हो गया</string>
+    <string name="action_close">बंद करें</string>
+    <string name="action_share">शेयर करें</string>
+    <string name="action_copy">कॉपी करें</string>
+
+    <!-- Scanner & Play Services States -->
+    <string name="scanner_importing">स्कैन किए पेज सेव हो रहे हैं…</string>
+    <string name="scanner_canceled">स्कैन रद्द किया गया</string>
+    <string name="scanner_failed">स्कैनर शुरू नहीं हो सका। कृपया फिर प्रयास करें।</string>
+    <string name="scanner_import_photos_cd">गैलरी से फ़ोटो चुनें</string>
+    <string name="scanner_import_photos">फ़ोटो चुनें</string>
+    <string name="scanner_fallback_title">स्कैनर पूरा नहीं हो सका</string>
+    <string name="scanner_fallback_message">इस डिवाइस पर Google Play services स्कैनर में समस्या आई। आप दोबारा कोशिश कर सकते हैं, Google Play services अपडेट कर सकते हैं, या सीधे गैलरी से फ़ोटो चुन सकते हैं।</string>
+    <string name="scanner_play_services_title">Google Play services ज़रूरी है</string>
+    <string name="scanner_play_services_message">साफ़ स्कैनिंग के लिए ScanKar डिवाइस पर मौजूद Google Play services का उपयोग करता है। कृपया स्कैन करने के लिए Google Play services इंस्टॉल या अपडेट करें।</string>
+    <string name="scanner_play_services_update">Play services ठीक करें</string>
+
+    <!-- Document Viewer -->
+    <string name="viewer_back_cd">डॉक्यूमेंट्स पर वापस जाएँ</string>
+    <string name="viewer_page_indicator">पेज %1$d / %2$d</string>
+    <string name="viewer_action_rotate">घुमाएँ</string>
+    <string name="viewer_action_reorder">क्रम बदलें</string>
+    <string name="viewer_action_ocr">टेक्स्ट निकालें</string>
+    <string name="viewer_action_export_pdf">PDF सेव</string>
+    <string name="viewer_action_share">शेयर</string>
+    <string name="viewer_action_delete_page">पेज हटाएँ</string>
+    <string name="viewer_action_rename">नाम बदलें</string>
+    <string name="viewer_action_tags">टैग बदलें</string>
+    <string name="viewer_action_move">फ़ोल्डर बदलें</string>
+    <string name="viewer_action_delete_doc">डॉक्यूमेंट हटाएँ</string>
+    <string name="viewer_more_options_cd">अन्य विकल्प</string>
+    <string name="viewer_share_pdf">PDF शेयर करें</string>
+    <string name="viewer_share_page">मौजूदा पेज शेयर करें (JPG)</string>
+    <string name="viewer_page_image_cd">स्कैन किया पेज %1$d</string>
+    <string name="viewer_pdf_rebuilding">PDF तैयार हो रहा है…</string>
+    <string name="viewer_pdf_exported_downloads">%1$s Downloads/ScanKar में सेव हो गया</string>
+    <string name="viewer_pdf_exported_private">%1$s डिवाइस पर सेव हो गया</string>
+    <string name="viewer_pdf_export_failed">PDF सेव नहीं हो सका</string>
+    <string name="viewer_share_failed">फ़ाइल शेयर नहीं हो सकी</string>
+    <string name="viewer_rotate_failed">पेज घुमाया नहीं जा सका</string>
+    <string name="viewer_reorder_title">पेजों का क्रम बदलें</string>
+    <string name="viewer_reorder_hint">क्रम बदलने के लिए पेजों को खींचें या तीर का उपयोग करें</string>
+    <string name="viewer_reorder_move_up_cd">पेज ऊपर ले जाएँ</string>
+    <string name="viewer_reorder_move_down_cd">पेज नीचे ले जाएँ</string>
+    <string name="viewer_reorder_drag_cd">पेज %1$d खींचने का हैंडल</string>
+
+    <!-- OCR Sheet -->
+    <string name="ocr_title">निकाला गया टेक्स्ट</string>
+    <string name="ocr_language_label">OCR भाषा</string>
+    <string name="ocr_lang_english">English</string>
+    <string name="ocr_lang_hindi">हिंदी</string>
+    <string name="ocr_lang_auto">ऑटो</string>
+    <string name="ocr_running">डिवाइस पर टेक्स्ट पढ़ा जा रहा है…</string>
+    <string name="ocr_empty_title">इस पेज पर कोई टेक्स्ट नहीं मिला</string>
+    <string name="ocr_empty_subtitle">OCR भाषा (English / हिंदी / ऑटो) बदलकर देखें या पेज को सीधा घुमाएँ।</string>
+    <string name="ocr_reextract">फिर से टेक्स्ट निकालें</string>
+    <string name="ocr_copied">क्लिपबोर्ड पर कॉपी हो गया</string>
+    <string name="ocr_share_subject">निकाला गया टेक्स्ट — %1$s</string>
+    <string name="ocr_detected_badge">पहचानी गई भाषा: %1$s</string>
+    <string name="ocr_indexed_hint">ऑफ़लाइन खोज के लिए सेव किया गया</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_back_cd">वापस जाएँ</string>
+    <string name="settings_section_language">भाषा और OCR</string>
+    <string name="settings_app_language">ऐप की भाषा</string>
+    <string name="settings_lang_english">English</string>
+    <string name="settings_lang_hindi">हिंदी (Hindi)</string>
+    <string name="settings_default_ocr">डिफ़ॉल्ट OCR भाषा</string>
+    <string name="settings_section_scanner">स्कैनर विकल्प</string>
+    <string name="settings_page_limit">प्रति स्कैन अधिकतम पेज</string>
+    <string name="settings_page_limit_value">%1$d पेज</string>
+    <string name="settings_gallery_import">गैलरी से फ़ोटो लेने की अनुमति</string>
+    <string name="settings_gallery_import_subtitle">स्कैनर के भीतर से गैलरी की फ़ोटो चुनें</string>
+    <string name="settings_section_appearance">दिखावट</string>
+    <string name="settings_theme_mode">थीम</string>
+    <string name="settings_theme_system">सिस्टम</string>
+    <string name="settings_theme_light">लाइट</string>
+    <string name="settings_theme_dark">डार्क</string>
+    <string name="settings_section_pro">अपग्रेड</string>
+    <string name="settings_pro_title">ScanKar Pro</string>
+    <string name="settings_pro_subtitle">PDF पासवर्ड लॉक, बैच टूल्स और हस्ताक्षर</string>
+    <string name="settings_pro_badge">जल्द</string>
+    <string name="settings_pro_dialog_title">ScanKar Pro जल्द आ रहा है</string>
+    <string name="settings_pro_dialog_message">स्कैनिंग, बिना वॉटरमार्क PDF और ऑफ़लाइन हिंदी-अंग्रेज़ी OCR हमेशा मुफ़्त रहेंगे। अतिरिक्त Pro सुविधाएँ आने वाले अपडेट में जुड़ेंगी।</string>
+    <string name="settings_section_about">ऐप के बारे में</string>
+    <string name="settings_about_version">वर्ज़न %1$s</string>
+    <string name="settings_about_privacy">100% ऑफ़लाइन डिवाइस पर स्कैनिंग और OCR। कोई खाता नहीं, कोई क्लाउड अपलोड नहीं, कोई वॉटरमार्क नहीं।</string>
+</resources>

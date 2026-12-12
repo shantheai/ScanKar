@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer camera viewfinder brackets -->
+    <path
+        android:fillColor="#9DB2F7"
+        android:pathData="M24,24 L37,24 L37,28 L28,28 L28,37 L24,37 Z" />
+    <path
+        android:fillColor="#9DB2F7"
+        android:pathData="M84,24 L84,37 L80,37 L80,28 L71,28 L71,24 Z" />
+    <path
+        android:fillColor="#9DB2F7"
+        android:pathData="M24,84 L24,71 L28,71 L28,80 L37,80 L37,84 Z" />
+    <path
+        android:fillColor="#9DB2F7"
+        android:pathData="M84,84 L71,84 L71,80 L80,80 L80,71 L84,71 Z" />
+
+    <!-- Warm paper document sheet -->
+    <path
+        android:fillColor="#FAF7F2"
+        android:pathData="M35,30 L61,30 L73,42 L73,78 C73,80.2 71.2,82 69,82 L39,82 C36.8,82 35,80.2 35,78 Z" />
+
+    <!-- Folded paper corner -->
+    <path
+        android:fillColor="#D9CFC0"
+        android:pathData="M61,30 L61,42 L73,42 Z" />
+
+    <!-- Subtle document text lines -->
+    <path
+        android:fillColor="#22326B"
+        android:fillAlpha="0.35"
+        android:pathData="M42,46 L63,46 L63,49 L42,49 Z" />
+    <path
+        android:fillColor="#22326B"
+        android:fillAlpha="0.35"
+        android:pathData="M42,53 L66,53 L66,56 L42,56 Z" />
+    <path
+        android:fillColor="#22326B"
+        android:fillAlpha="0.28"
+        android:pathData="M42,67 L58,67 L58,70 L42,70 Z" />
+
+    <!-- Terracotta active scan beam -->
+    <path
+        android:fillColor="#D96B43"
+        android:pathData="M28,59 L80,59 C81.1,59 82,59.9 82,61 C82,62.1 81.1,63 80,63 L28,63 C26.9,63 26,62.1 26,61 C26,59.9 26.9,59 28,59 Z" />
+</vector>
