@@ -1,0 +1,678 @@
+package com.example.ui.settings
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.AppLanguage
+import com.example.data.model.AppThemeMode
+import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfQuality
+import com.example.ui.common.PinSetupDialog
+import com.example.ui.theme.ScanKaroTheme
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MoreSettingsScreen(
+    onNavigateBack: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ext = ScanKaroTheme.extendedColors
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    BackHandler(onBack = onNavigateBack)
+
+    var showShareExportSheet by remember { mutableStateOf(false) }
+    var showSecuritySheet by remember { mutableStateOf(false) }
+    var showPinSetupDialog by remember { mutableStateOf(false) }
+    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var showOcrSheet by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
+    var showPermissionsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshStorageStats()
+        viewModel.events.collect { event ->
+            val msg = when (event) {
+                is SettingsEvent.CacheCleared ->
+                    context.getString(R.string.settings_cache_cleared_msg, formatReadableBytes(event.freedBytes))
+                is SettingsEvent.HistoryCleared ->
+                    context.getString(R.string.settings_history_cleared_msg, event.deletedCount, formatReadableBytes(event.freedBytes))
+                is SettingsEvent.OrganizationActivated ->
+                    context.getString(R.string.settings_org_activated_msg, event.orgLabel)
+                SettingsEvent.OrganizationInvalidCode ->
+                    context.getString(R.string.settings_org_invalid_code)
+                SettingsEvent.OrganizationDeactivated ->
+                    context.getString(R.string.settings_org_deactivated_msg)
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.me_row_more_settings),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("more_settings_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_navigate_back)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface
+                )
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            item(key = "ms_list") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    MoreSettingsRow(
+                        title = stringResource(R.string.more_share_export),
+                        trailingText = if (uiState.settings.defaultPdfQuality == PdfQuality.HIGH) {
+                            stringResource(R.string.export_quality_high)
+                        } else {
+                            stringResource(R.string.export_quality_standard)
+                        },
+                        onClick = { showShareExportSheet = true },
+                        modifier = Modifier.testTag("more_row_share_export")
+                    )
+                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                    MoreSettingsRow(
+                        title = stringResource(R.string.more_security),
+                        trailingText = if (uiState.settings.hasPinConfigured) {
+                            stringResource(R.string.security_pin_on)
+                        } else {
+                            stringResource(R.string.security_pin_off)
+                        },
+                        onClick = { showSecuritySheet = true },
+                        modifier = Modifier.testTag("more_row_security")
+                    )
+                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                    MoreSettingsRow(
+                        title = stringResource(R.string.more_free_up_space),
+                        trailingText = formatReadableBytes(uiState.storageStats.totalBytes),
+                        onClick = { showFreeUpSpaceSheet = true },
+                        modifier = Modifier.testTag("more_row_free_space")
+                    )
+                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                    MoreSettingsRow(
+                        title = stringResource(R.string.tool_extract_text),
+                        trailingText = when (uiState.settings.defaultOcrLanguage) {
+                            OcrLanguage.AUTO -> stringResource(R.string.ocr_lang_auto)
+                            OcrLanguage.ENGLISH -> stringResource(R.string.ocr_lang_english)
+                            OcrLanguage.HINDI -> stringResource(R.string.ocr_lang_hindi)
+                        },
+                        onClick = { showOcrSheet = true },
+                        modifier = Modifier.testTag("more_row_extract_text")
+                    )
+                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                    MoreSettingsRow(
+                        title = stringResource(R.string.more_appearance_language),
+                        trailingText = when (uiState.settings.themeMode) {
+                            AppThemeMode.DARK -> stringResource(R.string.theme_dark)
+                            AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
+                            AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
+                        },
+                        onClick = { showAppearanceSheet = true },
+                        modifier = Modifier.testTag("more_row_appearance")
+                    )
+                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                    MoreSettingsRow(
+                        title = stringResource(R.string.more_permission_manager),
+                        trailingText = null,
+                        onClick = { showPermissionsSheet = true },
+                        modifier = Modifier.testTag("more_row_permissions")
+                    )
+                }
+            }
+        }
+    }
+
+    if (showShareExportSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showShareExportSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_share_export),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.export_searchable_pdf_title),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.export_searchable_pdf_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textMuted
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.defaultSearchablePdf,
+                        onCheckedChange = viewModel::setDefaultSearchablePdf
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.export_quality_label),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.textMuted
+                )
+                PdfQuality.entries.forEach { quality ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.setDefaultPdfQuality(quality) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = uiState.settings.defaultPdfQuality == quality,
+                            onClick = { viewModel.setDefaultPdfQuality(quality) }
+                        )
+                        Text(
+                            text = if (quality == PdfQuality.HIGH) {
+                                stringResource(R.string.export_quality_high)
+                            } else {
+                                stringResource(R.string.export_quality_standard)
+                            },
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showSecuritySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSecuritySheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_security),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.security_pin_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted
+                )
+
+                if (uiState.settings.hasPinConfigured) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.security_app_lock_title),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = stringResource(R.string.security_app_lock_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.textMuted
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.appLockEnabled,
+                            onCheckedChange = viewModel::setAppLockEnabled
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                showSecuritySheet = false
+                                showPinSetupDialog = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.security_change_pin))
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.removePin()
+                                showSecuritySheet = false
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(context.getString(R.string.security_pin_removed))
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.security_remove_pin),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            showSecuritySheet = false
+                            showPinSetupDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("security_set_pin_btn")
+                    ) {
+                        Text(stringResource(R.string.security_set_pin))
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showPinSetupDialog) {
+        PinSetupDialog(
+            onDismiss = { showPinSetupDialog = false },
+            onPinCreated = { pin ->
+                if (viewModel.setPin(pin)) {
+                    showPinSetupDialog = false
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.security_pin_saved))
+                    }
+                }
+            }
+        )
+    }
+
+    if (showFreeUpSpaceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFreeUpSpaceSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_free_up_space),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(
+                        R.string.settings_storage_detail,
+                        formatReadableBytes(uiState.storageStats.documentsBytes),
+                        formatReadableBytes(uiState.storageStats.cacheBytes)
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ext.textMuted
+                )
+                Button(
+                    onClick = {
+                        viewModel.clearCache()
+                        showFreeUpSpaceSheet = false
+                    },
+                    enabled = !uiState.isClearingStorage,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("free_space_clear_cache_btn")
+                ) {
+                    Text(stringResource(R.string.settings_clear_cache))
+                }
+                Button(
+                    onClick = {
+                        showFreeUpSpaceSheet = false
+                        showClearHistoryConfirm = true
+                    },
+                    enabled = !uiState.isClearingStorage && uiState.documentCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("free_space_clear_history_btn")
+                ) {
+                    Text(stringResource(R.string.settings_clear_history))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showClearHistoryConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirm = false },
+            title = { Text(stringResource(R.string.settings_clear_history_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_clear_history_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryConfirm = false
+                        viewModel.clearAllHistory()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.action_delete_all))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showOcrSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showOcrSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_ocr_language_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                OcrLanguage.entries.forEach { lang ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.setDefaultOcrLanguage(lang)
+                                showOcrSheet = false
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = uiState.settings.defaultOcrLanguage == lang,
+                            onClick = {
+                                viewModel.setDefaultOcrLanguage(lang)
+                                showOcrSheet = false
+                            }
+                        )
+                        Text(
+                            text = when (lang) {
+                                OcrLanguage.AUTO -> stringResource(R.string.ocr_lang_auto)
+                                OcrLanguage.ENGLISH -> stringResource(R.string.ocr_lang_english)
+                                OcrLanguage.HINDI -> stringResource(R.string.ocr_lang_hindi)
+                            },
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showAppearanceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAppearanceSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_appearance_language),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.textMuted
+                )
+                AppThemeMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.setThemeMode(mode) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = uiState.settings.themeMode == mode,
+                            onClick = { viewModel.setThemeMode(mode) }
+                        )
+                        Text(
+                            text = when (mode) {
+                                AppThemeMode.DARK -> stringResource(R.string.theme_dark)
+                                AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
+                                AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
+                            },
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = stringResource(R.string.settings_app_language_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.textMuted
+                )
+                AppLanguage.entries.forEach { lang ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.setAppLanguage(lang) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = uiState.settings.appLanguage == lang,
+                            onClick = { viewModel.setAppLanguage(lang) }
+                        )
+                        Text(
+                            text = when (lang) {
+                                AppLanguage.SYSTEM -> stringResource(R.string.language_system)
+                                AppLanguage.ENGLISH -> stringResource(R.string.language_english)
+                                AppLanguage.HINDI -> stringResource(R.string.language_hindi)
+                            },
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showPermissionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPermissionsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_permission_manager),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.permissions_privacy_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ext.textMuted
+                )
+                Button(
+                    onClick = {
+                        showPermissionsSheet = false
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                        context.startActivity(intent)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.permissions_open_app_info))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSettingsRow(
+    title: String,
+    trailingText: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = ScanKaroTheme.extendedColors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = ext.textMuted,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}

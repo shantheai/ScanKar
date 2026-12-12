@@ -1,0 +1,611 @@
+package com.example.ui.tools
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Portrait
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.CompressionLevel
+import com.example.data.model.IdPhotoFormat
+import com.example.ui.settings.formatReadableBytes
+import com.example.ui.theme.ScanKaroTheme
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocumentPickerSheet(
+    title: String,
+    documents: List<DocumentWithDetails>,
+    onDismiss: () -> Unit,
+    onSelectDocument: (DocumentWithDetails) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            if (documents.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.tool_picker_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ext.textMuted,
+                    modifier = Modifier.padding(vertical = 20.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(documents, key = { "pick_${it.document.id}" }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.surfaceAlt,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectDocument(item) }
+                                .testTag("picker_doc_${item.document.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 52.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(ext.surfacePill),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val thumb = item.document.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                                    if (thumb != null) {
+                                        AsyncImage(
+                                            model = thumb,
+                                            contentDescription = item.document.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Description,
+                                            contentDescription = null,
+                                            tint = ext.textMuted
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.document.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.page_count_label, item.document.pageCount.coerceAtLeast(1)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.textMuted
+                                    )
+                                }
+                                if (item.document.isLocked) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MergeDocumentsSheet(
+    documents: List<DocumentWithDetails>,
+    initialSelectedIds: Set<Long> = emptySet(),
+    onDismiss: () -> Unit,
+    onConfirmMerge: (List<Long>, String) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    var selectedOrder by remember(initialSelectedIds) { mutableStateOf(initialSelectedIds.toList()) }
+    var mergedTitle by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.tool_merge_files),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(R.string.merge_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted
+            )
+
+            OutlinedTextField(
+                value = mergedTitle,
+                onValueChange = { mergedTitle = it },
+                singleLine = true,
+                label = { Text(stringResource(R.string.merge_title_hint)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(documents, key = { "merge_${it.document.id}" }) { item ->
+                    val orderIdx = selectedOrder.indexOf(item.document.id)
+                    val checked = orderIdx >= 0
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.surfaceAlt,
+                        border = if (checked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedOrder = if (checked) {
+                                    selectedOrder - item.document.id
+                                } else {
+                                    selectedOrder + item.document.id
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (checked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (checked) MaterialTheme.colorScheme.primary else ext.textMuted
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.document.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(R.string.page_count_label, item.document.pageCount.coerceAtLeast(1)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textMuted
+                                )
+                            }
+                            if (checked) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${orderIdx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onConfirmMerge(selectedOrder, mergedTitle) },
+                enabled = selectedOrder.size >= 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("merge_confirm_btn")
+            ) {
+                Text(stringResource(R.string.merge_confirm_action, selectedOrder.size))
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExtractPagesSheet(
+    document: DocumentWithDetails,
+    onDismiss: () -> Unit,
+    onConfirmExtract: (Set<Long>, String) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    val pages = remember(document) { document.orderedPages }
+    var selectedIds by remember(document) {
+        mutableStateOf(pages.firstOrNull()?.let { setOf(it.id) } ?: emptySet())
+    }
+    var newTitle by remember(document) { mutableStateOf("${document.document.title} (Extracted)") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.tool_extract_pdf_pages),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedTextField(
+                value = newTitle,
+                onValueChange = { newTitle = it },
+                singleLine = true,
+                label = { Text(stringResource(R.string.extract_title_hint)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(pages, key = { _, p -> "ext_p_${p.id}" }) { idx, page ->
+                    val checked = page.id in selectedIds
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            width = if (checked) 2.dp else 1.dp,
+                            color = if (checked) MaterialTheme.colorScheme.primary else ext.border
+                        ),
+                        modifier = Modifier
+                            .aspectRatio(0.75f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedIds = if (checked) selectedIds - page.id else selectedIds + page.id
+                            }
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AsyncImage(
+                                model = File(page.imagePath),
+                                contentDescription = "Page ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (checked) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.background.copy(alpha = 0.7f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onConfirmExtract(selectedIds, newTitle) },
+                enabled = selectedIds.isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("extract_confirm_btn")
+            ) {
+                Text(stringResource(R.string.extract_confirm_action, selectedIds.size))
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CompressDocumentSheet(
+    document: DocumentWithDetails,
+    currentSizeBytes: Long,
+    onDismiss: () -> Unit,
+    onConfirmCompress: (CompressionLevel) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    var selectedLevel by remember { mutableStateOf(CompressionLevel.BALANCED) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.tool_compress),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(
+                    R.string.compress_current_size,
+                    document.document.title,
+                    formatReadableBytes(currentSizeBytes)
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted
+            )
+
+            CompressionLevel.entries.forEach { level ->
+                val labelRes = when (level) {
+                    CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high
+                    CompressionLevel.BALANCED -> R.string.compress_level_balanced
+                    CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light
+                }
+                val descRes = when (level) {
+                    CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high_desc
+                    CompressionLevel.BALANCED -> R.string.compress_level_balanced_desc
+                    CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light_desc
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.surfaceAlt,
+                    border = if (selectedLevel == level) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { selectedLevel = level }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedLevel == level,
+                            onClick = { selectedLevel = level }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(descRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.textMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onConfirmCompress(selectedLevel) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("compress_confirm_btn")
+            ) {
+                Text(stringResource(R.string.compress_now_action))
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IdPhotoMakerSheet(
+    onDismiss: () -> Unit,
+    onCreateSheet: (Uri, IdPhotoFormat, String?) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var format by remember { mutableStateOf(IdPhotoFormat.PASSPORT_35X45) }
+    var customTitle by remember { mutableStateOf("") }
+
+    val portraitPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) selectedUri = uri
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.tool_id_photo_maker),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(R.string.id_photo_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(
+                    selected = format == IdPhotoFormat.PASSPORT_35X45,
+                    onClick = { format = IdPhotoFormat.PASSPORT_35X45 },
+                    label = { Text(stringResource(R.string.id_photo_passport)) }
+                )
+                FilterChip(
+                    selected = format == IdPhotoFormat.STAMP_25X30,
+                    onClick = { format = IdPhotoFormat.STAMP_25X30 },
+                    label = { Text(stringResource(R.string.id_photo_stamp)) }
+                )
+            }
+
+            if (selectedUri != null) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 110.dp, height = 140.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.surfaceAlt)
+                        .align(Alignment.CenterHorizontally)
+                ) {
+                    AsyncImage(
+                        model = selectedUri,
+                        contentDescription = stringResource(R.string.tool_id_photo_maker),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    portraitPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Portrait,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    stringResource(
+                        if (selectedUri == null) R.string.id_photo_pick_portrait else R.string.id_photo_change_portrait
+                    )
+                )
+            }
+
+            OutlinedTextField(
+                value = customTitle,
+                onValueChange = { customTitle = it },
+                singleLine = true,
+                label = { Text(stringResource(R.string.id_photo_title_hint)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    selectedUri?.let { uri ->
+                        onCreateSheet(uri, format, customTitle.takeIf { it.isNotBlank() })
+                    }
+                },
+                enabled = selectedUri != null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("id_photo_create_btn")
+            ) {
+                Text(stringResource(R.string.id_photo_create_action))
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}

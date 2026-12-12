@@ -21,7 +21,8 @@ import com.example.data.model.OcrLanguage
         Index(value = ["folderId"]),
         Index(value = ["updatedAt"]),
         Index(value = ["isStarred"]),
-        Index(value = ["docType"])
+        Index(value = ["docType"]),
+        Index(value = ["isLocked"])
     ]
 )
 data class DocumentEntity(
@@ -36,6 +37,7 @@ data class DocumentEntity(
     val ocrLanguage: String = OcrLanguage.AUTO.storageKey,
     val docType: String = DocumentType.DOCUMENT.storageKey,
     val isStarred: Boolean = false,
+    val isLocked: Boolean = false,
     val tableJson: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()

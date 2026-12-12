@@ -1,57 +1,52 @@
 package com.example.ui.library
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.CallMerge
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,27 +55,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.model.DocumentWithDetails
+import com.example.data.model.FilesViewMode
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LibrarySort
-import com.example.ui.common.extractSearchSnippet
-import com.example.ui.common.formatDocumentDate
-import com.example.ui.common.localizedBadge
 import com.example.ui.common.localizedName
+import com.example.ui.home.CompactSearchPill
 import com.example.ui.home.HomeUiState
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
-import com.example.ui.theme.fontFamilyForText
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryTabContent(
     uiState: HomeUiState,
@@ -88,111 +87,226 @@ fun LibraryTabContent(
     onSelectFilter: (LibraryFilter) -> Unit,
     onSelectFolder: (Long?) -> Unit,
     onSelectSort: (LibrarySort) -> Unit,
+    onToggleViewMode: () -> Unit,
+    onImportPdf: () -> Unit,
+    onImportImages: () -> Unit,
     onRequestCreateFolder: () -> Unit,
-    onOpenDocument: (Long) -> Unit,
+    onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
     onClearSelection: () -> Unit,
     onRequestMoveSelected: () -> Unit,
     onRequestDeleteSelected: () -> Unit,
+    onRequestMergeSelected: () -> Unit,
     onExportSelected: () -> Unit,
-    onToggleStar: (Long, Boolean) -> Unit,
-    onSwipeDelete: (Long, String) -> Unit,
-    modifier: Modifier = Modifier
+    onToggleLockSelected: () -> Unit
 ) {
-    val extended = ScanKaroTheme.extendedColors
+    val ext = ScanKaroTheme.extendedColors
+    var showFolderMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
+    val selectedFolderLabel = remember(uiState.selectedFolderId, uiState.activeFilter, uiState.folders) {
+        when {
+            uiState.selectedFolderId != null -> uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }?.name
+            uiState.activeFilter == LibraryFilter.STARRED -> null
+            uiState.activeFilter == LibraryFilter.TABLES -> null
+            else -> null
+        }
+    }
+
+    val headerScopeTitle = when {
+        uiState.selectedFolderId != null -> {
+            val f = uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }
+            if (f != null) f.localizedName() else stringResource(R.string.filter_all)
+        }
+        uiState.activeFilter == LibraryFilter.STARRED -> stringResource(R.string.filter_starred)
+        uiState.activeFilter == LibraryFilter.TABLES -> stringResource(R.string.filter_tables)
+        uiState.activeFilter == LibraryFilter.TEXT -> stringResource(R.string.filter_text)
+        else -> stringResource(R.string.filter_all)
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(
+            start = ScanKaroSpacing.lg,
+            end = ScanKaroSpacing.lg,
+            top = ScanKaroSpacing.md,
+            bottom = 104.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp)
-        ) {
-            // Top Header or Selection Contextual Bar
+        // Top Bar: Offline Shield + Search Pill (or Selection Action Bar)
+        item(key = "files_top_bar") {
             if (uiState.isSelectionMode) {
-                Surface(
-                    color = extended.surfaceAlt,
-                    modifier = Modifier.fillMaxWidth()
+                FilesSelectionBar(
+                    selectedCount = uiState.selectedDocumentIds.size,
+                    onClear = onClearSelection,
+                    onMerge = onRequestMergeSelected,
+                    onMove = onRequestMoveSelected,
+                    onLock = onToggleLockSelected,
+                    onExport = onExportSelected,
+                    onDelete = onRequestDeleteSelected
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = ScanKaroSpacing.md, vertical = ScanKaroSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = CircleShape,
+                        color = ext.badgeTealBg,
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        IconButton(
-                            onClick = onClearSelection,
-                            modifier = Modifier.testTag("library_clear_selection")
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.action_cancel)
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.home_selected_count, uiState.selectedDocumentIds.size),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = onRequestMoveSelected,
-                            modifier = Modifier.testTag("library_move_selected")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
-                                contentDescription = stringResource(R.string.action_move)
-                            )
-                        }
-                        IconButton(
-                            onClick = onExportSelected,
-                            modifier = Modifier.testTag("library_export_selected")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = stringResource(R.string.viewer_export_pdf)
-                            )
-                        }
-                        IconButton(
-                            onClick = onRequestDeleteSelected,
-                            modifier = Modifier.testTag("library_delete_selected")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = stringResource(R.string.action_delete),
-                                tint = MaterialTheme.colorScheme.error
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = stringResource(R.string.cd_offline_badge),
+                                tint = ext.badgeTealFg,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = ScanKaroSpacing.lg,
-                            end = ScanKaroSpacing.sm,
-                            top = ScanKaroSpacing.md,
-                            bottom = ScanKaroSpacing.xs
-                        ),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.nav_library),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+
+                    CompactSearchPill(
+                        query = uiState.searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        placeholder = stringResource(R.string.search_short_hint),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("files_search_bar")
                     )
+                }
+            }
+        }
+
+        // 3 Equal Quick Action Cards (Import Files | Import Images | Create Folder)
+        item(key = "files_action_cards") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilesQuickActionCard(
+                    title = stringResource(R.string.tool_import_files),
+                    icon = Icons.Default.FileOpen,
+                    badgeBg = ext.badgeAmberBg,
+                    badgeFg = ext.badgeAmberFg,
+                    onClick = onImportPdf,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("files_import_pdf_card")
+                )
+                FilesQuickActionCard(
+                    title = stringResource(R.string.tool_import_images),
+                    icon = Icons.Default.Image,
+                    badgeBg = ext.badgeBlueBg,
+                    badgeFg = ext.badgeBlueFg,
+                    onClick = onImportImages,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("files_import_images_card")
+                )
+                FilesQuickActionCard(
+                    title = stringResource(R.string.files_create_folder),
+                    icon = Icons.Default.CreateNewFolder,
+                    badgeBg = ext.badgeTealBg,
+                    badgeFg = ext.badgeTealFg,
+                    onClick = onRequestCreateFolder,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("files_create_folder_card")
+                )
+            }
+        }
+
+        // Filter Dropdown + Sort / Grid-List / Multi-Select Icons
+        item(key = "files_filter_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showFolderMenu = true }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag("files_folder_dropdown")
+                    ) {
+                        Text(
+                            text = "$headerScopeTitle (${uiState.documents.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showFolderMenu,
+                        onDismissRequest = { showFolderMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.filter_all)) },
+                            onClick = {
+                                onSelectFolder(null)
+                                onSelectFilter(LibraryFilter.ALL)
+                                showFolderMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.filter_starred)) },
+                            onClick = {
+                                onSelectFolder(null)
+                                onSelectFilter(LibraryFilter.STARRED)
+                                showFolderMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.filter_tables)) },
+                            onClick = {
+                                onSelectFolder(null)
+                                onSelectFilter(LibraryFilter.TABLES)
+                                showFolderMenu = false
+                            }
+                        )
+                        if (uiState.folders.isNotEmpty()) {
+                            HorizontalDivider()
+                            uiState.folders.forEach { folder ->
+                                DropdownMenuItem(
+                                    text = { Text(folder.localizedName()) },
+                                    onClick = {
+                                        onSelectFilter(LibraryFilter.ALL)
+                                        onSelectFolder(folder.id)
+                                        showFolderMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         IconButton(
                             onClick = { showSortMenu = true },
-                            modifier = Modifier.testTag("library_sort_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("files_sort_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = stringResource(R.string.library_sort_cd)
+                                contentDescription = stringResource(R.string.cd_sort_documents),
+                                tint = ext.textMuted
                             )
                         }
                         DropdownMenu(
@@ -200,21 +314,21 @@ fun LibraryTabContent(
                             onDismissRequest = { showSortMenu = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_sort_recent)) },
+                                text = { Text(stringResource(R.string.sort_recent)) },
                                 onClick = {
                                     onSelectSort(LibrarySort.RECENT)
                                     showSortMenu = false
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_sort_name)) },
+                                text = { Text(stringResource(R.string.sort_name)) },
                                 onClick = {
                                     onSelectSort(LibrarySort.NAME)
                                     showSortMenu = false
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_sort_pages)) },
+                                text = { Text(stringResource(R.string.sort_pages)) },
                                 onClick = {
                                     onSelectSort(LibrarySort.PAGES)
                                     showSortMenu = false
@@ -222,275 +336,319 @@ fun LibraryTabContent(
                             )
                         }
                     }
-                }
-            }
 
-            // Search Bar
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = onSearchQueryChange,
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.home_search_hint)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = extended.textMuted
-                    )
-                },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Default.Clear,
-                                contentDescription = stringResource(R.string.cd_clear_search)
-                            )
-                        }
+                    IconButton(
+                        onClick = onToggleViewMode,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_view_mode_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (uiState.settings.filesViewMode == FilesViewMode.LIST) {
+                                Icons.Default.GridView
+                            } else {
+                                Icons.AutoMirrored.Filled.ViewList
+                            },
+                            contentDescription = stringResource(R.string.cd_toggle_view_mode),
+                            tint = ext.textMuted
+                        )
                     }
-                },
-                shape = MaterialTheme.shapes.medium,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedBorderColor = extended.border
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = ScanKaroSpacing.lg, vertical = ScanKaroSpacing.xs)
-                    .testTag("library_search_input")
-            )
 
-            // Type & Recency Filter Chips
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = ScanKaroSpacing.lg, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
-            ) {
-                items(LibraryFilter.entries) { filter ->
-                    val labelRes = when (filter) {
-                        LibraryFilter.ALL -> R.string.library_filter_all
-                        LibraryFilter.TABLES -> R.string.library_filter_tables
-                        LibraryFilter.TEXT -> R.string.library_filter_text
-                        LibraryFilter.STARRED -> R.string.library_filter_starred
-                        LibraryFilter.THIS_WEEK -> R.string.library_filter_week
+                    IconButton(
+                        onClick = {
+                            if (uiState.isSelectionMode) {
+                                onClearSelection()
+                            } else {
+                                uiState.documents.firstOrNull()?.let { onToggleSelect(it.document.id) }
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_multiselect_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckBox,
+                            contentDescription = stringResource(R.string.cd_multiselect_toggle),
+                            tint = if (uiState.isSelectionMode) MaterialTheme.colorScheme.primary else ext.textMuted
+                        )
                     }
-                    FilterChip(
-                        selected = uiState.activeFilter == filter,
-                        onClick = { onSelectFilter(filter) },
-                        label = { Text(stringResource(labelRes)) },
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier.testTag("library_filter_${filter.name.lowercase()}")
-                    )
                 }
             }
+        }
 
-            // Folder Chips Row
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = ScanKaroSpacing.lg, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
-            ) {
-                item(key = "folder_all") {
-                    FilterChip(
-                        selected = uiState.selectedFolderId == null,
-                        onClick = { onSelectFolder(null) },
-                        label = { Text(stringResource(R.string.home_folder_all)) },
-                        shape = MaterialTheme.shapes.large
-                    )
-                }
-                items(uiState.folders, key = { it.id }) { folder ->
-                    FilterChip(
-                        selected = uiState.selectedFolderId == folder.id,
-                        onClick = { onSelectFolder(folder.id) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(folder.localizedName()) },
-                        shape = MaterialTheme.shapes.large
-                    )
-                }
-                item(key = "folder_new") {
-                    AssistChip(
-                        onClick = onRequestCreateFolder,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.home_folder_new)) },
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier.testTag("library_new_folder_chip")
-                    )
-                }
-            }
-
-            if (uiState.documents.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(ScanKaroSpacing.xl),
-                    contentAlignment = Alignment.Center
+        // Document List or Grid
+        if (uiState.documents.isEmpty()) {
+            item(key = "files_empty") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Description,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp)
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(36.dp)
                         )
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) {
-                                stringResource(R.string.home_empty_search_title)
-                            } else {
-                                stringResource(R.string.library_empty_title)
-                            },
-                            style = MaterialTheme.typography.titleMedium
+                            text = stringResource(R.string.files_empty_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) {
-                                stringResource(R.string.home_empty_search_subtitle)
-                            } else {
-                                stringResource(R.string.library_empty_subtitle)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = extended.textMuted
+                            text = stringResource(R.string.files_empty_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textMuted,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = ScanKaroSpacing.lg,
-                        end = ScanKaroSpacing.lg,
-                        top = ScanKaroSpacing.sm,
-                        bottom = 104.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md),
-                    modifier = Modifier.weight(1f)
+            }
+        } else if (uiState.settings.filesViewMode == FilesViewMode.GRID) {
+            val chunked = uiState.documents.chunked(2)
+            items(
+                items = chunked,
+                key = { row -> "grid_row_${row.first().document.id}" }
+            ) { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(
-                        items = uiState.documents,
-                        key = { it.document.id }
-                    ) { item ->
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { value ->
-                                if (value == SwipeToDismissBoxValue.EndToStart && !uiState.isSelectionMode) {
-                                    onSwipeDelete(item.document.id, item.document.title)
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
+                    rowItems.forEach { item ->
+                        val isSelected = item.document.id in uiState.selectedDocumentIds
+                        FileGridCard(
+                            item = item,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                                else onOpenDocument(item)
+                            },
+                            onToggleSelect = { onToggleSelect(item.document.id) },
+                            modifier = Modifier.weight(1f)
                         )
-
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            enableDismissFromStartToEnd = false,
-                            backgroundContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .background(MaterialTheme.colorScheme.errorContainer)
-                                        .padding(horizontal = ScanKaroSpacing.xl),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.action_delete),
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                        ) {
-                            LibraryDocCard(
-                                item = item,
-                                searchQuery = uiState.searchQuery,
-                                isSelected = item.document.id in uiState.selectedDocumentIds,
-                                onClick = {
-                                    if (uiState.isSelectionMode) {
-                                        onToggleSelect(item.document.id)
-                                    } else {
-                                        onOpenDocument(item.document.id)
-                                    }
-                                },
-                                onLongClick = { onToggleSelect(item.document.id) },
-                                onToggleStar = { onToggleStar(item.document.id, item.document.isStarred) }
-                            )
-                        }
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
+            }
+        } else {
+            items(
+                items = uiState.documents,
+                key = { item -> "file_row_${item.document.id}" }
+            ) { item ->
+                val isSelected = item.document.id in uiState.selectedDocumentIds
+                FileListCard(
+                    item = item,
+                    isSelected = isSelected,
+                    onClick = {
+                        if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                        else onOpenDocument(item)
+                    },
+                    onToggleSelect = { onToggleSelect(item.document.id) }
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryDocCard(
-    item: DocumentWithDetails,
-    searchQuery: String,
-    isSelected: Boolean,
+private fun FilesQuickActionCard(
+    title: String,
+    icon: ImageVector,
+    badgeBg: Color,
+    badgeFg: Color,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onToggleStar: () -> Unit
+    modifier: Modifier = Modifier
 ) {
-    val extended = ScanKaroTheme.extendedColors
-    val doc = item.document
-    val thumbFile = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-        ?: item.orderedPages.firstOrNull()?.imagePath?.let { File(it) }?.takeIf { it.exists() }
-
-    val snippet = remember(item.pages, doc.tableJson, searchQuery) {
-        if (searchQuery.isBlank()) null
-        else {
-            val combined = item.orderedPages.joinToString(" ") { it.extractedText } +
-                " " + doc.tagsCsv + " " + (doc.tableJson ?: "")
-            extractSearchSnippet(combined, searchQuery)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeFg,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
+}
 
-    OutlinedCard(
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else extended.border
-        ),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = if (isSelected) extended.surfaceAlt else MaterialTheme.colorScheme.surface
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .testTag("library_doc_card_${doc.id}")
+@Composable
+private fun FilesSelectionBar(
+    selectedCount: Int,
+    onClear: () -> Unit,
+    onMerge: () -> Unit,
+    onMove: () -> Unit,
+    onLock: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(ScanKaroSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClear, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.action_cancel),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Text(
+                text = stringResource(R.string.files_selected_count, selectedCount),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+            if (selectedCount >= 2) {
+                IconButton(
+                    onClick = onMerge,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("files_sel_merge")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CallMerge,
+                        contentDescription = stringResource(R.string.tool_merge_files),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            IconButton(
+                onClick = onMove,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("files_sel_move")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
+                    contentDescription = stringResource(R.string.action_move),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            IconButton(
+                onClick = onLock,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("files_sel_lock")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = stringResource(R.string.tool_lock),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            IconButton(
+                onClick = onExport,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("files_sel_export")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PictureAsPdf,
+                    contentDescription = stringResource(R.string.action_export),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("files_sel_delete")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = stringResource(R.string.action_delete),
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileListCard(
+    item: DocumentWithDetails,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    val doc = item.document
+    val formattedDate = remember(doc.updatedAt) {
+        SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("files_doc_row_${doc.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 58.dp, height = 74.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(extended.surfaceAlt),
+                    .size(width = 56.dp, height = 70.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ext.surfaceAlt),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumbFile != null) {
+                val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                if (thumb != null) {
                     AsyncImage(
-                        model = thumbFile,
+                        model = thumb,
                         contentDescription = doc.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -499,25 +657,31 @@ private fun LibraryDocCard(
                     Icon(
                         imageVector = Icons.Default.Description,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
-                if (isSelected) {
+                if (doc.isLocked) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = stringResource(R.string.cd_locked_document),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -525,70 +689,156 @@ private fun LibraryDocCard(
             ) {
                 Text(
                     text = doc.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = fontFamilyForText(doc.title)
-                    ),
-                    maxLines = 1,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-
+                Text(
+                    text = formattedDate,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted
+                )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = extended.surfaceAlt
-                    ) {
-                        Text(
-                            text = doc.parsedDocType().localizedBadge(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = doc.pageCount.coerceAtLeast(1).toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textMuted
+                    )
                     item.folder?.let { folder ->
                         Text(
-                            text = folder.localizedName(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = extended.textMuted,
+                            text = "• ${folder.localizedName()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                Text(
-                    text = "${formatDocumentDate(doc.updatedAt)} • ${
-                        stringResource(R.string.doc_page_count, doc.pageCount.coerceAtLeast(1))
-                    }",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extended.textMuted
-                )
-
-                if (!snippet.isNullOrBlank()) {
-                    Text(
-                        text = snippet,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = fontFamilyForText(snippet)
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             IconButton(
-                onClick = onToggleStar,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("library_star_${doc.id}")
+                onClick = onToggleSelect,
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
-                    imageVector = if (doc.isStarred) Icons.Default.Star else Icons.Outlined.StarBorder,
-                    contentDescription = stringResource(R.string.cd_toggle_star),
-                    tint = if (doc.isStarred) extended.warning else extended.textMuted
+                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    contentDescription = stringResource(R.string.cd_select_document),
+                    tint = if (isSelected) MaterialTheme.colorScheme.primary else ext.textMuted,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileGridCard(
+    item: DocumentWithDetails,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = ScanKaroTheme.extendedColors
+    val doc = item.document
+    val formattedDate = remember(doc.updatedAt) {
+        SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(doc.updatedAt))
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("files_doc_grid_${doc.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.82f)
+                    .background(ext.surfaceAlt),
+                contentAlignment = Alignment.Center
+            ) {
+                val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                if (thumb != null) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = doc.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleSelect,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = stringResource(R.string.cd_select_document),
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White
+                    )
+                }
+
+                if (doc.isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = stringResource(R.string.cd_locked_document),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = doc.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$formattedDate • ${doc.pageCount.coerceAtLeast(1)}p",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textMuted
                 )
             }
         }

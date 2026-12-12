@@ -9,434 +9,409 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.AppThemeMode
-import com.example.ui.common.formatDocumentDate
-import com.example.ui.common.localizedBadge
+import com.example.data.model.ScanKaroToolId
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
-import com.example.ui.theme.fontFamilyForText
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeTabContent(
     uiState: HomeUiState,
+    isToolBusy: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onToggleTheme: () -> Unit,
-    onStartScan: () -> Unit,
-    onImportPhotos: () -> Unit,
-    onOpenIdCard: () -> Unit,
-    onScanBarcode: () -> Unit,
-    onOpenDocument: (Long) -> Unit,
-    onToggleStar: (Long, Boolean) -> Unit,
-    onViewAllLibrary: () -> Unit,
-    modifier: Modifier = Modifier
+    onToolSelected: (ScanKaroToolId) -> Unit,
+    onOpenAllTools: () -> Unit,
+    onOpenPdfTools: () -> Unit,
+    onOpenDocument: (DocumentWithDetails) -> Unit,
+    onToggleSelect: (Long) -> Unit,
+    onShareDocument: (DocumentWithDetails) -> Unit,
+    onConvertToWord: (DocumentWithDetails) -> Unit,
+    onViewAllLibrary: () -> Unit
 ) {
-    val extended = ScanKaroTheme.extendedColors
-    val isDark = uiState.settings.themeMode == AppThemeMode.DARK
+    val ext = ScanKaroTheme.extendedColors
+    val isDark = uiState.settings.themeMode != AppThemeMode.LIGHT
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(
-                start = ScanKaroSpacing.lg,
-                end = ScanKaroSpacing.lg,
-                top = ScanKaroSpacing.md,
-                bottom = 104.dp
+    val quickRow1 = remember(ext) {
+        listOf(
+            HomeQuickTool(
+                labelRes = R.string.tool_smart_scan,
+                icon = Icons.Default.DocumentScanner,
+                bgColor = ext.badgeTealBg,
+                fgColor = ext.badgeTealFg,
+                testTag = "home_tool_smart_scan",
+                action = { onToolSelected(ScanKaroToolId.SMART_SCAN) }
             ),
-            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md),
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp)
-        ) {
-            // Greeting Header + Theme Toggle
-            item(span = { GridItemSpan(2) }, key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            HomeQuickTool(
+                labelRes = R.string.tool_pdf_tools,
+                icon = Icons.Default.PictureAsPdf,
+                bgColor = ext.badgeCoralBg,
+                fgColor = ext.badgeCoralFg,
+                testTag = "home_tool_pdf_tools",
+                action = onOpenPdfTools
+            ),
+            HomeQuickTool(
+                labelRes = R.string.tool_import_images,
+                icon = Icons.Default.Image,
+                bgColor = ext.badgeBlueBg,
+                fgColor = ext.badgeBlueFg,
+                testTag = "home_tool_import_images",
+                action = { onToolSelected(ScanKaroToolId.IMPORT_IMAGES) }
+            ),
+            HomeQuickTool(
+                labelRes = R.string.tool_import_files,
+                icon = Icons.Default.FileOpen,
+                bgColor = ext.badgeAmberBg,
+                fgColor = ext.badgeAmberFg,
+                testTag = "home_tool_import_files",
+                action = { onToolSelected(ScanKaroToolId.IMPORT_FILES) }
+            )
+        )
+    }
+
+    val quickRow2 = remember(ext) {
+        listOf(
+            HomeQuickTool(
+                labelRes = R.string.tool_id_cards,
+                icon = Icons.Default.Badge,
+                bgColor = ext.badgeBlueBg,
+                fgColor = ext.badgeBlueFg,
+                testTag = "home_tool_id_cards",
+                action = { onToolSelected(ScanKaroToolId.ID_CARDS) }
+            ),
+            HomeQuickTool(
+                labelRes = R.string.tool_extract_text,
+                icon = Icons.Default.TextFields,
+                bgColor = ext.badgeTealBg,
+                fgColor = ext.badgeTealFg,
+                testTag = "home_tool_extract_text",
+                action = { onToolSelected(ScanKaroToolId.EXTRACT_TEXT) }
+            ),
+            HomeQuickTool(
+                labelRes = R.string.tool_to_excel,
+                icon = Icons.Default.TableChart,
+                bgColor = ext.badgeCyanBg,
+                fgColor = ext.badgeCyanFg,
+                testTag = "home_tool_to_excel",
+                action = { onToolSelected(ScanKaroToolId.TO_EXCEL) }
+            ),
+            HomeQuickTool(
+                labelRes = R.string.tool_all,
+                icon = Icons.Default.Apps,
+                bgColor = ext.surfacePill,
+                fgColor = ext.textMuted,
+                testTag = "home_tool_all",
+                action = onOpenAllTools
+            )
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(
+            start = ScanKaroSpacing.lg,
+            end = ScanKaroSpacing.lg,
+            top = ScanKaroSpacing.md,
+            bottom = 104.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
+    ) {
+        // Top Search Bar + Theme Toggle
+        item(key = "home_top_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CompactSearchPill(
+                    query = uiState.searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    placeholder = stringResource(R.string.search_short_hint),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_search_bar")
+                )
+
+                IconButton(
+                    onClick = onToggleTheme,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("home_theme_toggle")
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.home_greeting),
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        if (uiState.settings.organizationModeEnabled && uiState.settings.organizationLabel.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Surface(
-                                shape = MaterialTheme.shapes.large,
-                                color = extended.surfaceAlt,
-                                border = BorderStroke(1.dp, extended.border)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = uiState.settings.organizationLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = stringResource(R.string.home_tagline),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = extended.textMuted
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onToggleTheme,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("home_theme_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = stringResource(R.string.cd_toggle_theme),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            if (uiState.isImportingScan || uiState.isScanningBarcode) {
-                item(span = { GridItemSpan(2) }, key = "busy_indicator") {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
+                    Icon(
+                        imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = stringResource(R.string.cd_toggle_theme),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+        }
 
-            // Live FTS Search Bar
-            item(span = { GridItemSpan(2) }, key = "search_bar") {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.home_search_hint),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = extended.textMuted
-                        )
-                    },
-                    trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onSearchQueryChange("") },
-                                modifier = Modifier.testTag("home_search_clear")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = stringResource(R.string.cd_clear_search)
-                                )
-                            }
-                        }
-                    },
-                    shape = MaterialTheme.shapes.medium,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedBorderColor = extended.border
-                    ),
+        if (uiState.isImportingScan || uiState.isScanningBarcode || isToolBusy) {
+            item(key = "home_busy_indicator") {
+                LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("home_search_input")
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
+        }
 
-            // Full-width primary "Scan a document" CTA card
-            item(span = { GridItemSpan(2) }, key = "primary_scan_cta") {
-                Card(
-                    onClick = onStartScan,
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_primary_scan_cta")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.primary,
-                                        extended.primaryHover
-                                    )
-                                )
-                            )
-                            .padding(ScanKaroSpacing.lg)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.lg)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
-                                modifier = Modifier.size(56.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.DocumentScanner,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.home_cta_scan_title),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.home_cta_scan_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
-                                )
-                            }
-                        }
-                    }
-                }
+        // 2x4 Circular Quick Tools Grid
+        item(key = "home_quick_tools") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                QuickToolsRow(items = quickRow1)
+                QuickToolsRow(items = quickRow2)
             }
+        }
 
-            // Secondary quick tools row (ID Card, QR/Barcode, Import Photos)
-            item(span = { GridItemSpan(2) }, key = "quick_tools") {
+        // Recents Section Header
+        item(key = "home_recents_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.home_recents_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
-                ) {
-                    AssistChip(
-                        onClick = onOpenIdCard,
-                        label = {
-                            Text(
-                                text = stringResource(R.string.home_chip_id_card),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Badge,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_chip_id_card")
-                    )
-                    AssistChip(
-                        onClick = onScanBarcode,
-                        label = {
-                            Text(
-                                text = stringResource(R.string.home_chip_qr),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.QrCodeScanner,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_chip_qr")
-                    )
-                    if (uiState.settings.allowGalleryImport) {
-                        AssistChip(
-                            onClick = onImportPhotos,
-                            label = {
-                                Text(
-                                    text = stringResource(R.string.home_chip_import),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.PhotoLibrary,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            shape = MaterialTheme.shapes.large,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_chip_import")
-                        )
-                    }
-                }
-            }
-
-            // Recent documents section header
-            item(span = { GridItemSpan(2) }, key = "recent_header") {
-                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = ScanKaroSpacing.sm),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onViewAllLibrary)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .testTag("home_view_all_button")
                 ) {
                     Text(
-                        text = if (uiState.searchQuery.isNotBlank()) {
-                            stringResource(R.string.home_search_results_title)
-                        } else {
-                            stringResource(R.string.home_recent_title)
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
+                        text = stringResource(R.string.action_view_all),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.textMuted
                     )
-                    if (uiState.recentDocuments.isNotEmpty()) {
-                        TextButton(
-                            onClick = onViewAllLibrary,
-                            modifier = Modifier.testTag("home_view_all_library")
-                        ) {
-                            Text(stringResource(R.string.home_see_all))
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
+        }
 
-            if (uiState.recentDocuments.isEmpty()) {
-                item(span = { GridItemSpan(2) }, key = "empty_home") {
-                    OutlinedCard(
-                        border = BorderStroke(1.dp, extended.border),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(ScanKaroSpacing.xl),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Text(
-                                text = if (uiState.searchQuery.isNotBlank()) {
-                                    stringResource(R.string.home_empty_search_title)
-                                } else {
-                                    stringResource(R.string.home_empty_title)
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (uiState.searchQuery.isNotBlank()) {
-                                    stringResource(R.string.home_empty_search_subtitle)
-                                } else {
-                                    stringResource(R.string.home_empty_subtitle)
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = extended.textMuted
-                            )
-                        }
-                    }
+        if (uiState.recentDocuments.isEmpty()) {
+            item(key = "home_empty") {
+                HomeEmptyCard(
+                    onStartScan = { onToolSelected(ScanKaroToolId.SMART_SCAN) },
+                    onImportPdf = { onToolSelected(ScanKaroToolId.IMPORT_FILES) }
+                )
+            }
+        } else {
+            itemsIndexed(
+                items = uiState.recentDocuments,
+                key = { _, item -> "home_doc_${item.document.id}" }
+            ) { index, item ->
+                val isSelected = item.document.id in uiState.selectedDocumentIds
+                RecentDocumentCard(
+                    item = item,
+                    showInlineActions = index == 0,
+                    isSelected = isSelected,
+                    onClick = { onOpenDocument(item) },
+                    onToggleSelect = { onToggleSelect(item.document.id) },
+                    onShare = { onShareDocument(item) },
+                    onToWord = { onConvertToWord(item) },
+                    onView = { onOpenDocument(item) }
+                )
+            }
+        }
+    }
+}
+
+private data class HomeQuickTool(
+    val labelRes: Int,
+    val icon: ImageVector,
+    val bgColor: Color,
+    val fgColor: Color,
+    val testTag: String,
+    val action: () -> Unit
+)
+
+@Composable
+private fun QuickToolsRow(items: List<HomeQuickTool>) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        items.forEach { tool ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = tool.action)
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                    .testTag(tool.testTag)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(tool.bgColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = tool.icon,
+                        contentDescription = stringResource(tool.labelRes),
+                        tint = tool.fgColor,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
-            } else {
-                items(
-                    items = uiState.recentDocuments,
-                    key = { it.document.id }
-                ) { item ->
-                    RecentDocumentGridCard(
-                        item = item,
-                        onClick = { onOpenDocument(item.document.id) },
-                        onToggleStar = { onToggleStar(item.document.id, item.document.isStarred) }
+                Spacer(modifier = Modifier.height(7.dp))
+                Text(
+                    text = stringResource(tool.labelRes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CompactSearchPill(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    val ext = ScanKaroTheme.extendedColors
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = ext.surfacePill,
+        modifier = modifier.height(44.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = ext.textMuted,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_clear_search),
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -445,112 +420,296 @@ fun HomeTabContent(
 }
 
 @Composable
-private fun RecentDocumentGridCard(
+private fun RecentDocumentCard(
     item: DocumentWithDetails,
+    showInlineActions: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
-    onToggleStar: () -> Unit
+    onToggleSelect: () -> Unit,
+    onShare: () -> Unit,
+    onToWord: () -> Unit,
+    onView: () -> Unit
 ) {
-    val extended = ScanKaroTheme.extendedColors
+    val ext = ScanKaroTheme.extendedColors
     val doc = item.document
-    val thumbFile = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-        ?: item.orderedPages.firstOrNull()?.imagePath?.let { File(it) }?.takeIf { it.exists() }
+    val formattedDate = remember(doc.updatedAt) {
+        SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
+    }
 
-    OutlinedCard(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, extended.border),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("home_recent_card_${doc.id}")
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("home_doc_card_${doc.id}")
     ) {
-        Column {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1.25f)
-                    .background(extended.surfaceAlt)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (thumbFile != null) {
-                    AsyncImage(
-                        model = thumbFile,
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                Box(
+                    modifier = Modifier
+                        .size(width = 58.dp, height = 74.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ext.surfaceAlt),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (thumb != null) {
+                        AsyncImage(
+                            model = thumb,
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    if (doc.isLocked) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = stringResource(R.string.cd_locked_document),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                    Text(
+                        text = formattedDate,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textMuted
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Description,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(13.dp)
                         )
+                        Text(
+                            text = doc.pageCount.coerceAtLeast(1).toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.textMuted
+                        )
+                        if (doc.isLocked) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.badge_locked),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
-                // Type badge top-left
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                IconButton(
+                    onClick = onToggleSelect,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(ScanKaroSpacing.sm)
+                        .size(48.dp)
+                        .testTag("home_doc_select_${doc.id}")
                 ) {
-                    Text(
-                        text = doc.parsedDocType().localizedBadge(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    Icon(
+                        imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = stringResource(R.string.cd_select_document),
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else ext.textMuted,
+                        modifier = Modifier.size(22.dp)
                     )
-                }
-
-                // Star button top-right
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(ScanKaroSpacing.xs)
-                        .size(36.dp)
-                        .clickable(onClick = onToggleStar)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (doc.isStarred) Icons.Default.Star else Icons.Outlined.StarBorder,
-                            contentDescription = stringResource(R.string.cd_toggle_star),
-                            tint = if (doc.isStarred) extended.warning else extended.textMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
                 }
             }
 
-            Column(
-                modifier = Modifier.padding(ScanKaroSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            if (showInlineActions) {
+                HorizontalDivider(
+                    color = ext.border.copy(alpha = 0.6f),
+                    thickness = 0.75.dp,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InlineDocActionButton(
+                        icon = Icons.Default.Share,
+                        label = stringResource(R.string.action_share),
+                        onClick = onShare,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_latest_share")
+                    )
+                    InlineDocActionButton(
+                        icon = Icons.Default.Description,
+                        label = stringResource(R.string.tool_to_word),
+                        onClick = onToWord,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_latest_to_word")
+                    )
+                    InlineDocActionButton(
+                        icon = Icons.Default.Visibility,
+                        label = stringResource(R.string.action_view),
+                        onClick = onView,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_latest_view")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineDocActionButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = ScanKaroTheme.extendedColors
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = ext.textMuted,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun HomeEmptyCard(
+    onStartScan: () -> Unit,
+    onImportPdf: () -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(ext.badgeTealBg),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = doc.title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = fontFamilyForText(doc.title)
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface
+                Icon(
+                    imageVector = Icons.Default.DocumentScanner,
+                    contentDescription = null,
+                    tint = ext.badgeTealFg,
+                    modifier = Modifier.size(28.dp)
                 )
-                Text(
-                    text = "${formatDocumentDate(doc.updatedAt)} • ${
-                        stringResource(R.string.doc_page_count, doc.pageCount.coerceAtLeast(1))
-                    }",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extended.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            }
+            Text(
+                text = stringResource(R.string.home_empty_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(R.string.home_empty_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted,
+                textAlign = TextAlign.Center
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onStartScan)
+                        .testTag("home_empty_scan_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.tool_smart_scan),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = ext.surfacePill,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onImportPdf)
+                        .testTag("home_empty_import_pdf_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.tool_import_files),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
     }

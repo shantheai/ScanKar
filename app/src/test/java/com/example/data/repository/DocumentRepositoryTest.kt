@@ -49,6 +49,7 @@ class DocumentRepositoryTest {
             imageProcessor = imageProcessor,
             pdfGenerator = pdfGenerator,
             ooxmlExporter = ooxmlExporter,
+            pptxExporter = com.example.scanner.PptxExporter(),
             idCardComposer = idCardComposer
         )
     }

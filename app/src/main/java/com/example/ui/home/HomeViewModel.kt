@@ -9,6 +9,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BarcodeDetection
 import com.example.data.model.DocumentType
+import com.example.data.model.FilesViewMode
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LibrarySort
 import com.example.data.repository.AppSettings
@@ -228,6 +229,14 @@ class HomeViewModel @Inject constructor(
             val current = settingsFlow.value.themeMode
             val next = if (current == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
             settingsRepository.setThemeMode(next)
+        }
+    }
+
+    fun toggleFilesViewMode() {
+        viewModelScope.launch {
+            val current = settingsFlow.value.filesViewMode
+            val next = if (current == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
+            settingsRepository.setFilesViewMode(next)
         }
     }
 

@@ -95,6 +95,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET isStarred = :isStarred, updatedAt = :updatedAt WHERE id = :documentId")
     suspend fun setDocumentStarred(documentId: Long, isStarred: Boolean, updatedAt: Long)
 
+    @Query("UPDATE documents SET isLocked = :isLocked, updatedAt = :updatedAt WHERE id = :documentId")
+    suspend fun setDocumentLocked(documentId: Long, isLocked: Boolean, updatedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPages(pages: List<PageEntity>): List<Long>
 

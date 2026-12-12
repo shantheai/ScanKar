@@ -18,7 +18,7 @@ import com.example.data.local.entity.PageEntity
         PageEntity::class,
         DocumentFtsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class ScanKarDatabase : RoomDatabase() {
@@ -39,6 +39,13 @@ abstract class ScanKarDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE pages ADD COLUMN ocrBlocksJson TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE pages ADD COLUMN imageWidth INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE pages ADD COLUMN imageHeight INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_documents_isLocked ON documents(isLocked)")
             }
         }
     }

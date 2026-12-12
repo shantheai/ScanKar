@@ -22,6 +22,7 @@ import com.example.scanner.OoxmlExporter
 import com.example.scanner.PdfBuildOptions
 import com.example.scanner.PdfGenerator
 import com.example.scanner.PdfPageInput
+import com.example.scanner.PptxExporter
 import com.example.scanner.SmartNameGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +49,7 @@ class DocumentRepository @Inject constructor(
     private val imageProcessor: ImageProcessor,
     private val pdfGenerator: PdfGenerator,
     private val ooxmlExporter: OoxmlExporter,
+    private val pptxExporter: PptxExporter,
     private val idCardComposer: IdCardComposer
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -716,6 +718,27 @@ class DocumentRepository @Inject constructor(
                 pdfGenerator.saveFileToDownloads(tempDocx, "$safeBase.docx", PdfGenerator.MIME_DOCX)
             }
 
+            ExportFormat.PPTX -> {
+                val slides = orderedPages.map { page ->
+                    val file = File(page.imagePath)
+                    val (w, h) = if (page.imageWidth > 0 && page.imageHeight > 0) {
+                        page.imageWidth to page.imageHeight
+                    } else {
+                        imageProcessor.readImageDimensions(file)
+                    }
+                    com.example.scanner.PptxSlideInput(
+                        imageFile = file,
+                        widthPx = w,
+                        heightPx = h,
+                        caption = page.extractedText.take(120)
+                    )
+                }
+                val tempPptx = fileStorageManager.createExportTempFile("$safeBase.pptx")
+                val ok = pptxExporter.writePptx(details.document.title, slides, tempPptx)
+                if (!ok) return@withContext null
+                pdfGenerator.saveFileToDownloads(tempPptx, "$safeBase.pptx", PptxExporter.MIME_PPTX)
+            }
+
             ExportFormat.TXT -> {
                 val combinedText = orderedPages.map { it.extractedText.trim() }
                     .filter { it.isNotEmpty() }
@@ -726,6 +749,10 @@ class DocumentRepository @Inject constructor(
                 pdfGenerator.saveFileToDownloads(tempTxt, "$safeBase.txt", PdfGenerator.MIME_TXT)
             }
         }
+    }
+
+    suspend fun setDocumentLocked(documentId: Long, locked: Boolean) = withContext(Dispatchers.IO) {
+        documentDao.setDocumentLocked(documentId, locked, System.currentTimeMillis())
     }
 
     suspend fun exportPdfToDownloads(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {

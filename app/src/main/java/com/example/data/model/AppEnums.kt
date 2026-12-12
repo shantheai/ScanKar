@@ -12,13 +12,13 @@ enum class OcrLanguage(val storageKey: String) {
 }
 
 enum class AppThemeMode(val storageKey: String) {
-    SYSTEM("system"),
+    DARK("dark"),
     LIGHT("light"),
-    DARK("dark");
+    SYSTEM("system");
 
     companion object {
         fun fromKey(key: String?): AppThemeMode =
-            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: SYSTEM
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: DARK
     }
 }
 
@@ -69,14 +69,92 @@ enum class LibrarySort {
     PAGES
 }
 
+enum class FilesViewMode(val storageKey: String) {
+    LIST("list"),
+    GRID("grid");
+
+    companion object {
+        fun fromKey(key: String?): FilesViewMode =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: LIST
+    }
+}
+
 enum class ExportFormat {
     PDF,
     EXCEL,
     WORD,
+    PPTX,
     TXT
 }
 
-enum class PdfQuality(val jpegQuality: Int, val scaleFactor: Float) {
-    STANDARD(jpegQuality = 78, scaleFactor = 1.0f),
-    HIGH(jpegQuality = 92, scaleFactor = 1.35f)
+enum class PdfQuality(val storageKey: String, val jpegQuality: Int, val scaleFactor: Float) {
+    STANDARD(storageKey = "standard", jpegQuality = 78, scaleFactor = 1.0f),
+    HIGH(storageKey = "high", jpegQuality = 92, scaleFactor = 1.35f);
+
+    companion object {
+        fun fromKey(key: String?): PdfQuality =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class CompressionLevel(val jpegQuality: Int, val maxDimensionPx: Int) {
+    HIGH_COMPRESSION(jpegQuality = 52, maxDimensionPx = 1400),
+    BALANCED(jpegQuality = 72, maxDimensionPx = 1800),
+    LIGHT_COMPRESSION(jpegQuality = 86, maxDimensionPx = 2200)
+}
+
+enum class IdPhotoFormat(val aspectWidth: Float, val aspectHeight: Float, val columns: Int, val rows: Int) {
+    PASSPORT_35X45(aspectWidth = 35f, aspectHeight = 45f, columns = 4, rows = 2),
+    STAMP_25X30(aspectWidth = 25f, aspectHeight = 30f, columns = 5, rows = 3)
+}
+
+enum class PageEditMode {
+    SIGN,
+    WATERMARK,
+    SMART_ERASE,
+    ERASE_MARKS,
+    RESTORE_PHOTO
+}
+
+enum class ToolCategory {
+    SCAN,
+    IMPORT,
+    CONVERT,
+    EDIT,
+    UTILITIES
+}
+
+enum class ScanKaroToolId {
+    // Scan
+    SMART_SCAN,
+    ID_CARDS,
+    EXTRACT_TEXT,
+    ID_PHOTO_MAKER,
+    BOOK_SPLIT,
+    SLIDES,
+    TIMESTAMP,
+    MEGA_SCAN,
+    // Import
+    IMPORT_IMAGES,
+    IMPORT_FILES,
+    // Convert
+    TO_WORD,
+    TO_EXCEL,
+    TO_PPT,
+    PDF_TO_IMAGES,
+    PDF_TO_LONG_IMAGE,
+    // Edit
+    SIGN,
+    ADD_WATERMARK,
+    SMART_ERASE,
+    ERASE_MARKS,
+    RESTORE_PHOTO,
+    MERGE_FILES,
+    EXTRACT_PDF_PAGES,
+    REORDER_PAGES,
+    LOCK_DOC,
+    COMPRESS,
+    // Utilities
+    PRINT,
+    SCAN_CODE
 }

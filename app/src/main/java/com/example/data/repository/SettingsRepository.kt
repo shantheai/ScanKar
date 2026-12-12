@@ -10,7 +10,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppThemeMode
+import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfQuality
 import com.example.data.model.ScannerCleanupMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -28,13 +30,21 @@ data class AppSettings(
     val scanPageLimit: Int = DEFAULT_PAGE_LIMIT,
     val allowGalleryImport: Boolean = true,
     val scannerCleanupMode: ScannerCleanupMode = ScannerCleanupMode.FULL,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val hasCompletedOnboarding: Boolean = false,
     val organizationModeEnabled: Boolean = false,
     val organizationBoundToken: String = "",
     val organizationLabel: String = "",
-    val organizationSupportContact: String = ""
+    val organizationSupportContact: String = "",
+    val pinHash: String = "",
+    val pinSalt: String = "",
+    val appLockEnabled: Boolean = false,
+    val defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
+    val defaultSearchablePdf: Boolean = true,
+    val filesViewMode: FilesViewMode = FilesViewMode.LIST
 ) {
+    val hasPinConfigured: Boolean get() = pinHash.isNotBlank() && pinSalt.isNotBlank()
+
     companion object {
         const val DEFAULT_PAGE_LIMIT = 10
         const val MIN_PAGE_LIMIT = 1
@@ -58,6 +68,12 @@ class SettingsRepository @Inject constructor(
         val ORG_BOUND_TOKEN = stringPreferencesKey("org_bound_token")
         val ORG_LABEL = stringPreferencesKey("org_label")
         val ORG_SUPPORT_CONTACT = stringPreferencesKey("org_support_contact")
+        val PIN_HASH = stringPreferencesKey("pin_hash")
+        val PIN_SALT = stringPreferencesKey("pin_salt")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val DEFAULT_PDF_QUALITY = stringPreferencesKey("default_pdf_quality")
+        val DEFAULT_SEARCHABLE_PDF = booleanPreferencesKey("default_searchable_pdf")
+        val FILES_VIEW_MODE = stringPreferencesKey("files_view_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.scanKaroDataStore.data.map { prefs ->
@@ -73,7 +89,13 @@ class SettingsRepository @Inject constructor(
             organizationModeEnabled = prefs[Keys.ORG_MODE_ENABLED] ?: false,
             organizationBoundToken = prefs[Keys.ORG_BOUND_TOKEN] ?: "",
             organizationLabel = prefs[Keys.ORG_LABEL] ?: "",
-            organizationSupportContact = prefs[Keys.ORG_SUPPORT_CONTACT] ?: ""
+            organizationSupportContact = prefs[Keys.ORG_SUPPORT_CONTACT] ?: "",
+            pinHash = prefs[Keys.PIN_HASH] ?: "",
+            pinSalt = prefs[Keys.PIN_SALT] ?: "",
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            defaultPdfQuality = PdfQuality.fromKey(prefs[Keys.DEFAULT_PDF_QUALITY]),
+            defaultSearchablePdf = prefs[Keys.DEFAULT_SEARCHABLE_PDF] ?: true,
+            filesViewMode = FilesViewMode.fromKey(prefs[Keys.FILES_VIEW_MODE])
         )
     }
 
@@ -104,6 +126,39 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setHasCompletedOnboarding(completed: Boolean) {
         context.scanKaroDataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
+    }
+
+    suspend fun setDefaultPdfQuality(quality: PdfQuality) {
+        context.scanKaroDataStore.edit { it[Keys.DEFAULT_PDF_QUALITY] = quality.storageKey }
+    }
+
+    suspend fun setDefaultSearchablePdf(searchable: Boolean) {
+        context.scanKaroDataStore.edit { it[Keys.DEFAULT_SEARCHABLE_PDF] = searchable }
+    }
+
+    suspend fun setFilesViewMode(mode: FilesViewMode) {
+        context.scanKaroDataStore.edit { it[Keys.FILES_VIEW_MODE] = mode.storageKey }
+    }
+
+    suspend fun savePinCredentials(hash: String, salt: String) {
+        context.scanKaroDataStore.edit {
+            it[Keys.PIN_HASH] = hash
+            it[Keys.PIN_SALT] = salt
+        }
+    }
+
+    suspend fun clearPinCredentials() {
+        context.scanKaroDataStore.edit {
+            it.remove(Keys.PIN_HASH)
+            it.remove(Keys.PIN_SALT)
+            it[Keys.APP_LOCK_ENABLED] = false
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.scanKaroDataStore.edit {
+            it[Keys.APP_LOCK_ENABLED] = enabled
+        }
     }
 
     suspend fun saveOrganizationActivation(
