@@ -2,8 +2,13 @@ name: Android Debug APK Build & Release
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - '**'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -11,6 +16,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -109,15 +116,7 @@ jobs:
           fi
           [ -s "$APK_PATH" ] || { echo "ERROR: $APK_PATH is empty."; exit 1; }
           case "$APK_PATH" in *.apk) ;; *) echo "ERROR: not .apk"; exit 1 ;; esac
-          echo "APK verified at $APK_PATH"
-
-      - name: Upload debug APK artifact
-        id: upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          echo "APK verified at $APK_PATH ($(wc -c < "$APK_PATH") bytes)"
 
       - name: Prepare APK release asset
         id: prepare_asset
@@ -129,45 +128,115 @@ jobs:
           SAFE_REPO="$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]' \
             | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
           [ -z "$SAFE_REPO" ] && SAFE_REPO="app"
-          ASSET_NAME="${SAFE_REPO}-debug-build-${GITHUB_RUN_NUMBER}.apk"
+
+          APP_VERSION=""
+          if [ -f "app/build.gradle.kts" ]; then
+            APP_VERSION="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+            APP_VERSION="$(echo "$APP_VERSION" | sed -E 's/[^a-zA-Z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          fi
+
+          if [ -n "$APP_VERSION" ]; then
+            ASSET_NAME="${SAFE_REPO}-v${APP_VERSION}-build-${GITHUB_RUN_NUMBER}.apk"
+            RELEASE_TAG="v${APP_VERSION}-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+            RELEASE_TITLE="v${APP_VERSION} (Build #${GITHUB_RUN_NUMBER})"
+          else
+            ASSET_NAME="${SAFE_REPO}-debug-build-${GITHUB_RUN_NUMBER}.apk"
+            RELEASE_TAG="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+            RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
+          fi
+
           ASSET_PATH="${ASSET_DIR}/${ASSET_NAME}"
           cp "$APK_SRC" "$ASSET_PATH"
           [ -s "$ASSET_PATH" ] || { echo "ERROR: asset copy failed."; exit 1; }
+
           echo "asset_path=$ASSET_PATH" >> "$GITHUB_OUTPUT"
           echo "asset_name=$ASSET_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_title=$RELEASE_TITLE" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload debug APK artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: ${{ steps.prepare_asset.outputs.asset_path }}
+          if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         id: publish_release
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh --version
+
           ASSET_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
+          TAG="${{ steps.prepare_asset.outputs.release_tag }}"
+          TITLE="${{ steps.prepare_asset.outputs.release_title }}"
+          APP_VERSION="${{ steps.prepare_asset.outputs.app_version }}"
+          BRANCH_NAME="${GITHUB_REF_NAME:-unknown}"
+
           if [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ]; then
-            echo "ERROR: prepared asset invalid."; exit 1
+            echo "::error::Prepared APK asset is missing or empty: $ASSET_PATH"
+            exit 1
           fi
-          case "$ASSET_NAME" in *.apk) ;; *) echo "ERROR: not .apk"; exit 1 ;; esac
+          case "$ASSET_NAME" in *.apk) ;; *) echo "::error::Asset is not an .apk: $ASSET_NAME"; exit 1 ;; esac
 
-          TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
+          NOTES="Automatically generated Android APK.
 
-          gh release create "$TAG" "$ASSET_PATH" \
-            --title "$TITLE" \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --notes "Automatically generated debug APK.
+          - Version: ${APP_VERSION}
+          - Branch: ${BRANCH_NAME}
+          - Workflow run: #${GITHUB_RUN_NUMBER} (attempt ${GITHUB_RUN_ATTEMPT})
+          - Commit: ${GITHUB_SHA}
 
-          - Built by GitHub Actions
-          - Workflow run number: ${GITHUB_RUN_NUMBER}
-          - Workflow run attempt: ${GITHUB_RUN_ATTEMPT}
-          - Source commit: ${GITHUB_SHA}
+          Download \`${ASSET_NAME}\` from the **Assets** section below.
+          Signed with the debug keystore for testing and direct installation."
 
-          This APK is intended for testing only. Not a Play Store production release. Signed only with a temporary debug keystore."
+          GH_LOG="$(mktemp)"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag $TAG already exists; replacing APK asset and marking as Latest."
+            if ! gh release upload "$TAG" "$ASSET_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber 2>&1 | tee "$GH_LOG"; then
+              if grep -qiE '403|not accessible by integration|permission|forbidden' "$GH_LOG"; then
+                echo "::error::GitHub token lacks write permission to publish Releases. Go to Repository Settings -> Actions -> General -> Workflow permissions and enable 'Read and write permissions'."
+              fi
+              exit 1
+            fi
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease=false \
+              --latest
+          else
+            if ! gh release create "$TAG" "$ASSET_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --target "$GITHUB_SHA" \
+              --latest \
+              --notes "$NOTES" 2>&1 | tee "$GH_LOG"; then
+              if grep -qiE '403|not accessible by integration|permission|forbidden' "$GH_LOG"; then
+                echo "::error::GitHub token lacks write permission to create Releases. Go to Repository Settings -> Actions -> General -> Workflow permissions and enable 'Read and write permissions'."
+              fi
+              exit 1
+            fi
+          fi
 
-          RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
+          RELEASE_URL="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+
+          if [ -z "$RELEASE_URL" ]; then
+            echo "::error::Release '$TAG' could not be read back from GitHub."
+            exit 1
+          fi
+          if ! echo "$ASSETS" | grep -Fxq "$ASSET_NAME"; then
+            echo "::error::Release '$TAG' was created, but expected APK asset '$ASSET_NAME' is missing."
+            echo "Actual assets: ${ASSETS:-<none>}"
+            exit 1
+          fi
+
+          echo "Release published and verified as Latest: $RELEASE_URL"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
 
@@ -182,48 +251,22 @@ jobs:
           UPLOAD_OUTCOME="${{ steps.upload.outcome }}"
           RELEASE_OUTCOME="${{ steps.publish_release.outcome }}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
-          TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          TAG="${{ steps.prepare_asset.outputs.release_tag }}"
+          RELEASE_URL="${{ steps.publish_release.outputs.release_url }}"
 
           if [ "$RELEASE_OUTCOME" = "success" ]; then
-            RELEASE_URL="${{ steps.publish_release.outputs.release_url }}"
-            if [ -z "$RELEASE_URL" ]; then
-              RELEASE_URL="$(gh release view "$TAG" --json url --jq .url 2>/dev/null || echo '')"
-            fi
-            ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || echo '')"
-            echo "Release tag:    $TAG"
-            echo "Release URL:    $RELEASE_URL"
-            echo "Expected asset: $ASSET_NAME"
-            echo "Release assets:"
-            echo "$ASSETS"
-            if echo "$ASSETS" | grep -Fxq "$ASSET_NAME"; then
-              echo "Exact APK asset confirmed in release."
-              {
-                echo "## APK Release Published"
-                echo ""
-                echo "- Tag: \`$TAG\`"
-                echo "- URL: $RELEASE_URL"
-                echo "- Asset: \`$ASSET_NAME\`"
-                echo ""
-                echo "Download the APK from the release **Assets** section."
-                echo "The Actions artifact \`app-debug-apk\` is also available as a backup."
-              } >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::warning::Release exists but expected asset '$ASSET_NAME' was NOT found."
-              {
-                echo "## Release Published — but APK asset verification FAILED"
-                echo ""
-                echo "- Tag: \`$TAG\`"
-                echo "- URL: $RELEASE_URL"
-                echo "- Expected asset: \`$ASSET_NAME\` — NOT FOUND"
-                echo ""
-                echo "Assets actually attached:"
-                echo '```'
-                echo "${ASSETS:-<none>}"
-                echo '```'
-                echo ""
-                echo "The Actions artifact \`app-debug-apk\` remains available as a backup."
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
+            echo "Latest Release URL: $RELEASE_URL"
+            echo "Verified APK asset: $ASSET_NAME"
+            {
+              echo "## Latest APK Release Published"
+              echo ""
+              echo "- **Release:** [${TAG}](${RELEASE_URL})"
+              echo "- **APK Asset:** \`${ASSET_NAME}\`"
+              echo "- **Branch:** \`${GITHUB_REF_NAME:-unknown}\`"
+              echo ""
+              echo "Download the APK directly from the **Assets** section of the Latest release."
+              echo "A backup copy is also available under this run's \`app-debug-apk\` artifact."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
             if [ "$BUILD_OUTCOME" != "success" ]; then
               HEADLINE="## APK Build FAILED"
@@ -232,9 +275,8 @@ jobs:
             elif [ "$UPLOAD_OUTCOME" != "success" ]; then
               HEADLINE="## APK Build Succeeded — Artifact Upload FAILED"
             else
-              HEADLINE="## APK Build Succeeded — Release Publishing Failed"
+              HEADLINE="## APK Build Succeeded — GitHub Release Publish FAILED"
             fi
-            echo "::warning::Release publishing failed. Stage outcomes: build=$BUILD_OUTCOME verify=$VERIFY_OUTCOME upload=$UPLOAD_OUTCOME release=$RELEASE_OUTCOME"
             {
               echo "$HEADLINE"
               echo ""
@@ -245,9 +287,12 @@ jobs:
               echo "| Artifact upload | $UPLOAD_OUTCOME |"
               echo "| Release publish | $RELEASE_OUTCOME |"
               echo ""
-              if [ "$UPLOAD_OUTCOME" = "success" ]; then
-                echo "The artifact \`app-debug-apk\` remains available from this Actions run."
-              else
+              if [ "$UPLOAD_OUTCOME" = "success" ] && [ "$RELEASE_OUTCOME" != "success" ]; then
+                echo "Check the \`Publish APK to GitHub Releases\` step log for details."
+                echo "If you see a permission/403 error, enable **Read and write permissions** in **Settings -> Actions -> General -> Workflow permissions**."
+                echo ""
+                echo "The backup artifact \`app-debug-apk\` is still available from this Actions run."
+              elif [ "$UPLOAD_OUTCOME" != "success" ]; then
                 echo "No Actions artifact is available because upload did not succeed."
               fi
             } >> "$GITHUB_STEP_SUMMARY"
