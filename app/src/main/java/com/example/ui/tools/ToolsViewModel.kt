@@ -410,8 +410,9 @@ class ToolsViewModel @Inject constructor(
                 )
                 if (res != null) lastResult = res
             }
-            if (lastResult != null) {
-                _events.emit(ToolsEvent.ExportReady(lastResult!!))
+            val emitted = lastResult
+            if (emitted != null) {
+                _events.emit(ToolsEvent.ExportReady(emitted))
             } else {
                 _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
