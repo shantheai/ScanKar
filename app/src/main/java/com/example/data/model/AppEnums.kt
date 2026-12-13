@@ -149,6 +149,7 @@ enum class ScanStudioMode {
     BATCH,
     ID_CARDS,
     QUESTION_SET,
+    EXTRACT_TEXT,
     BOOK,
     WHITEBOARD,
     SLIDES,

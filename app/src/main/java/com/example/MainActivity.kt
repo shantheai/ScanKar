@@ -6,13 +6,20 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppThemeMode
-import com.example.data.repository.AppSettings
 import com.example.data.repository.SettingsRepository
+import com.example.data.security.AppLockSessionManager
 import com.example.ui.navigation.ScanKarNavGraph
 import com.example.ui.theme.ScanKaroTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -24,14 +31,18 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var appLockSessionManager: AppLockSessionManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
-                initialValue = AppSettings()
+            val loadedSettings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
+                initialValue = null
             )
-            val isDark = when (settings.themeMode) {
+            val resolvedThemeMode = loadedSettings?.themeMode ?: AppThemeMode.SYSTEM
+            val isDark = when (resolvedThemeMode) {
                 AppThemeMode.DARK -> true
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -51,8 +62,24 @@ class MainActivity : AppCompatActivity() {
                 )
                 onDispose {}
             }
-            ScanKaroTheme(themeMode = settings.themeMode) {
-                ScanKarNavGraph()
+            ScanKaroTheme(themeMode = resolvedThemeMode) {
+                val settings = loadedSettings
+                if (settings == null) {
+                    // Hold neutral themed surface until DataStore emits real settings (prevents onboarding/theme flash)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    ScanKarNavGraph(
+                        appSettings = settings,
+                        appLockSessionManager = appLockSessionManager
+                    )
+                }
             }
         }
     }

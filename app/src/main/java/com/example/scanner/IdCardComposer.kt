@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import java.io.File
-import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,8 +31,9 @@ class IdCardComposer @Inject constructor(
             return false
         }
 
-        val sheet = Bitmap.createBitmap(A4_WIDTH_PX, A4_HEIGHT_PX, Bitmap.Config.ARGB_8888)
+        var sheet: Bitmap? = null
         return try {
+            sheet = Bitmap.createBitmap(A4_WIDTH_PX, A4_HEIGHT_PX, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(sheet)
             canvas.drawColor(Color.WHITE)
 
@@ -55,17 +55,15 @@ class IdCardComposer @Inject constructor(
             drawCardFitted(canvas, frontBitmap, Rect(left, topFront, left + cardWidth, topFront + cardHeight), bitmapPaint, borderPaint)
             drawCardFitted(canvas, backBitmap, Rect(left, topBack, left + cardWidth, topBack + cardHeight), bitmapPaint, borderPaint)
 
-            outputFile.parentFile?.mkdirs()
-            FileOutputStream(outputFile).use { out ->
-                sheet.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            }
-            true
+            ImageProcessor.writeBitmapAtomically(sheet, outputFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } catch (_: Exception) {
             false
         } finally {
             frontBitmap.recycle()
             backBitmap.recycle()
-            sheet.recycle()
+            sheet?.recycle()
         }
     }
 
@@ -80,8 +78,8 @@ class IdCardComposer @Inject constructor(
             slot.width().toFloat() / bitmap.width.toFloat(),
             slot.height().toFloat() / bitmap.height.toFloat()
         )
-        val drawW = (bitmap.width * scale).toInt()
-        val drawH = (bitmap.height * scale).toInt()
+        val drawW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val drawH = (bitmap.height * scale).toInt().coerceAtLeast(1)
         val drawLeft = slot.left + (slot.width() - drawW) / 2
         val drawTop = slot.top + (slot.height() - drawH) / 2
         val dest = Rect(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH)

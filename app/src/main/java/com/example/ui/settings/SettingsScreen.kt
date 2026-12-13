@@ -675,11 +675,4 @@ private fun MeGroupRow(
     }
 }
 
-fun formatReadableBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.getDefault(), "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.getDefault(), "%.1f MB", mb)
-    return String.format(Locale.getDefault(), "%.2f GB", mb / 1024.0)
-}
+fun formatReadableBytes(bytes: Long): String = com.example.ui.common.formatByteSize(bytes)

@@ -1,5 +1,6 @@
 package com.example.ui.viewer
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,16 +27,20 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -55,6 +60,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -62,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +76,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -77,17 +85,20 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.OcrLanguage
+import com.example.data.security.AppPinVerifyResult
 import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.BarcodeResultsBottomSheet
 import com.example.ui.common.ConfirmDeleteDialog
 import com.example.ui.common.CreateFolderDialog
 import com.example.ui.common.ManageTagsDialog
 import com.example.ui.common.MoveToFolderBottomSheet
+import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.RenameDocumentDialog
 import com.example.ui.common.localizedLabel
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import com.example.ui.theme.fontFamilyForText
+import kotlinx.coroutines.launch
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,6 +109,7 @@ fun DocumentViewerScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val extended = ScanKaroTheme.extendedColors
 
@@ -110,6 +122,9 @@ fun DocumentViewerScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showDeletePageConfirm by remember { mutableStateOf<Long?>(null) }
     var showDeleteDocConfirm by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
+    var isLockedDocUnlocked by remember(viewModel.documentId) { mutableStateOf(false) }
+    var pinError by remember(viewModel.documentId) { mutableStateOf<String?>(null) }
 
     val appendPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
@@ -122,6 +137,29 @@ fun DocumentViewerScreen(
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val currentPageIndex = pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val currentPage = pages.getOrNull(currentPageIndex)
+    val requiresLockGate = details != null &&
+        details.document.isLocked &&
+        uiState.settings.hasPinConfigured &&
+        !isLockedDocUnlocked
+    val hasUnsavedEdits = (uiState.tableDirty || uiState.textDirty) && !requiresLockGate
+
+    val handleBackNavigation: () -> Unit = {
+        if (hasUnsavedEdits) {
+            showUnsavedDialog = true
+        } else {
+            onNavigateBack()
+        }
+    }
+
+    BackHandler(enabled = hasUnsavedEdits) {
+        showUnsavedDialog = true
+    }
+
+    LaunchedEffect(pages.size) {
+        if (pages.isNotEmpty() && pagerState.currentPage >= pages.size) {
+            pagerState.scrollToPage((pages.size - 1).coerceAtLeast(0))
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
@@ -131,25 +169,27 @@ fun DocumentViewerScreen(
                 is ViewerEvent.ExportSaved -> {
                     val savedMsg = context.getString(R.string.export_saved_toast, event.result.fileName)
                     val openLabel = context.getString(R.string.action_open)
-                    val action = snackbarHostState.showSnackbar(
-                        message = savedMsg,
-                        actionLabel = openLabel,
-                        duration = SnackbarDuration.Long
-                    )
-                    if (action == SnackbarResult.ActionPerformed) {
-                        val opened = ShareIntentHelper.openExportedFile(
-                            context = context,
-                            uri = event.result.shareUri,
-                            mimeType = event.result.mimeType
+                    scope.launch {
+                        val action = snackbarHostState.showSnackbar(
+                            message = savedMsg,
+                            actionLabel = openLabel,
+                            duration = SnackbarDuration.Long
                         )
-                        if (!opened) {
-                            ShareIntentHelper.shareFileSystemChooser(
+                        if (action == SnackbarResult.ActionPerformed) {
+                            val opened = ShareIntentHelper.openExportedFile(
                                 context = context,
                                 uri = event.result.shareUri,
-                                mimeType = event.result.mimeType,
-                                title = event.result.fileName,
-                                chooserTitle = context.getString(R.string.action_share)
+                                mimeType = event.result.mimeType
                             )
+                            if (!opened) {
+                                ShareIntentHelper.shareFileSystemChooser(
+                                    context = context,
+                                    uri = event.result.shareUri,
+                                    mimeType = event.result.mimeType,
+                                    title = event.result.fileName,
+                                    chooserTitle = context.getString(R.string.action_share)
+                                )
+                            }
                         }
                     }
                 }
@@ -193,7 +233,7 @@ fun DocumentViewerScreen(
                         ViewerMessageKey.TAGS_SAVED -> context.getString(R.string.viewer_tags_saved)
                         ViewerMessageKey.DOCUMENT_MOVED -> context.getString(R.string.home_moved_message)
                     }
-                    snackbarHostState.showSnackbar(msg)
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
                 }
             }
         }
@@ -209,7 +249,7 @@ fun DocumentViewerScreen(
                 ),
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
+                        onClick = handleBackNavigation,
                         modifier = Modifier.testTag("viewer_back_button")
                     ) {
                         Icon(
@@ -230,32 +270,33 @@ fun DocumentViewerScreen(
                     )
                 },
                 actions = {
-                    IconButton(
-                        onClick = { viewModel.toggleStar() },
-                        modifier = Modifier.testTag("viewer_star_button")
-                    ) {
-                        val starred = details?.document?.isStarred == true
-                        Icon(
-                            imageVector = if (starred) Icons.Default.Star else Icons.Outlined.StarBorder,
-                            contentDescription = stringResource(R.string.cd_toggle_star),
-                            tint = if (starred) extended.warning else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(
-                        onClick = { showExportSheet = true },
-                        modifier = Modifier.testTag("viewer_export_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = stringResource(R.string.export_sheet_title),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Box {
+                    if (details != null && !requiresLockGate) {
                         IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier.testTag("viewer_overflow_button")
+                            onClick = { viewModel.toggleStar() },
+                            modifier = Modifier.testTag("viewer_star_button")
                         ) {
+                            val starred = details.document.isStarred
+                            Icon(
+                                imageVector = if (starred) Icons.Default.Star else Icons.Outlined.StarBorder,
+                                contentDescription = stringResource(R.string.cd_toggle_star),
+                                tint = if (starred) extended.warning else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = { showExportSheet = true },
+                            modifier = Modifier.testTag("viewer_export_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = stringResource(R.string.export_sheet_title),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("viewer_overflow_button")
+                            ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = stringResource(R.string.cd_more_options)
@@ -319,12 +360,13 @@ fun DocumentViewerScreen(
                                 }
                             )
                         }
+                        }
                     }
                 }
             )
         }
     ) { innerPadding ->
-        if (uiState.isLoading || details == null) {
+        if (uiState.isLoading) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -332,6 +374,59 @@ fun DocumentViewerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
+
+        if (details == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(ScanKaroSpacing.xl),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = null,
+                    tint = extended.textMuted,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.height(ScanKaroSpacing.md))
+                Text(
+                    text = stringResource(R.string.viewer_doc_not_found_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(ScanKaroSpacing.xs))
+                Text(
+                    text = stringResource(R.string.viewer_doc_not_found_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = extended.textMuted,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(ScanKaroSpacing.lg))
+                Button(onClick = onNavigateBack) {
+                    Text(stringResource(R.string.cd_navigate_back))
+                }
+            }
+            return@Scaffold
+        }
+
+        if (requiresLockGate) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = stringResource(R.string.pin_unlock_doc_title),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                )
             }
             return@Scaffold
         }
@@ -403,7 +498,7 @@ fun DocumentViewerScreen(
                                     state = pagerState,
                                     modifier = Modifier.fillMaxSize()
                                 ) { pageIdx ->
-                                    val page = pages[pageIdx]
+                                    val page = pages.getOrNull(pageIdx) ?: return@HorizontalPager
                                     Surface(
                                         shape = MaterialTheme.shapes.medium,
                                         color = MaterialTheme.colorScheme.surface,
@@ -559,7 +654,7 @@ fun DocumentViewerScreen(
                         onRunOcr = { viewModel.runOcrOnPage(currentPageIndex) },
                         onFindQueryChange = { viewModel.updateFindQuery(it) },
                         onUpdateBlock = { id, value -> viewModel.updateBlockText(id, value) },
-                        onAddBlock = { viewModel.addTextBlock() },
+                        onAddBlock = { viewModel.addTextBlock(pageIndex = currentPageIndex) },
                         onDeleteBlock = { viewModel.deleteTextBlock(it) },
                         onSave = { viewModel.saveTextBlocks() },
                         modifier = Modifier.weight(1f)
@@ -569,13 +664,78 @@ fun DocumentViewerScreen(
         }
     }
 
+    if (requiresLockGate) {
+        PinEntryDialog(
+            title = stringResource(R.string.pin_unlock_doc_title),
+            subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
+            errorMessage = pinError,
+            onDismiss = onNavigateBack,
+            onSubmitPin = { pin ->
+                scope.launch {
+                    when (val result = viewModel.verifyDocumentPin(pin)) {
+                        AppPinVerifyResult.Success -> {
+                            pinError = null
+                            isLockedDocUnlocked = true
+                        }
+
+                        is AppPinVerifyResult.Incorrect -> {
+                            pinError = context.getString(R.string.pin_wrong_error)
+                        }
+
+                        is AppPinVerifyResult.LockedOut -> {
+                            pinError = context.getString(R.string.pin_lockout_error, result.remainingSeconds)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showUnsavedDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedDialog = false },
+            title = { Text(stringResource(R.string.viewer_unsaved_title)) },
+            text = { Text(stringResource(R.string.viewer_unsaved_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedDialog = false
+                        viewModel.saveAllPendingEdits { onNavigateBack() }
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { showUnsavedDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showUnsavedDialog = false
+                            onNavigateBack()
+                        }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.viewer_action_discard),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        )
+    }
+
     // S5 Export Bottom Sheet
-    if (showExportSheet && details != null) {
+    if (showExportSheet && details != null && !requiresLockGate) {
         ExportBottomSheet(
             suggestedFileName = uiState.suggestedExportName,
             pageCount = pages.size.coerceAtLeast(1),
             hasTable = uiState.editableTable?.isEmpty() == false,
             organizationMode = uiState.settings.organizationModeEnabled,
+            defaultSearchablePdf = uiState.settings.defaultSearchablePdf,
+            defaultPdfQuality = uiState.settings.defaultPdfQuality,
             isExporting = uiState.isExporting,
             onDismiss = { showExportSheet = false },
             onExport = { fileName, format, searchable, quality, range ->

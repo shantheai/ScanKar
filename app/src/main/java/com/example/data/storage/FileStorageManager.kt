@@ -19,15 +19,21 @@ data class StorageStats(
 
 /**
  * Manages all scanned JPEGs, downsampled thumbnails, PDFs, and temporary export files inside
- * app-private storage (getExternalFilesDir / cacheDir) so zero runtime storage permissions are required.
+ * strictly app-private internal storage (context.filesDir / cacheDir) with canonical path
+ * confinement and atomic writes.
  */
 @Singleton
 class FileStorageManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     fun documentsRoot(): File {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(base, "documents").apply { mkdirs() }
+        return File(context.filesDir, "documents").apply { mkdirs() }
+    }
+
+    private fun legacyExternalDocumentsRoot(): File? {
+        val ext = context.getExternalFilesDir(null) ?: return null
+        val dir = File(ext, "documents")
+        return dir.takeIf { it.exists() }
     }
 
     fun exportsCacheDir(): File {
@@ -41,19 +47,40 @@ class FileStorageManager @Inject constructor(
     }
 
     fun createExportTempFile(fileName: String): File {
-        val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "ScanKaro_Export" }
-        return File(exportsCacheDir(), safeName)
+        val root = exportsCacheDir()
+        val sanitized = sanitizeExportFileName(fileName)
+        val candidate = File(root, sanitized)
+        val rootCanonical = root.canonicalPath
+        val candidateCanonical = candidate.canonicalPath
+        if (!candidateCanonical.startsWith(rootCanonical + File.separator)) {
+            return File(root, "ScanKaro_Export_${System.currentTimeMillis()}")
+        }
+        return candidate
     }
 
     fun copyUriToFile(sourceUri: Uri, targetFile: File): Boolean {
+        val parent = targetFile.parentFile ?: return false
+        parent.mkdirs()
+        val tempFile = File(parent, "${targetFile.name}.${UUID.randomUUID()}.tmp")
         return try {
-            targetFile.parentFile?.mkdirs()
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(targetFile).use { output ->
+            val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
                     input.copyTo(output)
+                    output.fd.sync()
                 }
-            } != null
+                true
+            } ?: false
+            if (!copied || !tempFile.exists() || tempFile.length() <= 0L) {
+                tempFile.delete()
+                return false
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.delete()
+                return false
+            }
+            true
         } catch (_: Exception) {
+            runCatching { tempFile.delete() }
             false
         }
     }
@@ -98,15 +125,24 @@ class FileStorageManager @Inject constructor(
                 // Ignore
             }
         }
-        val rootCanonical = try {
-            documentsRoot().canonicalPath
-        } catch (_: Exception) {
-            documentsRoot().absolutePath
+        val allowedRoots = buildList {
+            add(documentsRoot())
+            legacyExternalDocumentsRoot()?.let { add(it) }
+        }.mapNotNull { root ->
+            try {
+                root.canonicalPath
+            } catch (_: Exception) {
+                null
+            }
         }
+
         parentDirs.forEach { dir ->
             try {
                 val dirCanonical = dir.canonicalPath
-                if (dirCanonical.startsWith(rootCanonical) && dirCanonical != rootCanonical) {
+                val isStrictlyInsideRoot = allowedRoots.any { rootCanonical ->
+                    dirCanonical.startsWith(rootCanonical + File.separator)
+                }
+                if (isStrictlyInsideRoot) {
                     dir.deleteRecursively()
                 }
             } catch (_: Exception) {
@@ -116,18 +152,16 @@ class FileStorageManager @Inject constructor(
     }
 
     fun computeStorageStats(): StorageStats {
-        val docsBytes = directorySizeBytes(documentsRoot())
+        val internalDocsBytes = directorySizeBytes(documentsRoot())
+        val legacyDocsBytes = legacyExternalDocumentsRoot()?.let { directorySizeBytes(it) } ?: 0L
         val internalCacheBytes = directorySizeBytes(context.cacheDir)
         val externalCacheBytes = context.externalCacheDir?.let { directorySizeBytes(it) } ?: 0L
         return StorageStats(
-            documentsBytes = docsBytes,
+            documentsBytes = internalDocsBytes + legacyDocsBytes,
             cacheBytes = internalCacheBytes + externalCacheBytes
         )
     }
 
-    /**
-     * Deletes temporary files inside cacheDir and externalCacheDir and returns actual bytes freed.
-     */
     fun clearCache(): Long {
         val before = computeStorageStats().cacheBytes
         deleteChildrenQuietly(context.cacheDir)
@@ -136,22 +170,27 @@ class FileStorageManager @Inject constructor(
         return (before - after).coerceAtLeast(0L)
     }
 
-    /**
-     * Deletes all document directories and any orphaned files under documentsRoot().
-     */
     fun clearAllDocumentFiles(): Long {
-        val before = directorySizeBytes(documentsRoot())
+        val before = computeStorageStats().documentsBytes
         deleteChildrenQuietly(documentsRoot())
-        val after = directorySizeBytes(documentsRoot())
+        legacyExternalDocumentsRoot()?.let { deleteChildrenQuietly(it) }
+        val after = computeStorageStats().documentsBytes
         return (before - after).coerceAtLeast(0L)
     }
 
-    /**
-     * Removes any orphan directories inside documentsRoot() not referenced by any known path.
-     */
     fun pruneOrphanDirectories(referencedPaths: Set<String>): Int {
-        val root = documentsRoot()
-        val referencedDirs = referencedPaths
+        val canonicalReferencedFiles = referencedPaths
+            .filter { it.isNotBlank() }
+            .mapNotNull { path ->
+                try {
+                    File(path).canonicalPath
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            .toSet()
+
+        val canonicalReferencedDirs = referencedPaths
             .filter { it.isNotBlank() }
             .mapNotNull { path ->
                 try {
@@ -163,16 +202,22 @@ class FileStorageManager @Inject constructor(
             .toSet()
 
         var removed = 0
-        root.listFiles()?.forEach { child ->
-            val canonical = try {
-                child.canonicalPath
-            } catch (_: Exception) {
-                child.absolutePath
-            }
-            if (child.isDirectory && canonical !in referencedDirs) {
-                if (child.deleteRecursively()) removed++
-            } else if (child.isFile && canonical !in referencedPaths) {
-                if (child.delete()) removed++
+        val roots = buildList {
+            add(documentsRoot())
+            legacyExternalDocumentsRoot()?.let { add(it) }
+        }
+        roots.forEach { root ->
+            root.listFiles()?.forEach { child ->
+                val canonical = try {
+                    child.canonicalPath
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                if (child.isDirectory && canonical !in canonicalReferencedDirs) {
+                    if (child.deleteRecursively()) removed++
+                } else if (child.isFile && canonical !in canonicalReferencedFiles) {
+                    if (child.delete()) removed++
+                }
             }
         }
         return removed
@@ -192,5 +237,17 @@ class FileStorageManager @Inject constructor(
         if (file == null || !file.exists()) return 0L
         if (file.isFile) return file.length()
         return file.listFiles()?.sumOf { directorySizeBytes(it) } ?: 0L
+    }
+
+    companion object {
+        internal fun sanitizeExportFileName(fileName: String): String {
+            val baseOnly = fileName
+                .replace('\\', '/')
+                .substringAfterLast('/')
+                .replace("..", "_")
+                .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+                .trim(' ', '.')
+            return baseOnly.ifBlank { "ScanKaro_Export" }
+        }
     }
 }

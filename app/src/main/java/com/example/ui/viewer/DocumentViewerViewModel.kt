@@ -17,6 +17,8 @@ import com.example.data.model.TableData
 import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.SettingsRepository
+import com.example.data.security.AppLockSessionManager
+import com.example.data.security.AppPinVerifyResult
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
 import com.example.ocr.StructureEngine
@@ -25,6 +27,7 @@ import com.example.scanner.ExportFileResult
 import com.example.scanner.SmartNameGenerator
 import com.example.ui.navigation.DocumentViewerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,6 +53,7 @@ data class DocumentViewerUiState(
     val settings: AppSettings = AppSettings(),
     val activeTab: StudioTab = StudioTab.PAGES,
     val isLoading: Boolean = true,
+    val hasLoadedDocument: Boolean = false,
     val isRunningOcr: Boolean = false,
     val isMutatingPage: Boolean = false,
     val isExporting: Boolean = false,
@@ -104,6 +108,7 @@ class DocumentViewerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
     settingsRepository: SettingsRepository,
+    private val appLockSessionManager: AppLockSessionManager,
     private val ocrEngine: OcrEngine,
     private val structureEngine: StructureEngine,
     private val barcodeScannerEngine: BarcodeScannerEngine
@@ -112,6 +117,7 @@ class DocumentViewerViewModel @Inject constructor(
     private val route = savedStateHandle.toRoute<DocumentViewerRoute>()
     val documentId: Long = route.documentId
 
+    private val _hasLoadedDocument = MutableStateFlow(false)
     private val _activeTab = MutableStateFlow(StudioTab.PAGES)
     private val _isRunningOcr = MutableStateFlow(false)
     private val _isMutatingPage = MutableStateFlow(false)
@@ -131,12 +137,36 @@ class DocumentViewerViewModel @Inject constructor(
     private var syncedTableSource: String? = null
     private var syncedBlocksSignature: String = ""
 
-    private val _events = MutableSharedFlow<ViewerEvent>()
+    private val _events = MutableSharedFlow<ViewerEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<ViewerEvent> = _events.asSharedFlow()
 
     private val docFlow = documentRepository.observeDocument(documentId)
     private val foldersFlow = documentRepository.observeFolders()
     private val settingsFlow = settingsRepository.settingsFlow
+
+    init {
+        viewModelScope.launch {
+            docFlow.collect { details ->
+                _hasLoadedDocument.value = true
+                if (details != null) {
+                    if (!_tableDirty.value && details.document.tableJson != syncedTableSource) {
+                        syncedTableSource = details.document.tableJson
+                        _editableTable.value = documentRepository.decodeTable(details.document.tableJson)
+                    }
+                    val blockSig = details.orderedPages.joinToString("|") {
+                        "${it.id}:${it.updatedAt}:${it.extractedText.length}"
+                    }
+                    if (!_textDirty.value && blockSig != syncedBlocksSignature) {
+                        syncedBlocksSignature = blockSig
+                        _editableBlocks.value = extractBlocksFromDocument(details)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun verifyDocumentPin(pin: String): AppPinVerifyResult =
+        appLockSessionManager.verifyPin(pin)
 
     private val busyFlow = combine(
         _activeTab,
@@ -169,24 +199,12 @@ class DocumentViewerViewModel @Inject constructor(
     }
 
     val uiState: StateFlow<DocumentViewerUiState> = combine(
-        docFlow,
+        combine(docFlow, _hasLoadedDocument) { details, loaded -> details to loaded },
         foldersFlow,
         settingsFlow,
         busyFlow,
         combine(tableEditorFlow, textEditorFlow) { t, txt -> t to txt }
-    ) { details, folders, settings, busy, (tableState, textState) ->
-        if (details != null) {
-            if (!_tableDirty.value && details.document.tableJson != syncedTableSource) {
-                syncedTableSource = details.document.tableJson
-                _editableTable.value = documentRepository.decodeTable(details.document.tableJson)
-            }
-            val blockSig = details.orderedPages.joinToString("|") { "${it.id}:${it.updatedAt}:${it.extractedText.length}" }
-            if (!_textDirty.value && blockSig != syncedBlocksSignature) {
-                syncedBlocksSignature = blockSig
-                _editableBlocks.value = extractBlocksFromDocument(details)
-            }
-        }
-
+    ) { (details, hasLoaded), folders, settings, busy, (tableState, textState) ->
         val resolvedLang = busy.selectedOcrLang
             ?: details?.document?.ocrLanguage?.let { OcrLanguage.fromKey(it) }
             ?: settings.defaultOcrLanguage
@@ -196,7 +214,8 @@ class DocumentViewerViewModel @Inject constructor(
             folders = folders,
             settings = settings,
             activeTab = busy.tab,
-            isLoading = details == null,
+            isLoading = !hasLoaded,
+            hasLoadedDocument = hasLoaded,
             isRunningOcr = busy.isRunningOcr,
             isMutatingPage = busy.isMutatingPage,
             isExporting = busy.isExporting,
@@ -472,11 +491,13 @@ class DocumentViewerViewModel @Inject constructor(
         _textDirty.value = true
     }
 
-    fun addTextBlock(initialText: String = "") {
+    fun addTextBlock(pageIndex: Int = 0, initialText: String = "") {
+        val pageCount = uiState.value.documentDetails?.orderedPages?.size ?: 1
+        val safePageIndex = pageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
         val newBlock = OcrBlockData(
             id = "usr_${UUID.randomUUID().toString().take(8)}",
             text = initialText,
-            pageIndex = 0
+            pageIndex = safePageIndex
         )
         _editableBlocks.value = _editableBlocks.value + newBlock
         _textDirty.value = true
@@ -487,30 +508,58 @@ class DocumentViewerViewModel @Inject constructor(
         _textDirty.value = true
     }
 
-    fun saveTextBlocks() {
+    private suspend fun persistTextBlocksInternal() {
         val details = uiState.value.documentDetails ?: return
         val pages = details.orderedPages
         if (pages.isEmpty()) return
         val allBlocks = _editableBlocks.value
 
-        viewModelScope.launch {
-            pages.forEachIndexed { idx, page ->
-                val pageBlocks = if (pages.size == 1) {
-                    allBlocks
-                } else {
-                    allBlocks.filter { it.pageIndex == idx }
-                }
-                val combined = pageBlocks.map { it.text.trim() }
-                    .filter { it.isNotEmpty() }
-                    .joinToString("\n")
-                documentRepository.savePageOcrText(
-                    documentId = documentId,
-                    pageId = page.id,
-                    extractedText = combined,
-                    blocks = pageBlocks
-                )
+        pages.forEachIndexed { idx, page ->
+            val pageBlocks = if (pages.size == 1) {
+                allBlocks
+            } else {
+                allBlocks.filter { it.pageIndex == idx }
             }
-            _textDirty.value = false
+            val combined = pageBlocks.map { it.text.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            documentRepository.savePageOcrText(
+                documentId = documentId,
+                pageId = page.id,
+                extractedText = combined,
+                blocks = pageBlocks
+            )
+        }
+        _textDirty.value = false
+    }
+
+    private suspend fun flushPendingEdits() {
+        if (_tableDirty.value) {
+            _editableTable.value?.let {
+                documentRepository.saveDocumentStructure(documentId, DocumentType.TABLE, it.normalized())
+                _tableDirty.value = false
+            }
+        }
+        if (_textDirty.value) {
+            persistTextBlocksInternal()
+        }
+    }
+
+    fun saveAllPendingEdits(onComplete: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                flushPendingEdits()
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
+    fun saveTextBlocks() {
+        viewModelScope.launch {
+            persistTextBlocksInternal()
             _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TEXT_SAVED))
         }
     }
@@ -644,13 +693,8 @@ class DocumentViewerViewModel @Inject constructor(
         viewModelScope.launch {
             _isExporting.value = true
             try {
-                // Save pending table/text edits first so export always reflects latest user changes
-                if (_tableDirty.value) {
-                    _editableTable.value?.let {
-                        documentRepository.saveDocumentStructure(documentId, DocumentType.TABLE, it.normalized())
-                        _tableDirty.value = false
-                    }
-                }
+                // Save pending table and text edits first so export always reflects latest user changes
+                flushPendingEdits()
                 val result = documentRepository.exportDocument(
                     documentId = documentId,
                     fileNameBase = fileNameBase,
@@ -664,6 +708,8 @@ class DocumentViewerViewModel @Inject constructor(
                 } else {
                     _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } finally {
                 _isExporting.value = false
             }
@@ -681,6 +727,8 @@ class DocumentViewerViewModel @Inject constructor(
         viewModelScope.launch {
             _isExporting.value = true
             try {
+                // Save pending table and text edits first so shared file always reflects latest user changes
+                flushPendingEdits()
                 val result = documentRepository.exportDocument(
                     documentId = documentId,
                     fileNameBase = fileNameBase,
@@ -694,6 +742,8 @@ class DocumentViewerViewModel @Inject constructor(
                 } else {
                     _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SHARE_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } finally {
                 _isExporting.value = false
             }

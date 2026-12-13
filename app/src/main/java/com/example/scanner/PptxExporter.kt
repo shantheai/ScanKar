@@ -1,6 +1,7 @@
 package com.example.scanner
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -16,7 +17,8 @@ data class PptxSlideInput(
 
 /**
  * Pure Kotlin OOXML PowerPoint (.pptx) writer creating valid widescreen 16:9 presentations
- * with one scanned page per slide, completely offline with zero external libraries.
+ * with one scanned page per slide, streaming slide media directly without loading full files
+ * into RAM.
  */
 @Singleton
 class PptxExporter @Inject constructor() {
@@ -30,8 +32,9 @@ class PptxExporter @Inject constructor() {
         if (validSlides.isEmpty()) return false
 
         outputFile.parentFile?.mkdirs()
+        val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            ZipOutputStream(FileOutputStream(outputFile)).use { zip ->
+            ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
                 writeTextEntry(zip, "[Content_Types].xml", buildContentTypesXml(validSlides.size))
                 writeTextEntry(zip, "_rels/.rels", ROOT_RELS)
                 writeTextEntry(zip, "ppt/presentation.xml", buildPresentationXml(validSlides.size))
@@ -44,8 +47,7 @@ class PptxExporter @Inject constructor() {
 
                 validSlides.forEachIndexed { idx, slide ->
                     val n = idx + 1
-                    val imageBytes = slide.imageFile.readBytes()
-                    writeBytesEntry(zip, "ppt/media/image$n.jpg", imageBytes)
+                    writeFileEntry(zip, "ppt/media/image$n.jpg", slide.imageFile)
                     val (offX, offY, extX, extY) = fitImageToSlideEmu(slide.widthPx, slide.heightPx)
                     writeTextEntry(
                         zip,
@@ -66,9 +68,12 @@ class PptxExporter @Inject constructor() {
                     )
                 }
             }
-            true
+            ImageProcessor.replaceFileAtomically(tempFile, outputFile)
+        } catch (_: OutOfMemoryError) {
+            tempFile.delete()
+            false
         } catch (_: Exception) {
-            outputFile.delete()
+            tempFile.delete()
             false
         }
     }
@@ -177,9 +182,11 @@ class PptxExporter @Inject constructor() {
         zip.closeEntry()
     }
 
-    private fun writeBytesEntry(zip: ZipOutputStream, name: String, bytes: ByteArray) {
+    private fun writeFileEntry(zip: ZipOutputStream, name: String, file: File) {
         zip.putNextEntry(ZipEntry(name))
-        zip.write(bytes)
+        FileInputStream(file).use { input ->
+            input.copyTo(zip, bufferSize = 16 * 1024)
+        }
         zip.closeEntry()
     }
 

@@ -2,8 +2,10 @@ package com.example.ui.scan
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.model.BarcodeDetection
 import com.example.data.model.ExportFormat
 import com.example.data.model.IdCardSubType
@@ -21,6 +23,7 @@ import com.example.scanner.ScanReviewMath
 import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -29,6 +32,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -46,6 +52,20 @@ data class CapturedReviewPage(
     val brightness: Float = ScanReviewMath.DEFAULT_BRIGHTNESS,
     val contrast: Float = ScanReviewMath.DEFAULT_CONTRAST,
     val cropRect: NormalizedCropRect = NormalizedCropRect.FULL
+)
+
+@Serializable
+private data class PersistedReviewPage(
+    val id: Long,
+    val path: String,
+    val rotationDegrees: Int,
+    val filterName: String,
+    val brightness: Float,
+    val contrast: Float,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
 )
 
 sealed interface ScanStudioEvent {
@@ -67,6 +87,7 @@ enum class ScanStudioMessageKey {
 @HiltViewModel
 class ScanStudioViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
     private val toolsRepository: DocumentToolsRepository,
     private val settingsRepository: SettingsRepository,
@@ -75,6 +96,7 @@ class ScanStudioViewModel @Inject constructor(
     val filterEngine: ScanFilterEngine
 ) : ViewModel() {
 
+    private val sessionJson = Json { ignoreUnknownKeys = true }
     private val pageIdCounter = AtomicLong(1L)
     private var returningFromAddPage = false
 
@@ -87,13 +109,18 @@ class ScanStudioViewModel @Inject constructor(
     private val _stage = MutableStateFlow(ScanStudioStage.CAMERA)
     val stage: StateFlow<ScanStudioStage> = _stage.asStateFlow()
 
-    private val _documentTitle = MutableStateFlow(ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis()))
+    private val _documentTitle = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_DOC_TITLE)
+            ?: ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+    )
     val documentTitle: StateFlow<String> = _documentTitle.asStateFlow()
 
     private val _retakePageIndex = MutableStateFlow<Int?>(null)
     val retakePageIndex: StateFlow<Int?> = _retakePageIndex.asStateFlow()
 
-    private val _preferredReviewIndex = MutableStateFlow(0)
+    private val _preferredReviewIndex = MutableStateFlow(
+        savedStateHandle.get<Int>(KEY_PREFERRED_INDEX) ?: 0
+    )
     val preferredReviewIndex: StateFlow<Int> = _preferredReviewIndex.asStateFlow()
 
     private val _isProcessing = MutableStateFlow(false)
@@ -102,8 +129,73 @@ class ScanStudioViewModel @Inject constructor(
     private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
     val barcodeResults: StateFlow<List<BarcodeDetection>?> = _barcodeResults.asStateFlow()
 
-    private val _events = MutableSharedFlow<ScanStudioEvent>()
+    private val _events = MutableSharedFlow<ScanStudioEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<ScanStudioEvent> = _events.asSharedFlow()
+
+    init {
+        restorePersistedSession()
+    }
+
+    private fun restorePersistedSession() {
+        val rawPages = savedStateHandle.get<String>(KEY_REVIEW_PAGES)
+        if (!rawPages.isNullOrBlank()) {
+            val restored = runCatching {
+                sessionJson.decodeFromString<List<PersistedReviewPage>>(rawPages)
+            }.getOrNull().orEmpty().mapNotNull { item ->
+                val file = File(item.path)
+                if (!file.exists()) return@mapNotNull null
+                val filter = ScanPageFilter.entries.firstOrNull { it.name == item.filterName }
+                    ?: ScanPageFilter.ENHANCE
+                CapturedReviewPage(
+                    id = item.id,
+                    originalFile = file,
+                    rotationDegrees = item.rotationDegrees,
+                    filter = filter,
+                    brightness = ScanReviewMath.clampBrightness(item.brightness),
+                    contrast = ScanReviewMath.clampContrast(item.contrast),
+                    cropRect = NormalizedCropRect(item.left, item.top, item.right, item.bottom).clamped()
+                )
+            }
+            if (restored.isNotEmpty()) {
+                val maxId = restored.maxOf { it.id }
+                pageIdCounter.set(maxId + 1L)
+                _reviewPages.value = restored
+                val savedStageName = savedStateHandle.get<String>(KEY_STAGE)
+                val restoredStage = ScanStudioStage.entries.firstOrNull { it.name == savedStageName }
+                    ?: ScanStudioStage.CAMERA
+                _stage.value = restoredStage
+                _preferredReviewIndex.value = _preferredReviewIndex.value.coerceIn(0, restored.lastIndex)
+            }
+        }
+        val frontPath = savedStateHandle.get<String>(KEY_ID_FRONT_PATH)
+        if (!frontPath.isNullOrBlank()) {
+            val f = File(frontPath)
+            if (f.exists()) _idCardFrontFile.value = f
+        }
+    }
+
+    private fun persistSessionState() {
+        val pages = _reviewPages.value
+        val serialized = pages.map { p ->
+            PersistedReviewPage(
+                id = p.id,
+                path = p.originalFile.absolutePath,
+                rotationDegrees = p.rotationDegrees,
+                filterName = p.filter.name,
+                brightness = p.brightness,
+                contrast = p.contrast,
+                left = p.cropRect.left,
+                top = p.cropRect.top,
+                right = p.cropRect.right,
+                bottom = p.cropRect.bottom
+            )
+        }
+        savedStateHandle[KEY_REVIEW_PAGES] = runCatching { sessionJson.encodeToString(serialized) }.getOrDefault("")
+        savedStateHandle[KEY_STAGE] = _stage.value.name
+        savedStateHandle[KEY_DOC_TITLE] = _documentTitle.value
+        savedStateHandle[KEY_PREFERRED_INDEX] = _preferredReviewIndex.value
+        savedStateHandle[KEY_ID_FRONT_PATH] = _idCardFrontFile.value?.absolutePath
+    }
 
     fun createCaptureTempFile(): File {
         val dir = File(context.cacheDir, "scan_studio").apply { mkdirs() }
@@ -123,11 +215,13 @@ class ScanStudioViewModel @Inject constructor(
         _stage.value = ScanStudioStage.CAMERA
         _preferredReviewIndex.value = 0
         returningFromAddPage = false
+        persistSessionState()
     }
 
     fun clearIdCardSession() {
         _idCardFrontFile.value?.let { runCatching { it.delete() } }
         _idCardFrontFile.value = null
+        persistSessionState()
     }
 
     fun undoLastCaptured() {
@@ -139,6 +233,7 @@ class ScanStudioViewModel @Inject constructor(
             _stage.value = ScanStudioStage.CAMERA
             _retakePageIndex.value = null
         }
+        persistSessionState()
     }
 
     fun openReviewFromCamera() {
@@ -148,24 +243,28 @@ class ScanStudioViewModel @Inject constructor(
         returningFromAddPage = false
         _retakePageIndex.value = null
         _stage.value = ScanStudioStage.REVIEW
+        persistSessionState()
     }
 
     fun returnToCameraFromReview() {
         _retakePageIndex.value = null
         returningFromAddPage = false
         _stage.value = ScanStudioStage.CAMERA
+        persistSessionState()
     }
 
     fun returnToCameraToAddPage() {
         _retakePageIndex.value = null
         returningFromAddPage = true
         _stage.value = ScanStudioStage.CAMERA
+        persistSessionState()
     }
 
     fun startRetakePage(index: Int) {
         if (index !in _reviewPages.value.indices) return
         _retakePageIndex.value = index
         _stage.value = ScanStudioStage.CAMERA
+        persistSessionState()
     }
 
     fun cancelRetake() {
@@ -173,6 +272,7 @@ class ScanStudioViewModel @Inject constructor(
         if (_reviewPages.value.isNotEmpty()) {
             _stage.value = ScanStudioStage.REVIEW
         }
+        persistSessionState()
     }
 
     fun deleteReviewPage(index: Int) {
@@ -187,6 +287,7 @@ class ScanStudioViewModel @Inject constructor(
         } else {
             _preferredReviewIndex.value = index.coerceAtMost(updated.lastIndex)
         }
+        persistSessionState()
     }
 
     fun rotatePageLeft(index: Int) {
@@ -199,6 +300,7 @@ class ScanStudioViewModel @Inject constructor(
                 page
             }
         }
+        persistSessionState()
     }
 
     fun updatePageFilter(
@@ -218,6 +320,7 @@ class ScanStudioViewModel @Inject constructor(
                 page
             }
         }
+        persistSessionState()
     }
 
     fun applyFilterToAllPages(
@@ -230,6 +333,7 @@ class ScanStudioViewModel @Inject constructor(
         _reviewPages.value = _reviewPages.value.map { page ->
             page.copy(filter = filter, brightness = b, contrast = c)
         }
+        persistSessionState()
         viewModelScope.launch {
             _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.FILTER_APPLIED_ALL))
         }
@@ -242,12 +346,14 @@ class ScanStudioViewModel @Inject constructor(
         _reviewPages.value = current.mapIndexed { i, page ->
             if (i == index) page.copy(cropRect = clamped) else page
         }
+        persistSessionState()
     }
 
     fun updateDocumentTitle(title: String) {
         val cleaned = title.trim()
         if (cleaned.isNotEmpty()) {
             _documentTitle.value = cleaned
+            persistSessionState()
         }
     }
 
@@ -276,6 +382,7 @@ class ScanStudioViewModel @Inject constructor(
             _retakePageIndex.value = null
             _preferredReviewIndex.value = retakeIdx
             _stage.value = ScanStudioStage.REVIEW
+            persistSessionState()
             return
         }
 
@@ -293,6 +400,7 @@ class ScanStudioViewModel @Inject constructor(
                 )
                 _reviewPages.value = _reviewPages.value + newPage
                 _preferredReviewIndex.value = _reviewPages.value.lastIndex
+                persistSessionState()
             }
             ScanStudioMode.SINGLE -> {
                 if (_reviewPages.value.isEmpty()) {
@@ -307,16 +415,19 @@ class ScanStudioViewModel @Inject constructor(
                 _preferredReviewIndex.value = _reviewPages.value.lastIndex
                 returningFromAddPage = false
                 _stage.value = ScanStudioStage.REVIEW
+                persistSessionState()
             }
             ScanStudioMode.ID_CARDS -> {
                 val front = _idCardFrontFile.value
                 if (front == null) {
                     _idCardFrontFile.value = capturedFile
+                    persistSessionState()
                     viewModelScope.launch {
                         _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.ID_FRONT_CAPTURED))
                     }
                 } else {
                     _idCardFrontFile.value = null
+                    persistSessionState()
                     commitIdCardPair(front, capturedFile, idCardSubType)
                 }
             }
@@ -372,18 +483,12 @@ class ScanStudioViewModel @Inject constructor(
                 val tagsCsv = if (pages.size > 1 || sourceMode == ScanStudioMode.BATCH) "Batch" else ""
                 val docId = toolsRepository.importLocalFilesAsDocument(
                     imageFiles = bakedFiles,
-                    titlePrefix = "ScanKaro",
+                    titlePrefix = context.getString(R.string.app_name),
                     tagsCsv = tagsCsv,
                     defaultOcrLanguage = settings.defaultOcrLanguage,
                     autoEnhance = false,
                     customTitle = titleToSave
                 )
-
-                bakedFiles.forEach { file ->
-                    if (file.parentFile?.name == "scan_studio_baked") {
-                        runCatching { file.delete() }
-                    }
-                }
 
                 if (docId != null) {
                     clearSession()
@@ -391,7 +496,16 @@ class ScanStudioViewModel @Inject constructor(
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
+                bakedFiles.forEach { file ->
+                    if (file.parentFile?.name == "scan_studio_baked") {
+                        runCatching { file.delete() }
+                    }
+                }
                 _isProcessing.value = false
             }
         }
@@ -402,13 +516,17 @@ class ScanStudioViewModel @Inject constructor(
             _isProcessing.value = true
             try {
                 val detections = barcodeScannerEngine.scanImageFile(file)
-                runCatching { file.delete() }
                 if (detections.isEmpty()) {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.NO_BARCODE_FOUND))
                 } else {
                     _barcodeResults.value = detections
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.CAPTURE_FAILED))
             } finally {
+                runCatching { file.delete() }
                 _isProcessing.value = false
             }
         }
@@ -420,9 +538,9 @@ class ScanStudioViewModel @Inject constructor(
             try {
                 val settings = settingsRepository.settingsFlow.first()
                 val label = when (subType) {
-                    IdCardSubType.GENERAL -> "ID Card"
-                    IdCardSubType.DRIVER_LICENSE -> "Driver License"
-                    IdCardSubType.PASSPORT -> "Passport"
+                    IdCardSubType.GENERAL -> context.getString(R.string.tool_id_cards)
+                    IdCardSubType.DRIVER_LICENSE -> context.getString(R.string.id_type_driver_license)
+                    IdCardSubType.PASSPORT -> context.getString(R.string.id_type_passport)
                 }
                 val docId = documentRepository.createIdCardDocument(
                     frontUri = Uri.fromFile(front),
@@ -430,14 +548,18 @@ class ScanStudioViewModel @Inject constructor(
                     defaultOcrLanguage = settings.defaultOcrLanguage,
                     customTitle = label
                 )
-                runCatching { front.delete() }
-                runCatching { back.delete() }
                 if (docId != null) {
                     _events.emit(ScanStudioEvent.OpenDocument(docId))
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
+                runCatching { front.delete() }
+                runCatching { back.delete() }
                 _isProcessing.value = false
             }
         }
@@ -469,14 +591,14 @@ class ScanStudioViewModel @Inject constructor(
                     )
                     ScanStudioMode.BOOK -> toolsRepository.importLocalFilesAsDocument(
                         imageFiles = files,
-                        titlePrefix = "Book",
+                        titlePrefix = context.getString(R.string.tool_book),
                         tagsCsv = "Book",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         bookSplit = true
                     )
                     ScanStudioMode.TIMESTAMP -> toolsRepository.importLocalFilesAsDocument(
                         imageFiles = files,
-                        titlePrefix = "Stamped",
+                        titlePrefix = context.getString(R.string.tool_timestamp),
                         tagsCsv = "Timestamp",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         autoEnhance = autoEnhance,
@@ -484,46 +606,73 @@ class ScanStudioViewModel @Inject constructor(
                     )
                     ScanStudioMode.RESTORE_PHOTO -> toolsRepository.importLocalFilesAsDocument(
                         imageFiles = files,
-                        titlePrefix = "Restored",
+                        titlePrefix = context.getString(R.string.tool_restore_photo),
                         tagsCsv = "Photo",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         restorePhoto = true
                     )
+                    ScanStudioMode.EXTRACT_TEXT -> toolsRepository.importLocalFilesAsDocument(
+                        imageFiles = files,
+                        titlePrefix = context.getString(R.string.tool_extract_text),
+                        tagsCsv = "OCR",
+                        defaultOcrLanguage = settings.defaultOcrLanguage,
+                        autoEnhance = autoEnhance
+                    )
                     else -> toolsRepository.importLocalFilesAsDocument(
                         imageFiles = files,
-                        titlePrefix = if (mode == ScanStudioMode.BATCH) "Batch Scan" else "Scan",
+                        titlePrefix = if (mode == ScanStudioMode.BATCH) {
+                            context.getString(R.string.scan_mode_batch)
+                        } else {
+                            context.getString(R.string.scan_mode_single)
+                        },
                         tagsCsv = if (mode == ScanStudioMode.BATCH) "Batch" else "",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         autoEnhance = autoEnhance
                     )
                 }
 
-                files.forEach { runCatching { it.delete() } }
-
                 if (docId == null) {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     return@launch
                 }
 
-                if (mode == ScanStudioMode.TO_WORD || mode == ScanStudioMode.TO_EXCEL) {
-                    val format = if (mode == ScanStudioMode.TO_WORD) ExportFormat.WORD else ExportFormat.EXCEL
-                    val exportRes = toolsRepository.exportDocumentDirect(
-                        documentId = docId,
-                        format = format,
-                        ocrLanguage = settings.defaultOcrLanguage,
-                        organizationMode = settings.organizationModeEnabled,
-                        searchablePdf = settings.defaultSearchablePdf,
-                        pdfQuality = settings.defaultPdfQuality
-                    )
-                    if (exportRes != null) {
-                        _events.emit(ScanStudioEvent.ExportReady(exportRes, docId))
-                    } else {
+                when (mode) {
+                    ScanStudioMode.TO_WORD, ScanStudioMode.TO_EXCEL -> {
+                        val format = if (mode == ScanStudioMode.TO_WORD) ExportFormat.WORD else ExportFormat.EXCEL
+                        val exportRes = toolsRepository.exportDocumentDirect(
+                            documentId = docId,
+                            format = format,
+                            ocrLanguage = settings.defaultOcrLanguage,
+                            organizationMode = settings.organizationModeEnabled,
+                            searchablePdf = settings.defaultSearchablePdf,
+                            pdfQuality = settings.defaultPdfQuality
+                        )
+                        if (exportRes != null) {
+                            _events.emit(ScanStudioEvent.ExportReady(exportRes, docId))
+                        } else {
+                            _events.emit(ScanStudioEvent.OpenDocument(docId))
+                        }
+                    }
+                    ScanStudioMode.EXTRACT_TEXT -> {
+                        // Runs OCR on all pages, persists extracted text in Room, and opens document
+                        runCatching {
+                            toolsRepository.exportPdfToText(
+                                documentId = docId,
+                                ocrLanguage = settings.defaultOcrLanguage
+                            )
+                        }
                         _events.emit(ScanStudioEvent.OpenDocument(docId))
                     }
-                } else {
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    else -> {
+                        _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
+                files.forEach { runCatching { it.delete() } }
                 _isProcessing.value = false
             }
         }
@@ -545,6 +694,10 @@ class ScanStudioViewModel @Inject constructor(
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 _isProcessing.value = false
             }
@@ -566,6 +719,10 @@ class ScanStudioViewModel @Inject constructor(
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
             } finally {
                 _isProcessing.value = false
             }
@@ -587,6 +744,10 @@ class ScanStudioViewModel @Inject constructor(
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 _isProcessing.value = false
             }
@@ -596,5 +757,13 @@ class ScanStudioViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         clearSession()
+    }
+
+    private companion object {
+        const val KEY_REVIEW_PAGES = "scan_review_pages_json"
+        const val KEY_STAGE = "scan_studio_stage"
+        const val KEY_DOC_TITLE = "scan_studio_doc_title"
+        const val KEY_PREFERRED_INDEX = "scan_studio_pref_index"
+        const val KEY_ID_FRONT_PATH = "scan_studio_id_front_path"
     }
 }

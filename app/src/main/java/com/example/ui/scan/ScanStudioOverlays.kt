@@ -208,6 +208,16 @@ fun ModeGuidanceOverlay(
                 )
             }
 
+            ScanStudioMode.EXTRACT_TEXT -> {
+                CornerFrameCanvas(color = teal)
+                GuidanceHintPill(
+                    text = stringResource(R.string.scan_hint_extract_text),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 18.dp)
+                )
+            }
+
             ScanStudioMode.SCAN_CODE -> {
                 Box(
                     modifier = Modifier
@@ -374,7 +384,7 @@ fun AllFeaturesOverlay(
             titleRes = R.string.scan_all_cat_doc_tools,
             entries = listOf(
                 FeatureGridEntry(ScanStudioMode.QUESTION_SET, R.string.tool_question_set, Icons.Default.Quiz),
-                FeatureGridEntry(ScanStudioMode.TO_WORD, R.string.tool_extract_text, Icons.Default.TextFields)
+                FeatureGridEntry(ScanStudioMode.EXTRACT_TEXT, R.string.tool_extract_text, Icons.Default.TextFields)
             )
         ),
         FeatureGroupSpec(

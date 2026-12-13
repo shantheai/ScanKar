@@ -12,11 +12,15 @@ import android.print.PrintManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 /**
- * Prints any locally generated ScanKaro PDF through the native Android Print Framework.
+ * Prints any locally generated ScanKaro PDF through the native Android Print Framework,
+ * performing PDF stream writes asynchronously off the main thread with cancellation support.
  */
 object DocumentPrintHelper {
+
+    private val printExecutor = Executors.newSingleThreadExecutor()
 
     fun printPdfFile(context: Context, pdfFile: File, jobTitle: String): Boolean {
         if (!pdfFile.exists() || pdfFile.length() == 0L) return false
@@ -64,15 +68,35 @@ object DocumentPrintHelper {
                 callback.onWriteCancelled()
                 return
             }
-            try {
-                FileInputStream(pdfFile).use { input ->
-                    FileOutputStream(destination.fileDescriptor).use { output ->
-                        input.copyTo(output)
+            printExecutor.execute {
+                try {
+                    val buffer = ByteArray(16 * 1024)
+                    FileInputStream(pdfFile).use { input ->
+                        FileOutputStream(destination.fileDescriptor).use { output ->
+                            while (true) {
+                                if (cancellationSignal?.isCanceled == true) {
+                                    callback.onWriteCancelled()
+                                    return@execute
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onWriteCancelled()
+                    } else {
+                        callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                    }
+                } catch (e: Exception) {
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onWriteCancelled()
+                    } else {
+                        callback.onWriteFailed(e.message)
                     }
                 }
-                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-            } catch (e: Exception) {
-                callback.onWriteFailed(e.message)
             }
         }
     }

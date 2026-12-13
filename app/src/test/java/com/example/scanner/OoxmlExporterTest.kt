@@ -1,6 +1,7 @@
 package com.example.scanner
 
 import com.example.data.model.TableData
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -11,14 +12,17 @@ class OoxmlExporterTest {
     private val exporter = OoxmlExporter()
 
     @Test
-    fun `writeXlsx creates valid multi-sheet OOXML zip with UTF-8 Hindi and numeric cells`() {
+    fun `writeXlsx creates valid multi-sheet OOXML zip with UTF-8 Hindi and strict numeric cells`() {
         val outFile = File.createTempFile("scankaro_test_", ".xlsx")
         try {
             val table = TableData(
                 headers = listOf("विवरण", "Qty", "Amount"),
                 rows = listOf(
-                    listOf("गेंहू", "2", "1250"),
-                    listOf("Sugar & Tea", "1", "340.5")
+                    listOf("गेंहू", "2", "1,250"),
+                    listOf("Sugar & Tea", "0.5", "-340.5"),
+                    listOf("Code", "00123", "10F"),
+                    listOf("Edge", "NaN", "Infinity"),
+                    listOf("BadComma", "1,2,3", "Ctrl\u0000\u000BChar")
                 ),
                 templateUsed = "General"
             )
@@ -44,6 +48,18 @@ class OoxmlExporterTest {
                 assertTrue(sheet1Xml.contains("विवरण"))
                 assertTrue(sheet1Xml.contains("Sugar &amp; Tea"))
                 assertTrue(sheet1Xml.contains("<v>1250.0</v>"))
+                assertTrue(sheet1Xml.contains("<v>0.5</v>"))
+                assertTrue(sheet1Xml.contains("<v>-340.5</v>"))
+                // Leading-zero codes, NaN, Infinity, suffixed floats, and malformed commas stay inline strings
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">00123</t>"""))
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">10F</t>"""))
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">NaN</t>"""))
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">Infinity</t>"""))
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">1,2,3</t>"""))
+                // Illegal XML 1.0 control characters are stripped
+                assertTrue(sheet1Xml.contains("""<t xml:space="preserve">CtrlChar</t>"""))
+                assertFalse(sheet1Xml.contains("\u0000"))
+                assertFalse(sheet1Xml.contains("\u000B"))
 
                 val sheet2Xml = zip.getInputStream(zip.getEntry("xl/worksheets/sheet2.xml"))
                     .bufferedReader(Charsets.UTF_8).readText()

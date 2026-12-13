@@ -28,14 +28,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Portrait
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -45,6 +50,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +79,10 @@ fun DocumentPickerSheet(
     title: String,
     documents: List<DocumentWithDetails>,
     onDismiss: () -> Unit,
-    onSelectDocument: (DocumentWithDetails) -> Unit
+    onSelectDocument: (DocumentWithDetails) -> Unit,
+    onImportFromFiles: (() -> Unit)? = null,
+    onBrowseDevicePdfs: (() -> Unit)? = null,
+    onScanNew: (() -> Unit)? = null
 ) {
     val ext = ScanKaroTheme.extendedColors
     ModalBottomSheet(
@@ -92,18 +101,99 @@ fun DocumentPickerSheet(
                 fontWeight = FontWeight.Bold
             )
 
+            // Prominent Import from File Manager + optional Scan / Device PDFs actions at top
+            if (onImportFromFiles != null || onBrowseDevicePdfs != null || onScanNew != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onImportFromFiles != null) {
+                        Button(
+                            onClick = onImportFromFiles,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("picker_import_from_files_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.tool_picker_import_from_files))
+                        }
+                    }
+
+                    if (onBrowseDevicePdfs != null || onScanNew != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onBrowseDevicePdfs != null) {
+                                FilledTonalButton(
+                                    onClick = onBrowseDevicePdfs,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("picker_device_pdfs_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PictureAsPdf,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.tool_picker_device_pdfs),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (onScanNew != null) {
+                                OutlinedButton(
+                                    onClick = onScanNew,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("picker_scan_now_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CameraAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.tool_picker_scan_now),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = ext.border.copy(alpha = 0.5f))
+            }
+
+            Text(
+                text = stringResource(R.string.tool_picker_in_app_section, documents.size),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = ext.textMuted
+            )
+
             if (documents.isEmpty()) {
                 Text(
                     text = stringResource(R.string.tool_picker_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = ext.textMuted,
-                    modifier = Modifier.padding(vertical = 20.dp)
+                    modifier = Modifier.padding(vertical = 16.dp)
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
+                        .heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(documents, key = { "pick_${it.document.id}" }) { item ->
@@ -124,23 +214,35 @@ fun DocumentPickerSheet(
                                     modifier = Modifier
                                         .size(width = 42.dp, height = 52.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(ext.surfacePill),
+                                        .background(
+                                            if (item.document.isLocked) ext.badgeTealBg else ext.surfacePill
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val thumb = item.document.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-                                    if (thumb != null) {
-                                        AsyncImage(
-                                            model = thumb,
-                                            contentDescription = item.document.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                    if (item.document.isLocked) {
+                                        // Redact thumbnail preview for locked documents
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = stringResource(R.string.badge_locked),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Description,
-                                            contentDescription = null,
-                                            tint = ext.textMuted
-                                        )
+                                        val thumb = item.document.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                                        if (thumb != null) {
+                                            AsyncImage(
+                                                model = thumb,
+                                                contentDescription = item.document.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Description,
+                                                contentDescription = null,
+                                                tint = ext.textMuted
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -161,7 +263,7 @@ fun DocumentPickerSheet(
                                 if (item.document.isLocked) {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.badge_locked),
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -182,11 +284,23 @@ fun MergeDocumentsSheet(
     documents: List<DocumentWithDetails>,
     initialSelectedIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onConfirmMerge: (List<Long>, String) -> Unit
+    onConfirmMerge: (List<Long>, String) -> Unit,
+    onImportFromFiles: (() -> Unit)? = null,
+    isPinConfigured: Boolean = false,
+    unlockedDocIds: Set<Long> = emptySet(),
+    onRequestUnlockForMerge: ((DocumentWithDetails) -> Unit)? = null
 ) {
     val ext = ScanKaroTheme.extendedColors
-    var selectedOrder by remember(initialSelectedIds) { mutableStateOf(initialSelectedIds.toList()) }
+    var selectedOrder by remember { mutableStateOf(initialSelectedIds.toList()) }
     var mergedTitle by remember { mutableStateOf("") }
+
+    // Append newly imported or unlocked document IDs passed in from parent
+    LaunchedEffect(initialSelectedIds) {
+        val newlyAdded = initialSelectedIds.filter { it !in selectedOrder }
+        if (newlyAdded.isNotEmpty()) {
+            selectedOrder = selectedOrder + newlyAdded
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -209,6 +323,24 @@ fun MergeDocumentsSheet(
                 color = ext.textMuted
             )
 
+            if (onImportFromFiles != null) {
+                FilledTonalButton(
+                    onClick = onImportFromFiles,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("merge_import_from_files_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.tool_picker_import_from_files))
+                }
+            }
+
             OutlinedTextField(
                 value = mergedTitle,
                 onValueChange = { mergedTitle = it },
@@ -217,66 +349,89 @@ fun MergeDocumentsSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(documents, key = { "merge_${it.document.id}" }) { item ->
-                    val orderIdx = selectedOrder.indexOf(item.document.id)
-                    val checked = orderIdx >= 0
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = ext.surfaceAlt,
-                        border = if (checked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                selectedOrder = if (checked) {
-                                    selectedOrder - item.document.id
-                                } else {
-                                    selectedOrder + item.document.id
+            if (documents.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.tool_picker_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ext.textMuted,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(documents, key = { "merge_${it.document.id}" }) { item ->
+                        val orderIdx = selectedOrder.indexOf(item.document.id)
+                        val checked = orderIdx >= 0
+                        val needsPinUnlock = item.document.isLocked &&
+                            isPinConfigured &&
+                            item.document.id !in unlockedDocIds
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.surfaceAlt,
+                            border = if (checked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (checked) {
+                                        selectedOrder = selectedOrder - item.document.id
+                                    } else if (needsPinUnlock && onRequestUnlockForMerge != null) {
+                                        onRequestUnlockForMerge(item)
+                                    } else {
+                                        selectedOrder = selectedOrder + item.document.id
+                                    }
                                 }
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (checked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                contentDescription = null,
-                                tint = if (checked) MaterialTheme.colorScheme.primary else ext.textMuted
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.document.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (checked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (checked) MaterialTheme.colorScheme.primary else ext.textMuted
                                 )
-                                Text(
-                                    text = stringResource(R.string.page_count_label, item.document.pageCount.coerceAtLeast(1)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ext.textMuted
-                                )
-                            }
-                            if (checked) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${orderIdx + 1}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimary
+                                        text = item.document.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    Text(
+                                        text = stringResource(R.string.page_count_label, item.document.pageCount.coerceAtLeast(1)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.textMuted
+                                    )
+                                }
+                                if (item.document.isLocked) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = stringResource(R.string.badge_locked),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                if (checked) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${orderIdx + 1}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -289,6 +444,7 @@ fun MergeDocumentsSheet(
                 enabled = selectedOrder.size >= 2,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .testTag("merge_confirm_btn")
             ) {
                 Text(stringResource(R.string.merge_confirm_action, selectedOrder.size))
@@ -306,11 +462,11 @@ fun ExtractPagesSheet(
     onConfirmExtract: (Set<Long>, String) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    val pages = remember(document) { document.orderedPages }
-    var selectedIds by remember(document) {
+    val pages = remember(document.document.id, document.pages) { document.orderedPages }
+    var selectedIds by remember(document.document.id) {
         mutableStateOf(pages.firstOrNull()?.let { setOf(it.id) } ?: emptySet())
     }
-    var newTitle by remember(document) { mutableStateOf("${document.document.title} (Extracted)") }
+    var newTitle by remember(document.document.id) { mutableStateOf("${document.document.title} (Extracted)") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -361,7 +517,7 @@ fun ExtractPagesSheet(
                         Box(modifier = Modifier.fillMaxSize()) {
                             AsyncImage(
                                 model = File(page.imagePath),
-                                contentDescription = "Page ${idx + 1}",
+                                contentDescription = stringResource(R.string.page_number_label, idx + 1),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -393,6 +549,7 @@ fun ExtractPagesSheet(
                 enabled = selectedIds.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .testTag("extract_confirm_btn")
             ) {
                 Text(stringResource(R.string.extract_confirm_action, selectedIds.size))
@@ -411,7 +568,7 @@ fun CompressDocumentSheet(
     onConfirmCompress: (CompressionLevel) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    var selectedLevel by remember { mutableStateOf(CompressionLevel.BALANCED) }
+    var selectedLevel by remember(document.document.id) { mutableStateOf(CompressionLevel.BALANCED) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -486,6 +643,7 @@ fun CompressDocumentSheet(
                 onClick = { onConfirmCompress(selectedLevel) },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .testTag("compress_confirm_btn")
             ) {
                 Text(stringResource(R.string.compress_now_action))
@@ -569,7 +727,9 @@ fun IdPhotoMakerSheet(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Portrait,
@@ -601,6 +761,7 @@ fun IdPhotoMakerSheet(
                 enabled = selectedUri != null,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .testTag("id_photo_create_btn")
             ) {
                 Text(stringResource(R.string.id_photo_create_action))

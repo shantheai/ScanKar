@@ -106,15 +106,6 @@ fun LibraryTabContent(
     var showFolderMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val selectedFolderLabel = remember(uiState.selectedFolderId, uiState.activeFilter, uiState.folders) {
-        when {
-            uiState.selectedFolderId != null -> uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }?.name
-            uiState.activeFilter == LibraryFilter.STARRED -> null
-            uiState.activeFilter == LibraryFilter.TABLES -> null
-            else -> null
-        }
-    }
-
     val headerScopeTitle = when {
         uiState.selectedFolderId != null -> {
             val f = uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }
@@ -123,6 +114,7 @@ fun LibraryTabContent(
         uiState.activeFilter == LibraryFilter.STARRED -> stringResource(R.string.filter_starred)
         uiState.activeFilter == LibraryFilter.TABLES -> stringResource(R.string.filter_tables)
         uiState.activeFilter == LibraryFilter.TEXT -> stringResource(R.string.filter_text)
+        uiState.activeFilter == LibraryFilter.THIS_WEEK -> stringResource(R.string.filter_this_week)
         else -> stringResource(R.string.filter_all)
     }
 
@@ -335,6 +327,22 @@ fun LibraryTabContent(
                             onClick = {
                                 onSelectFolder(null)
                                 onSelectFilter(LibraryFilter.TABLES)
+                                showFolderMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.filter_text)) },
+                            onClick = {
+                                onSelectFolder(null)
+                                onSelectFilter(LibraryFilter.TEXT)
+                                showFolderMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.filter_this_week)) },
+                            onClick = {
+                                onSelectFolder(null)
+                                onSelectFilter(LibraryFilter.THIS_WEEK)
                                 showFolderMenu = false
                             }
                         )
@@ -568,7 +576,7 @@ private fun FilesQuickActionCard(
 }
 
 @Composable
-private fun FilesSelectionBar(
+internal fun FilesSelectionBar(
     selectedCount: Int,
     onClear: () -> Unit,
     onMerge: () -> Unit,
@@ -701,40 +709,31 @@ private fun FileListCard(
                 modifier = Modifier
                     .size(width = 56.dp, height = 70.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(ext.surfaceAlt),
+                    .background(if (doc.isLocked) ext.badgeTealBg else ext.surfaceAlt),
                 contentAlignment = Alignment.Center
             ) {
-                val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-                if (thumb != null) {
-                    AsyncImage(
-                        model = thumb,
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+                if (doc.isLocked) {
                     Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = null,
-                        tint = ext.textMuted,
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = stringResource(R.string.cd_locked_document),
+                        tint = ext.badgeTealFg,
                         modifier = Modifier.size(24.dp)
                     )
-                }
-                if (doc.isLocked) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(3.dp)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
-                        contentAlignment = Alignment.Center
-                    ) {
+                } else {
+                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (thumb != null) {
+                        AsyncImage(
+                            model = thumb,
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
                         Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = stringResource(R.string.cd_locked_document),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(11.dp)
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -829,56 +828,46 @@ private fun FileGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.82f)
-                    .background(ext.surfaceAlt),
+                    .background(if (doc.isLocked) ext.badgeTealBg else ext.surfaceAlt),
                 contentAlignment = Alignment.Center
             ) {
-                val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-                if (thumb != null) {
-                    AsyncImage(
-                        model = thumb,
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                if (doc.isLocked) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = stringResource(R.string.cd_locked_document),
+                        tint = ext.badgeTealFg,
+                        modifier = Modifier.size(38.dp)
                     )
                 } else {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = null,
-                        tint = ext.textMuted,
-                        modifier = Modifier.size(34.dp)
-                    )
+                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (thumb != null) {
+                        AsyncImage(
+                            model = thumb,
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = ext.textMuted,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
                 }
 
                 IconButton(
                     onClick = onToggleSelect,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(40.dp)
+                        .size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                         contentDescription = stringResource(R.string.cd_select_document),
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else if (doc.isLocked) ext.badgeTealFg else Color.White
                     )
-                }
-
-                if (doc.isLocked) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = stringResource(R.string.cd_locked_document),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
                 }
             }
 
@@ -895,7 +884,11 @@ private fun FileGridCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$formattedDate • ${doc.pageCount.coerceAtLeast(1)}p",
+                    text = stringResource(
+                        R.string.files_grid_meta,
+                        formattedDate,
+                        doc.pageCount.coerceAtLeast(1)
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = ext.textMuted
                 )

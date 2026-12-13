@@ -259,7 +259,7 @@
     <string name="org_deactivated_toast">सामान्य ScanKaro सेटिंग्स बहाल की गईं</string>
     <string name="settings_section_about">ScanKaro के बारे में</string>
     <string name="settings_about_version">ScanKaro v%1$s</string>
-    <string name="settings_privacy_notice">100% ऑफ़लाइन प्रोसेसिंग। आपके दस्तावेज़, टेबल, OCR पाठ और बारकोड कभी आपके डिवाइस से बाहर नहीं जाते।</string>
+    <string name="settings_privacy_notice" formatted="false">100% ऑफ़लाइन प्रोसेसिंग। आपके दस्तावेज़, टेबल, OCR पाठ और बारकोड कभी आपके डिवाइस से बाहर नहीं जाते।</string>
 
     <!-- v0.0.3 4-Tab Navigation & Home/Files -->
     <string name="nav_files">फ़ाइलें</string>
@@ -393,13 +393,13 @@
     <string name="me_row_manage_docs">दस्तावेज़ प्रबंधन</string>
     <string name="me_row_more_settings">अधिक सेटिंग्स</string>
     <string name="me_row_recommend">सुझाव साझा करें</string>
-    <string name="me_recommend_share_text">ScanKaro आज़माएं — 100% ऑफ़लाइन डॉक्यूमेंट स्कैनर जिसमें PDF, Word, Excel, PowerPoint और OCR टूल्स हैं।</string>
+    <string name="me_recommend_share_text" formatted="false">ScanKaro आज़माएं — 100% ऑफ़लाइन डॉक्यूमेंट स्कैनर जिसमें PDF, Word, Excel, PowerPoint और OCR टूल्स हैं।</string>
     <string name="me_row_help">सहायता</string>
     <string name="me_row_about">ScanKaro के बारे में</string>
     <string name="help_tip_1">• ऑटो-क्रॉप के साथ सिंगल या मल्टी-पेज स्कैन के लिए हरा कैमरा बटन दबाएं।</string>
     <string name="help_tip_2">• आईडी कार्ड, गैलरी आयात और QR स्कैन के लिए कैमरा बटन देर तक दबाएं।</string>
     <string name="help_tip_3">• PDF आयात, Word/Excel/PPT बदलाव, हस्ताक्षर, वॉटरमार्क, कम्प्रेशन और प्रिंट के लिए टूल्स टैब खोलें।</string>
-    <string name="help_tip_4">• हर स्कैन, OCR और पिन लॉक 100% आपके फ़ोन पर ही चलता है।</string>
+    <string name="help_tip_4" formatted="false">• हर स्कैन, OCR और पिन लॉक 100% आपके फ़ोन पर ही चलता है।</string>
     <string name="about_offline_guarantee">ScanKaro पूरी तरह ऑफ़लाइन चलता है। कोई खाता नहीं, कोई विज्ञापन नहीं और कोई क्लाउड ट्रैकिंग नहीं।</string>
     <string name="settings_version_label">संस्करण</string>
     <string name="settings_page_limit_title">प्रति स्कैन अधिकतम पेज</string>
@@ -437,7 +437,7 @@
     <string name="language_system">सिस्टम डिफ़ॉल्ट</string>
     <string name="language_english">English</string>
     <string name="language_hindi">हिंदी</string>
-    <string name="permissions_privacy_summary">ScanKaro लाइव स्कैनिंग के लिए कैमरा अनुमति और डिवाइस PDF देखने के लिए वैकल्पिक सभी फ़ाइल एक्सेस का उपयोग करता है। हर सुविधा 100% ऑफ़लाइन चलती है।</string>
+    <string name="permissions_privacy_summary" formatted="false">ScanKaro लाइव स्कैनिंग के लिए कैमरा अनुमति और स्थानीय PDF आयात के लिए Android सिस्टम फ़ाइल पिकर का उपयोग करता है। हर सुविधा 100% ऑफ़लाइन चलती है।</string>
     <string name="permissions_open_app_info">सिस्टम ऐप अनुमतियां खोलें</string>
 
     <!-- PIN Lock Security -->
@@ -468,11 +468,11 @@
     <string name="device_files_search_hint">डिवाइस PDF खोजें…</string>
     <string name="device_files_scanning">PDF फ़ाइलों के लिए स्टोरेज स्कैन हो रहा है…</string>
     <string name="device_files_empty">डाउनलोड या दस्तावेज़ फ़ोल्डर में कोई PDF नहीं मिली।</string>
-    <string name="file_access_prompt_title">सभी फ़ाइल एक्सेस की अनुमति दें</string>
-    <string name="file_access_prompt_desc">फ़ाइल एक्सेस दें ताकि ScanKaro WhatsApp, ब्राउज़र और अन्य ऐप्स की PDF फ़ाइलें सीधे खोजे, आयात करे और संपादित करे — 100% ऑफ़लाइन।</string>
-    <string name="file_access_grant_cta">सभी फ़ाइल एक्सेस दें</string>
+    <string name="file_access_prompt_title">डिवाइस PDF ब्राउज़ करें</string>
+    <string name="file_access_prompt_desc" formatted="false">डाउनलोड और दस्तावेज़ फ़ोल्डर की PDF फ़ाइलें देखें या किसी भी PDF को आयात करने के लिए सिस्टम फ़ाइल पिकर खोलें — 100% ऑफ़लाइन।</string>
+    <string name="file_access_grant_cta">फ़ाइल सेटिंग्स खोलें</string>
     <string name="file_access_system_picker_cta">सिस्टम पिकर से चुनें</string>
-    <string name="settings_file_access_row">सभी फ़ाइल एक्सेस</string>
+    <string name="settings_file_access_row">स्थानीय फ़ाइल एक्सेस</string>
     <string name="file_access_status_granted">अनुमति प्राप्त</string>
     <string name="file_access_status_not_granted">चालू नहीं</string>
     <string name="action_refresh">रीफ़्रेश करें</string>
@@ -601,5 +601,30 @@
     <string name="filter_preset_eco">इको</string>
     <string name="filter_preset_color_pop">रंगीन</string>
     <string name="filter_preset_grayscale">ग्रे</string>
+
+    <!-- v0.0.6 Tool Pickers, Security, Viewer & Camera Stability -->
+    <string name="tool_picker_import_from_files">फ़ाइल मैनेजर से आयात करें</string>
+    <string name="tool_picker_device_pdfs">डिवाइस PDF</string>
+    <string name="tool_picker_scan_now">अभी स्कैन करें</string>
+    <string name="tool_picker_in_app_section">ऐप में स्कैन किए गए दस्तावेज़ (%1$d)</string>
+    <string name="pin_unlock_doc_subtitle">इस लॉक किए गए दस्तावेज़ को खोलने के लिए 4-अंकीय पिन दर्ज करें</string>
+    <string name="pin_incorrect_error">गलत पिन। फिर से प्रयास करें।</string>
+    <string name="pin_lockout_error">बहुत अधिक गलत प्रयास। %1$d सेकंड बाद फिर प्रयास करें।</string>
+    <string name="security_verify_pin_title">वर्तमान पिन सत्यापित करें</string>
+    <string name="security_verify_pin_subtitle">जारी रखने के लिए अपना वर्तमान 4-अंकीय पिन दर्ज करें</string>
+    <string name="files_grid_meta">%1$s • %2$d पृष्ठ</string>
+    <string name="filter_this_week">इस सप्ताह</string>
+    <string name="scan_hd_badge">HD</string>
+    <string name="scan_hint_extract_text">संपादन योग्य हिंदी और अंग्रेज़ी पाठ निकालने के लिए पृष्ठ कैप्चर करें</string>
+    <string name="scan_open_app_settings">ऐप सेटिंग्स खोलें</string>
+    <string name="scan_retry_camera">कैमरा पुनः प्रयास करें</string>
+    <string name="editor_watermark_default">गोपनीय</string>
+    <string name="viewer_page_number_label">पेज %1$d</string>
+    <string name="viewer_unsaved_title">बिना सहेजे बदलाव</string>
+    <string name="viewer_unsaved_message">इस दस्तावेज़ में बिना सहेजे संपादन हैं। बाहर जाने से पहले सहेजें?</string>
+    <string name="viewer_action_discard">त्यागें</string>
+    <string name="viewer_doc_not_found_title">दस्तावेज़ नहीं मिला</string>
+    <string name="viewer_doc_not_found_subtitle">यह दस्तावेज़ हटाया या स्थानांतरित किया जा चुका है।</string>
+    <string name="export_page_range_invalid">1 और %1$d के बीच मान्य पृष्ठ सीमा दर्ज करें</string>
 </resources>
 

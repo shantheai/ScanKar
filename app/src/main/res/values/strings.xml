@@ -39,7 +39,7 @@
     <string name="onboarding_body_1">Capture bills, notes, ID cards, and multi-page files with automatic edge detection and zero watermarks.</string>
     <string name="onboarding_title_2">Tables to Excel &amp; Searchable PDF</string>
     <string name="onboarding_body_2">Extract English and Hindi text on your device, edit detected tables inline, and export clean Excel, Word, or Searchable PDF files.</string>
-    <string name="onboarding_title_3">100% Private on Your Device</string>
+    <string name="onboarding_title_3" formatted="false">100% Private on Your Device</string>
     <string name="onboarding_body_3">No account, no cloud upload, and no storage permission required. Every scan stays safely on your phone.</string>
 
     <!-- Home (S1) -->
@@ -259,7 +259,7 @@
     <string name="org_deactivated_toast">Reverted to standard ScanKaro defaults</string>
     <string name="settings_section_about">About ScanKaro</string>
     <string name="settings_about_version">ScanKaro v%1$s</string>
-    <string name="settings_privacy_notice">100% offline processing. Your documents, tables, OCR text, and barcodes never leave your device, in line with DPDP data-minimization principles.</string>
+    <string name="settings_privacy_notice" formatted="false">100% offline processing. Your documents, tables, OCR text, and barcodes never leave your device, in line with DPDP data-minimization principles.</string>
 
     <!-- v0.0.3 4-Tab Navigation & Home/Files -->
     <string name="nav_files">Files</string>
@@ -393,13 +393,13 @@
     <string name="me_row_manage_docs">Manage Documents</string>
     <string name="me_row_more_settings">More Settings</string>
     <string name="me_row_recommend">Recommend</string>
-    <string name="me_recommend_share_text">Check out ScanKaro — a clean, 100% offline document scanner with PDF, Word, Excel, PowerPoint, and OCR tools.</string>
+    <string name="me_recommend_share_text" formatted="false">Check out ScanKaro — a clean, 100% offline document scanner with PDF, Word, Excel, PowerPoint, and OCR tools.</string>
     <string name="me_row_help">Help</string>
     <string name="me_row_about">About ScanKaro</string>
     <string name="help_tip_1">• Tap the green Camera button to scan single or multi-page documents with automatic edge cropping.</string>
     <string name="help_tip_2">• Long-press the Camera button for fast access to ID Card, Gallery Import, and QR Code scanning.</string>
     <string name="help_tip_3">• Open the Tools tab to import PDFs, convert to Word/Excel/PPT, sign pages, add watermarks, compress, or print.</string>
-    <string name="help_tip_4">• Every scan, OCR pass, and PIN lock runs 100% locally on your phone with zero cloud uploads.</string>
+    <string name="help_tip_4" formatted="false">• Every scan, OCR pass, and PIN lock runs 100% locally on your phone with zero cloud uploads.</string>
     <string name="about_offline_guarantee">ScanKaro runs completely offline on your device. No account, no ads, and zero cloud tracking.</string>
     <string name="settings_version_label">Version</string>
     <string name="settings_page_limit_title">Max pages per scan</string>
@@ -437,7 +437,7 @@
     <string name="language_system">System Default</string>
     <string name="language_english">English</string>
     <string name="language_hindi">हिंदी</string>
-    <string name="permissions_privacy_summary">ScanKaro uses Camera permission for live scanning and optional All Files Access to browse device PDFs locally. Every feature runs 100% offline on your device.</string>
+    <string name="permissions_privacy_summary" formatted="false">ScanKaro uses Camera permission for live scanning and Android\'s system file picker to import PDFs locally. Every feature runs 100% offline on your device.</string>
     <string name="permissions_open_app_info">Open System App Permissions</string>
 
     <!-- PIN Lock Security -->
@@ -468,11 +468,11 @@
     <string name="device_files_search_hint">Search device PDFs…</string>
     <string name="device_files_scanning">Scanning storage for PDF files…</string>
     <string name="device_files_empty">No PDF files found in Downloads or Documents yet.</string>
-    <string name="file_access_prompt_title">Allow All Files Access</string>
-    <string name="file_access_prompt_desc">Grant file access so ScanKaro can directly discover, import, merge, compress, and edit PDFs saved by WhatsApp, browsers, and other apps — 100% offline.</string>
-    <string name="file_access_grant_cta">Grant All Files Access</string>
+    <string name="file_access_prompt_title">Browse Device PDFs</string>
+    <string name="file_access_prompt_desc" formatted="false">Discover shared PDFs from Downloads and Documents or open Android\'s system file picker to import any PDF — 100% offline.</string>
+    <string name="file_access_grant_cta">Open File Settings</string>
     <string name="file_access_system_picker_cta">Browse via System Picker</string>
-    <string name="settings_file_access_row">All Files Access</string>
+    <string name="settings_file_access_row">Local File Access</string>
     <string name="file_access_status_granted">Granted</string>
     <string name="file_access_status_not_granted">Not enabled</string>
     <string name="action_refresh">Refresh</string>
@@ -601,5 +601,30 @@
     <string name="filter_preset_eco">Eco</string>
     <string name="filter_preset_color_pop">Color</string>
     <string name="filter_preset_grayscale">Gray</string>
+
+    <!-- v0.0.6 Tool Pickers, Security, Viewer & Camera Stability -->
+    <string name="tool_picker_import_from_files">Import from File Manager</string>
+    <string name="tool_picker_device_pdfs">Device PDFs</string>
+    <string name="tool_picker_scan_now">Scan Now</string>
+    <string name="tool_picker_in_app_section">In-App Scanned Documents (%1$d)</string>
+    <string name="pin_unlock_doc_subtitle">Enter your 4-digit PIN to access this locked document</string>
+    <string name="pin_incorrect_error">Incorrect PIN. Try again.</string>
+    <string name="pin_lockout_error">Too many incorrect attempts. Try again in %1$ds.</string>
+    <string name="security_verify_pin_title">Verify Current PIN</string>
+    <string name="security_verify_pin_subtitle">Enter your current 4-digit PIN to continue</string>
+    <string name="files_grid_meta">%1$s • %2$dp</string>
+    <string name="filter_this_week">This Week</string>
+    <string name="scan_hd_badge">HD</string>
+    <string name="scan_hint_extract_text">Capture page to extract editable Hindi &amp; English text</string>
+    <string name="scan_open_app_settings">Open App Settings</string>
+    <string name="scan_retry_camera">Retry Camera</string>
+    <string name="editor_watermark_default">CONFIDENTIAL</string>
+    <string name="viewer_page_number_label">Page %1$d</string>
+    <string name="viewer_unsaved_title">Unsaved Changes</string>
+    <string name="viewer_unsaved_message">You have unsaved edits in this document. Save before leaving?</string>
+    <string name="viewer_action_discard">Discard</string>
+    <string name="viewer_doc_not_found_title">Document Not Found</string>
+    <string name="viewer_doc_not_found_subtitle">This document may have been deleted or moved.</string>
+    <string name="export_page_range_invalid">Enter a valid page range between 1 and %1$d</string>
 </resources>
 

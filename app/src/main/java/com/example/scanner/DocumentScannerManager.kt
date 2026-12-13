@@ -112,6 +112,8 @@ class DocumentScannerManager @Inject constructor(
                     .build()
                 moduleInstall.installModules(request).await()
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             // Best-effort warm-up; getStartScanIntent will still attempt on-demand install.
         }

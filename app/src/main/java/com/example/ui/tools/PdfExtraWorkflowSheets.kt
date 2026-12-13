@@ -1,10 +1,8 @@
 package com.example.ui.tools
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,10 +71,11 @@ fun SplitPdfSheet(
     onConfirmSplit: (groupsOneBased: List<List<Int>>, baseTitle: String) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val docId = document.document.id
     val totalPages = document.orderedPages.size.coerceAtLeast(1)
-    var splitByChunk by remember { mutableStateOf(true) }
-    var chunkSize by remember { mutableIntStateOf(if (totalPages > 2) 2 else 1) }
-    var rangeSpec by remember {
+    var splitByChunk by remember(docId) { mutableStateOf(true) }
+    var chunkSize by remember(docId) { mutableIntStateOf(if (totalPages > 2) 2 else 1) }
+    var rangeSpec by remember(docId, totalPages) {
         mutableStateOf(
             if (totalPages >= 2) "1-${totalPages / 2}, ${totalPages / 2 + 1}-$totalPages" else "1"
         )
@@ -211,8 +210,9 @@ fun RemovePagesSheet(
     onConfirmRemove: (Set<Long>) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    val pages = document.orderedPages
-    var selectedToRemove by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val docId = document.document.id
+    val pages = remember(docId, document.pages) { document.orderedPages }
+    var selectedToRemove by remember(docId) { mutableStateOf<Set<Long>>(emptySet()) }
     val canConfirm = selectedToRemove.isNotEmpty() && selectedToRemove.size < pages.size
 
     ModalBottomSheet(
@@ -313,10 +313,11 @@ fun RotatePdfSheet(
     onConfirmRotate: (selectedPageIds: Set<Long>, degrees: Int) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    val pages = document.orderedPages
-    var degrees by remember { mutableIntStateOf(90) }
-    var applyAll by remember { mutableStateOf(true) }
-    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val docId = document.document.id
+    val pages = remember(docId, document.pages) { document.orderedPages }
+    var degrees by remember(docId) { mutableIntStateOf(90) }
+    var applyAll by remember(docId) { mutableStateOf(true) }
+    var selectedIds by remember(docId) { mutableStateOf<Set<Long>>(emptySet()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -427,8 +428,9 @@ fun AddPageNumbersSheet(
     onConfirm: (PageNumberPosition, PageNumberStyle) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    var position by remember { mutableStateOf(PageNumberPosition.BOTTOM_CENTER) }
-    var style by remember { mutableStateOf(PageNumberStyle.OF_TOTAL) }
+    val docId = document.document.id
+    var position by remember(docId) { mutableStateOf(PageNumberPosition.BOTTOM_CENTER) }
+    var style by remember(docId) { mutableStateOf(PageNumberStyle.OF_TOTAL) }
     val previewLabel = PdfToolsEngine.formatPageNumberLabel(1, document.orderedPages.size.coerceAtLeast(1), style)
 
     ModalBottomSheet(
@@ -485,7 +487,7 @@ fun AddPageNumbersSheet(
                 FilterChip(
                     selected = style == PageNumberStyle.PAGE_PREFIX,
                     onClick = { style = PageNumberStyle.PAGE_PREFIX },
-                    label = { Text("Page 1") }
+                    label = { Text(stringResource(R.string.page_number_label, 1)) }
                 )
                 FilterChip(
                     selected = style == PageNumberStyle.OF_TOTAL,

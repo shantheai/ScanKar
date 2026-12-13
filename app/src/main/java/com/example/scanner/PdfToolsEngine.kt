@@ -12,7 +12,6 @@ import android.graphics.Typeface
 import com.example.data.model.PageNumberPosition
 import com.example.data.model.PageNumberStyle
 import java.io.File
-import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -95,7 +94,9 @@ class PdfToolsEngine @Inject constructor(
             canvas.drawRoundRect(rect, radius, radius, borderPaint)
             canvas.drawText(label, left + padH, top + padV - fm.ascent, textPaint)
 
-            saveBitmapAtomically(mutable, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             mutable.recycle()
         }
@@ -107,8 +108,9 @@ class PdfToolsEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val src = decodeMutableBitmap(sourceFile) ?: return false
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        var out: Bitmap? = null
         return try {
+            out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
             val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
             val contrast = 1.28f
             val translate = (-0.5f * contrast + 0.5f) * 255f + 12f
@@ -127,10 +129,12 @@ class PdfToolsEngine @Inject constructor(
                 colorFilter = ColorMatrixColorFilter(grayMatrix)
             }
             canvas.drawBitmap(src, 0f, 0f, paint)
-            saveBitmapAtomically(out, targetFile, quality = 90)
+            ImageProcessor.writeBitmapAtomically(out, targetFile, quality = 90)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             src.recycle()
-            out.recycle()
+            out?.recycle()
         }
     }
 
@@ -141,8 +145,9 @@ class PdfToolsEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val src = decodeMutableBitmap(sourceFile) ?: return false
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        var out: Bitmap? = null
         return try {
+            out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
             val contrast = if (isSlides) 1.22f else 1.32f
             val brightness = if (isSlides) 10f else 18f
             val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
@@ -162,10 +167,12 @@ class PdfToolsEngine @Inject constructor(
                 colorFilter = ColorMatrixColorFilter(matrix)
             }
             canvas.drawBitmap(src, 0f, 0f, paint)
-            saveBitmapAtomically(out, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(out, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             src.recycle()
-            out.recycle()
+            out?.recycle()
         }
     }
 
@@ -174,16 +181,33 @@ class PdfToolsEngine @Inject constructor(
         targetFile: File,
         degrees: Int
     ): Boolean {
+        if (!sourceFile.exists()) return false
         val normalized = ((degrees % 360) + 360) % 360
-        if (normalized == 0 || !sourceFile.exists()) return sourceFile.exists()
+        if (normalized == 0) {
+            return if (sourceFile.canonicalPath == targetFile.canonicalPath) {
+                true
+            } else {
+                try {
+                    targetFile.parentFile?.mkdirs()
+                    val temp = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+                    sourceFile.copyTo(temp, overwrite = true)
+                    ImageProcessor.replaceFileAtomically(temp, targetFile)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
         val src = decodeMutableBitmap(sourceFile) ?: return false
-        val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
-        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        var rotated: Bitmap? = null
         return try {
-            saveBitmapAtomically(rotated, targetFile, quality = 92)
+            val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
+            rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            ImageProcessor.writeBitmapAtomically(rotated, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             src.recycle()
-            if (rotated !== src) rotated.recycle()
+            if (rotated != null && rotated !== src) rotated.recycle()
         }
     }
 
@@ -191,35 +215,20 @@ class PdfToolsEngine @Inject constructor(
         val sampled = imageProcessor.decodeSampledBitmap(
             file = file,
             reqWidth = ImageProcessor.MAX_EDIT_DIMENSION_PX,
-            reqHeight = ImageProcessor.MAX_EDIT_DIMENSION_PX
+            reqHeight = ImageProcessor.MAX_EDIT_DIMENSION_PX,
+            preferredConfig = Bitmap.Config.ARGB_8888
         ) ?: return null
         return if (sampled.isMutable && sampled.config == Bitmap.Config.ARGB_8888) {
             sampled
         } else {
-            val copy = sampled.copy(Bitmap.Config.ARGB_8888, true)
-            sampled.recycle()
-            copy
-        }
-    }
-
-    private fun saveBitmapAtomically(bitmap: Bitmap, targetFile: File, quality: Int): Boolean {
-        targetFile.parentFile?.mkdirs()
-        val temp = File(targetFile.parentFile, "${targetFile.name}.pdftool.tmp")
-        return try {
-            FileOutputStream(temp).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            try {
+                val copy = sampled.copy(Bitmap.Config.ARGB_8888, true)
+                sampled.recycle()
+                copy
+            } catch (_: OutOfMemoryError) {
+                sampled.recycle()
+                null
             }
-            if (targetFile.exists()) targetFile.delete()
-            if (temp.renameTo(targetFile)) {
-                true
-            } else {
-                temp.copyTo(targetFile, overwrite = true)
-                temp.delete()
-                true
-            }
-        } catch (_: Exception) {
-            temp.delete()
-            false
         }
     }
 
@@ -231,6 +240,8 @@ class PdfToolsEngine @Inject constructor(
 
         /**
          * Parses range expressions like "1-3, 4-5, 6" into validated 1-based page index groups.
+         * Completely out-of-bounds ranges (e.g. "5-8" on a 3-page document) are rejected rather
+         * than silently clamped onto the last page.
          */
         fun parseSplitRanges(spec: String, totalPages: Int): List<List<Int>> {
             if (totalPages <= 0 || spec.isBlank()) return emptyList()
@@ -240,8 +251,14 @@ class PdfToolsEngine @Inject constructor(
                 if (seg.contains('-')) {
                     val parts = seg.split('-').map { it.trim().toIntOrNull() }
                     if (parts.size == 2 && parts[0] != null && parts[1] != null) {
-                        val start = minOf(parts[0]!!, parts[1]!!).coerceIn(1, totalPages)
-                        val end = maxOf(parts[0]!!, parts[1]!!).coerceIn(1, totalPages)
+                        val rawLow = minOf(parts[0]!!, parts[1]!!)
+                        val rawHigh = maxOf(parts[0]!!, parts[1]!!)
+                        // Reject ranges completely outside 1..totalPages
+                        if (rawLow > totalPages || rawHigh < 1) {
+                            continue
+                        }
+                        val start = rawLow.coerceIn(1, totalPages)
+                        val end = rawHigh.coerceIn(1, totalPages)
                         groups.add((start..end).toList())
                     }
                 } else {

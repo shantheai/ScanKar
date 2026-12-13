@@ -13,6 +13,8 @@ import com.example.data.model.ScannerCleanupMode
 import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.SettingsRepository
+import com.example.data.security.AppLockSessionManager
+import com.example.data.security.AppPinVerifyResult
 import com.example.data.security.OrganizationUnlockManager
 import com.example.data.security.OrganizationUnlockResult
 import com.example.data.security.PinLockManager
@@ -50,7 +52,8 @@ class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val documentRepository: DocumentRepository,
     private val organizationUnlockManager: OrganizationUnlockManager,
-    private val pinLockManager: PinLockManager
+    private val pinLockManager: PinLockManager,
+    private val appLockSessionManager: AppLockSessionManager
 ) : ViewModel() {
 
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L))
@@ -168,23 +171,26 @@ class SettingsViewModel @Inject constructor(
         val creds = pinLockManager.createCredentials(pin) ?: return false
         viewModelScope.launch {
             settingsRepository.savePinCredentials(creds.hash, creds.salt)
+            settingsRepository.resetPinAttempts()
+            appLockSessionManager.unlockSession()
         }
         return true
     }
 
-    fun verifyCurrentPin(pin: String): Boolean {
-        val s = uiState.value.settings
-        return pinLockManager.verifyPin(pin, s.pinHash, s.pinSalt)
+    suspend fun verifyCurrentPinWithLockout(pin: String): AppPinVerifyResult {
+        return appLockSessionManager.verifyPin(pin)
     }
 
     fun removePin() {
         viewModelScope.launch {
             settingsRepository.clearPinCredentials()
+            settingsRepository.resetPinAttempts()
         }
     }
 
     fun setAppLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
+            if (enabled) appLockSessionManager.unlockSession()
             settingsRepository.setAppLockEnabled(enabled)
         }
     }

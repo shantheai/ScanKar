@@ -1,6 +1,8 @@
 package com.example.ui.home
 
 import android.net.Uri
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.FolderEntity
@@ -24,6 +26,7 @@ import com.example.scanner.ExportFileResult
 import com.example.scanner.PlayServicesStatus
 import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -34,15 +37,16 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class HomeUiState(
+    val homeSearchQuery: String = "",
     val searchQuery: String = "",
     val selectedFolderId: Long? = null,
     val activeFilter: LibraryFilter = LibraryFilter.ALL,
@@ -88,6 +92,7 @@ class HomeViewModel @Inject constructor(
     private val barcodeScannerEngine: BarcodeScannerEngine
 ) : ViewModel() {
 
+    private val _homeSearchQuery = MutableStateFlow("")
     private val _searchQuery = MutableStateFlow("")
     private val _selectedFolderId = MutableStateFlow<Long?>(null)
     private val _activeFilter = MutableStateFlow(LibraryFilter.ALL)
@@ -98,7 +103,7 @@ class HomeViewModel @Inject constructor(
     private val _isScanningBarcode = MutableStateFlow(false)
     private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
 
-    private val _events = MutableSharedFlow<HomeEvent>()
+    private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
     private var pendingDeleteJobs = mutableMapOf<Long, Job>()
@@ -109,10 +114,12 @@ class HomeViewModel @Inject constructor(
         initialValue = AppSettings()
     )
 
-    private val debouncedQuery = _searchQuery.debounce(150L)
+    private val debouncedFilesQuery = _searchQuery.debounce(150L)
+    private val debouncedHomeQuery = _homeSearchQuery.debounce(150L)
 
+    // Files tab query (respects folder + filter + sort)
     private val rawDocumentsFlow = combine(
-        debouncedQuery,
+        debouncedFilesQuery,
         _selectedFolderId
     ) { query, folderId ->
         query to folderId
@@ -120,7 +127,10 @@ class HomeViewModel @Inject constructor(
         documentRepository.observeDocuments(query = query, folderId = folderId)
     }
 
-    private val allDocumentsFlow = documentRepository.observeDocuments(query = "", folderId = null)
+    // Home tab search (decoupled from Files tab folder & filter selections)
+    private val homeRecentsFlow = debouncedHomeQuery.flatMapLatest { query ->
+        documentRepository.observeDocuments(query = query, folderId = null)
+    }
 
     private val filterAndSortFlow = combine(
         rawDocumentsFlow,
@@ -144,14 +154,21 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private val baseStateFlow = combine(
+    private val queryAndFolderFlow = combine(
+        _homeSearchQuery,
         _searchQuery,
         _selectedFolderId,
         _activeFilter,
-        _sortOrder,
+        _sortOrder
+    ) { homeQuery, filesQuery, folderId, filter, sort ->
+        QueryState(homeQuery, filesQuery, folderId, filter, sort)
+    }
+
+    private val baseStateFlow = combine(
+        queryAndFolderFlow,
         documentRepository.observeFolders()
-    ) { query, folderId, filter, sort, folders ->
-        BaseState(query, folderId, filter, sort, folders)
+    ) { q, folders ->
+        BaseState(q.homeQuery, q.filesQuery, q.folderId, q.filter, q.sort, folders)
     }
 
     private val auxStateFlow = combine(
@@ -167,17 +184,16 @@ class HomeViewModel @Inject constructor(
     val uiState: StateFlow<HomeUiState> = combine(
         baseStateFlow,
         filterAndSortFlow,
-        allDocumentsFlow,
+        homeRecentsFlow,
         _pendingDeleteIds,
         auxStateFlow
-    ) { base, filteredDocs, allDocs, hiddenIds, aux ->
-        val recent = if (base.query.isNotBlank()) {
-            filteredDocs.take(8)
-        } else {
-            allDocs.filter { it.document.id !in hiddenIds }.take(8)
-        }
+    ) { base, filteredDocs, homeDocs, hiddenIds, aux ->
+        val recent = homeDocs
+            .filter { it.document.id !in hiddenIds }
+            .take(8)
         HomeUiState(
-            searchQuery = base.query,
+            homeSearchQuery = base.homeQuery,
+            searchQuery = base.filesQuery,
             selectedFolderId = base.folderId,
             activeFilter = base.filter,
             sortOrder = base.sort,
@@ -207,6 +223,10 @@ class HomeViewModel @Inject constructor(
 
     fun hasSufficientRamForScanner(): Boolean = scannerManager.hasSufficientRamForScanner()
 
+    fun onHomeSearchQueryChange(query: String) {
+        _homeSearchQuery.value = query
+    }
+
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
     }
@@ -226,7 +246,7 @@ class HomeViewModel @Inject constructor(
 
     fun toggleLightDarkTheme() {
         viewModelScope.launch {
-            val current = settingsFlow.value.themeMode
+            val current = settingsRepository.settingsFlow.first().themeMode
             val next = if (current == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
             settingsRepository.setThemeMode(next)
         }
@@ -234,7 +254,7 @@ class HomeViewModel @Inject constructor(
 
     fun toggleFilesViewMode() {
         viewModelScope.launch {
-            val current = settingsFlow.value.filesViewMode
+            val current = settingsRepository.settingsFlow.first().filesViewMode
             val next = if (current == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
             settingsRepository.setFilesViewMode(next)
         }
@@ -242,7 +262,14 @@ class HomeViewModel @Inject constructor(
 
     fun setAppLanguage(language: AppLanguage) {
         viewModelScope.launch {
+            // Persist to DataStore BEFORE applying AppCompat locale change to avoid race on recreate
             settingsRepository.setAppLanguage(language)
+            val locales = when (language) {
+                AppLanguage.SYSTEM -> LocaleListCompat.getEmptyLocaleList()
+                AppLanguage.ENGLISH -> LocaleListCompat.forLanguageTags("en")
+                AppLanguage.HINDI -> LocaleListCompat.forLanguageTags("hi")
+            }
+            AppCompatDelegate.setApplicationLocales(locales)
         }
     }
 
@@ -296,22 +323,6 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun exportSelectedDocumentPdf() {
-        val firstId = _selectedIds.value.firstOrNull() ?: return
-        viewModelScope.launch {
-            val result = documentRepository.exportPdfToDownloads(firstId)
-            clearSelection()
-            if (result != null) {
-                _events.emit(HomeEvent.ExportReady(result))
-            } else {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.EXPORT_FAILED))
-            }
-        }
-    }
-
-    /**
-     * Soft-hides a swiped document immediately and permanently deletes after Undo window unless cancelled.
-     */
     fun scheduleSwipeDelete(documentId: Long, title: String) {
         _pendingDeleteIds.value = _pendingDeleteIds.value + documentId
         pendingDeleteJobs[documentId]?.cancel()
@@ -335,7 +346,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             _isImportingScan.value = true
             try {
-                val settings = settingsFlow.value
+                val settings = settingsRepository.settingsFlow.first()
                 val docId = documentRepository.importScanResult(
                     pageUris = payload.pageUris,
                     pdfUri = payload.pdfUri,
@@ -349,6 +360,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
             } finally {
@@ -359,20 +372,22 @@ class HomeViewModel @Inject constructor(
 
     fun importGalleryUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        val maxPages = settingsFlow.value.scanPageLimit
-        importScannedPayload(
-            ScannedPayload(
-                pageUris = uris.take(maxPages),
-                pdfUri = null
+        viewModelScope.launch {
+            val maxPages = settingsRepository.settingsFlow.first().scanPageLimit
+            importScannedPayload(
+                ScannedPayload(
+                    pageUris = uris.take(maxPages),
+                    pdfUri = null
+                )
             )
-        )
+        }
     }
 
     fun createIdCardDocument(frontUri: Uri, backUri: Uri, title: String?) {
         viewModelScope.launch {
             _isImportingScan.value = true
             try {
-                val settings = settingsFlow.value
+                val settings = settingsRepository.settingsFlow.first()
                 val docId = documentRepository.createIdCardDocument(
                     frontUri = frontUri,
                     backUri = backUri,
@@ -385,6 +400,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
             } finally {
@@ -403,6 +420,10 @@ class HomeViewModel @Inject constructor(
                 } else {
                     _barcodeResults.value = detections
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
             } finally {
                 _isScanningBarcode.value = false
             }
@@ -438,14 +459,25 @@ class HomeViewModel @Inject constructor(
                         table = analysis.table
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Non-fatal background enrichment; user can always re-run OCR in the Studio.
             }
         }
     }
 
+    private data class QueryState(
+        val homeQuery: String,
+        val filesQuery: String,
+        val folderId: Long?,
+        val filter: LibraryFilter,
+        val sort: LibrarySort
+    )
+
     private data class BaseState(
-        val query: String,
+        val homeQuery: String,
+        val filesQuery: String,
         val folderId: Long?,
         val filter: LibraryFilter,
         val sort: LibrarySort,

@@ -67,6 +67,7 @@ import com.example.R
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ScanKaroToolId
+import com.example.ui.library.FilesSelectionBar
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import java.io.File
@@ -85,6 +86,12 @@ fun HomeTabContent(
     onOpenPdfTools: () -> Unit,
     onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
+    onClearSelection: () -> Unit,
+    onRequestMergeSelected: () -> Unit,
+    onRequestMoveSelected: () -> Unit,
+    onToggleLockSelected: () -> Unit,
+    onExportSelected: () -> Unit,
+    onRequestDeleteSelected: () -> Unit,
     onShareDocument: (DocumentWithDetails) -> Unit,
     onConvertToWord: (DocumentWithDetails) -> Unit,
     onViewAllLibrary: () -> Unit
@@ -178,33 +185,45 @@ fun HomeTabContent(
         ),
         verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
     ) {
-        // Top Search Bar + Theme Toggle
+        // Top Search Bar + Theme Toggle (or Selection Action Bar when selecting from Home)
         item(key = "home_top_bar") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                CompactSearchPill(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    placeholder = stringResource(R.string.search_short_hint),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_search_bar")
+            if (uiState.isSelectionMode) {
+                FilesSelectionBar(
+                    selectedCount = uiState.selectedDocumentIds.size,
+                    onClear = onClearSelection,
+                    onMerge = onRequestMergeSelected,
+                    onMove = onRequestMoveSelected,
+                    onLock = onToggleLockSelected,
+                    onExport = onExportSelected,
+                    onDelete = onRequestDeleteSelected
                 )
-
-                IconButton(
-                    onClick = onToggleTheme,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("home_theme_toggle")
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = stringResource(R.string.cd_toggle_theme),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    CompactSearchPill(
+                        query = uiState.homeSearchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        placeholder = stringResource(R.string.search_short_hint),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_search_bar")
                     )
+
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("home_theme_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = stringResource(R.string.cd_toggle_theme),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -286,9 +305,12 @@ fun HomeTabContent(
                 val isSelected = item.document.id in uiState.selectedDocumentIds
                 RecentDocumentCard(
                     item = item,
-                    showInlineActions = index == 0,
+                    showInlineActions = index == 0 && !uiState.isSelectionMode,
                     isSelected = isSelected,
-                    onClick = { onOpenDocument(item) },
+                    onClick = {
+                        if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                        else onOpenDocument(item)
+                    },
                     onToggleSelect = { onToggleSelect(item.document.id) },
                     onShare = { onShareDocument(item) },
                     onToWord = { onConvertToWord(item) },
@@ -457,40 +479,31 @@ private fun RecentDocumentCard(
                     modifier = Modifier
                         .size(width = 58.dp, height = 74.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(ext.surfaceAlt),
+                        .background(if (doc.isLocked) ext.badgeTealBg else ext.surfaceAlt),
                     contentAlignment = Alignment.Center
                 ) {
-                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-                    if (thumb != null) {
-                        AsyncImage(
-                            model = thumb,
-                            contentDescription = doc.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
+                    if (doc.isLocked) {
                         Icon(
-                            imageVector = Icons.Default.Description,
-                            contentDescription = null,
-                            tint = ext.textMuted,
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = stringResource(R.string.cd_locked_document),
+                            tint = ext.badgeTealFg,
                             modifier = Modifier.size(26.dp)
                         )
-                    }
-                    if (doc.isLocked) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.85f)),
-                            contentAlignment = Alignment.Center
-                        ) {
+                    } else {
+                        val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                        if (thumb != null) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = doc.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
                             Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = stringResource(R.string.cd_locked_document),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
+                                imageVector = Icons.Default.Description,
+                                contentDescription = null,
+                                tint = ext.textMuted,
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }

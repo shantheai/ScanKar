@@ -1,18 +1,17 @@
 package com.example.data.storage
 
-import android.Manifest
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
-import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,140 +20,122 @@ data class DevicePdfItem(
     val name: String,
     val sourceLabel: String,
     val sizeBytes: Long,
-    val lastModified: Long
+    val lastModified: Long,
+    val contentUri: Uri? = null
 )
 
 /**
- * Manages All Files Access permission checks and offline scanning of PDF files across device
- * storage (Downloads, Documents, WhatsApp Documents, Telegram Documents, and shared folders).
+ * Play-policy-compliant offline PDF discovery backed by MediaStore.Files (sorted by
+ * DATE_MODIFIED DESC) and Android's Storage Access Framework (OpenDocument) without requiring
+ * MANAGE_EXTERNAL_STORAGE.
  */
 @Singleton
 class DevicePdfManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-
-    fun hasFileAccess(): Boolean = hasAllFilesAccess(context)
+    /**
+     * MediaStore + SAF are always available without requiring broad MANAGE_EXTERNAL_STORAGE.
+     */
+    fun hasFileAccess(): Boolean = true
 
     suspend fun scanDevicePdfs(maxResults: Int = MAX_SCAN_RESULTS): List<DevicePdfItem> =
         withContext(Dispatchers.IO) {
-            if (!hasAllFilesAccess(context)) return@withContext emptyList()
-
-            val seenCanonical = HashSet<String>()
             val results = mutableListOf<DevicePdfItem>()
-            val extRoot = Environment.getExternalStorageDirectory()
-
-            val candidateRoots = buildList {
-                add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
-                add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
-                if (extRoot != null) {
-                    add(File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"))
-                    add(File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents"))
-                    add(File(extRoot, "WhatsApp/Media/WhatsApp Documents"))
-                    add(File(extRoot, "Telegram/Telegram Documents"))
-                    add(File(extRoot, "ScanKaro"))
-                    add(extRoot)
-                }
-            }.filter { it != null && it.exists() && it.isDirectory }
-
-            for (root in candidateRoots) {
-                if (results.size >= maxResults) break
-                val depthLimit = if (root == extRoot) 2 else MAX_SCAN_DEPTH
-                walkDirectoryForPdfs(
-                    dir = root,
-                    currentDepth = 0,
-                    maxDepth = depthLimit,
-                    seenCanonical = seenCanonical,
-                    out = results,
-                    maxResults = maxResults
-                )
+            val seenKeys = HashSet<String>()
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.Files.getContentUri("external")
             }
 
-            results.sortByDescending { it.lastModified }
+            val projection = buildList {
+                add(MediaStore.Files.FileColumns._ID)
+                add(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                add(MediaStore.Files.FileColumns.SIZE)
+                add(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    add(MediaStore.Files.FileColumns.DATA)
+                }
+            }.toTypedArray()
+
+            val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} = ? OR LOWER(${MediaStore.Files.FileColumns.DISPLAY_NAME}) LIKE ?"
+            val selectionArgs = arrayOf("application/pdf", "%.pdf")
+            val sortOrder = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+
+            try {
+                context.contentResolver.query(
+                    collection,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                    val modifiedCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                    val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                    }
+
+                    while (cursor.moveToNext() && results.size < maxResults) {
+                        currentCoroutineContext().ensureActive()
+                        if (idCol < 0 || nameCol < 0) continue
+
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol)?.trim().orEmpty()
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                        val modifiedSec = if (modifiedCol >= 0) cursor.getLong(modifiedCol) else 0L
+                        val relOrFullPath = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
+
+                        if (!isCandidatePdfFile(name, size)) continue
+                        val uri = ContentUris.withAppendedId(collection, id)
+                        val dedupKey = "${relOrFullPath.lowercase()}/$name/$size"
+                        if (!seenKeys.add(dedupKey)) continue
+
+                        val combinedPath = if (relOrFullPath.isNotBlank()) {
+                            "${relOrFullPath.trimEnd('/')}/$name"
+                        } else {
+                            name
+                        }
+
+                        results.add(
+                            DevicePdfItem(
+                                filePath = combinedPath,
+                                name = name,
+                                sourceLabel = classifySourceLabel(combinedPath),
+                                sizeBytes = size,
+                                lastModified = modifiedSec * 1000L,
+                                contentUri = uri
+                            )
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Gracefully return any items found; user can always pick any file via SAF OpenDocument.
+            }
+
             results
         }
 
-    private fun walkDirectoryForPdfs(
-        dir: File,
-        currentDepth: Int,
-        maxDepth: Int,
-        seenCanonical: MutableSet<String>,
-        out: MutableList<DevicePdfItem>,
-        maxResults: Int
-    ) {
-        if (currentDepth > maxDepth || out.size >= maxResults) return
-        val dirName = dir.name
-        if (currentDepth > 0 && shouldSkipDirectory(dirName, dir.absolutePath)) return
-
-        val children = try {
-            dir.listFiles()
-        } catch (_: Exception) {
-            null
-        } ?: return
-
-        for (child in children) {
-            if (out.size >= maxResults) break
-            if (child.isDirectory) {
-                walkDirectoryForPdfs(
-                    dir = child,
-                    currentDepth = currentDepth + 1,
-                    maxDepth = maxDepth,
-                    seenCanonical = seenCanonical,
-                    out = out,
-                    maxResults = maxResults
-                )
-            } else if (child.isFile && isCandidatePdfFile(child.name, child.length())) {
-                val canonical = try {
-                    child.canonicalPath
-                } catch (_: Exception) {
-                    child.absolutePath
-                }
-                if (seenCanonical.add(canonical)) {
-                    out.add(
-                        DevicePdfItem(
-                            filePath = child.absolutePath,
-                            name = child.name,
-                            sourceLabel = classifySourceLabel(child.absolutePath),
-                            sizeBytes = child.length(),
-                            lastModified = child.lastModified()
-                        )
-                    )
-                }
-            }
-        }
-    }
-
     companion object {
-        private const val MAX_SCAN_DEPTH = 4
         private const val MAX_SCAN_RESULTS = 250
 
-        fun hasAllFilesAccess(context: Context): Boolean {
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
-            } else {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                ) == PackageManager.PERMISSION_GRANTED
-            }
-        }
+        fun hasAllFilesAccess(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = true
 
         fun buildAllFilesAccessIntent(context: Context): Intent {
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val appSpecific = Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:${context.packageName}")
-                )
-                if (appSpecific.resolveActivity(context.packageManager) != null) {
-                    appSpecific
-                } else {
-                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                }
-            } else {
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${context.packageName}")
-                )
-            }
+            return Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
         }
 
         fun isCandidatePdfFile(name: String, sizeBytes: Long): Boolean {
@@ -179,9 +160,9 @@ class DevicePdfManager @Inject constructor(
             return when {
                 lower.contains("whatsapp") -> "WhatsApp"
                 lower.contains("telegram") -> "Telegram"
-                lower.contains("/download") -> "Downloads"
-                lower.contains("/documents") -> "Documents"
-                lower.contains("/scankaro") -> "ScanKaro"
+                lower.contains("download") -> "Downloads"
+                lower.contains("documents") -> "Documents"
+                lower.contains("scankaro") -> "ScanKaro"
                 else -> "Device"
             }
         }

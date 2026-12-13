@@ -2,10 +2,13 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppLanguage
@@ -14,14 +17,18 @@ import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
 import com.example.data.model.ScannerCleanupMode
+import com.example.data.security.PinLockManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.scanKaroDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "scankaro_settings"
+    name = "scankaro_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 data class AppSettings(
@@ -39,6 +46,8 @@ data class AppSettings(
     val pinHash: String = "",
     val pinSalt: String = "",
     val appLockEnabled: Boolean = false,
+    val failedPinAttempts: Int = 0,
+    val pinLockoutUntilMs: Long = 0L,
     val defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
     val defaultSearchablePdf: Boolean = true,
     val filesViewMode: FilesViewMode = FilesViewMode.LIST
@@ -71,33 +80,45 @@ class SettingsRepository @Inject constructor(
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val FAILED_PIN_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
+        val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val DEFAULT_PDF_QUALITY = stringPreferencesKey("default_pdf_quality")
         val DEFAULT_SEARCHABLE_PDF = booleanPreferencesKey("default_searchable_pdf")
         val FILES_VIEW_MODE = stringPreferencesKey("files_view_mode")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.scanKaroDataStore.data.map { prefs ->
-        AppSettings(
-            appLanguage = AppLanguage.fromTag(prefs[Keys.APP_LANGUAGE]),
-            defaultOcrLanguage = OcrLanguage.fromKey(prefs[Keys.DEFAULT_OCR_LANGUAGE]),
-            scanPageLimit = (prefs[Keys.SCAN_PAGE_LIMIT] ?: AppSettings.DEFAULT_PAGE_LIMIT)
-                .coerceIn(AppSettings.MIN_PAGE_LIMIT, AppSettings.MAX_PAGE_LIMIT),
-            allowGalleryImport = prefs[Keys.ALLOW_GALLERY_IMPORT] ?: true,
-            scannerCleanupMode = ScannerCleanupMode.fromKey(prefs[Keys.SCANNER_CLEANUP_MODE]),
-            themeMode = AppThemeMode.fromKey(prefs[Keys.THEME_MODE]),
-            hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
-            organizationModeEnabled = prefs[Keys.ORG_MODE_ENABLED] ?: false,
-            organizationBoundToken = prefs[Keys.ORG_BOUND_TOKEN] ?: "",
-            organizationLabel = prefs[Keys.ORG_LABEL] ?: "",
-            organizationSupportContact = prefs[Keys.ORG_SUPPORT_CONTACT] ?: "",
-            pinHash = prefs[Keys.PIN_HASH] ?: "",
-            pinSalt = prefs[Keys.PIN_SALT] ?: "",
-            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
-            defaultPdfQuality = PdfQuality.fromKey(prefs[Keys.DEFAULT_PDF_QUALITY]),
-            defaultSearchablePdf = prefs[Keys.DEFAULT_SEARCHABLE_PDF] ?: true,
-            filesViewMode = FilesViewMode.fromKey(prefs[Keys.FILES_VIEW_MODE])
-        )
-    }
+    val settingsFlow: Flow<AppSettings> = context.scanKaroDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            AppSettings(
+                appLanguage = AppLanguage.fromTag(prefs[Keys.APP_LANGUAGE]),
+                defaultOcrLanguage = OcrLanguage.fromKey(prefs[Keys.DEFAULT_OCR_LANGUAGE]),
+                scanPageLimit = (prefs[Keys.SCAN_PAGE_LIMIT] ?: AppSettings.DEFAULT_PAGE_LIMIT)
+                    .coerceIn(AppSettings.MIN_PAGE_LIMIT, AppSettings.MAX_PAGE_LIMIT),
+                allowGalleryImport = prefs[Keys.ALLOW_GALLERY_IMPORT] ?: true,
+                scannerCleanupMode = ScannerCleanupMode.fromKey(prefs[Keys.SCANNER_CLEANUP_MODE]),
+                themeMode = AppThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+                hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
+                organizationModeEnabled = prefs[Keys.ORG_MODE_ENABLED] ?: false,
+                organizationBoundToken = prefs[Keys.ORG_BOUND_TOKEN] ?: "",
+                organizationLabel = prefs[Keys.ORG_LABEL] ?: "",
+                organizationSupportContact = prefs[Keys.ORG_SUPPORT_CONTACT] ?: "",
+                pinHash = prefs[Keys.PIN_HASH] ?: "",
+                pinSalt = prefs[Keys.PIN_SALT] ?: "",
+                appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+                failedPinAttempts = (prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0).coerceAtLeast(0),
+                pinLockoutUntilMs = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
+                defaultPdfQuality = PdfQuality.fromKey(prefs[Keys.DEFAULT_PDF_QUALITY]),
+                defaultSearchablePdf = prefs[Keys.DEFAULT_SEARCHABLE_PDF] ?: true,
+                filesViewMode = FilesViewMode.fromKey(prefs[Keys.FILES_VIEW_MODE])
+            )
+        }
 
     suspend fun setAppLanguage(language: AppLanguage) {
         context.scanKaroDataStore.edit { it[Keys.APP_LANGUAGE] = language.tag }
@@ -144,6 +165,8 @@ class SettingsRepository @Inject constructor(
         context.scanKaroDataStore.edit {
             it[Keys.PIN_HASH] = hash
             it[Keys.PIN_SALT] = salt
+            it[Keys.FAILED_PIN_ATTEMPTS] = 0
+            it[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
         }
     }
 
@@ -152,12 +175,33 @@ class SettingsRepository @Inject constructor(
             it.remove(Keys.PIN_HASH)
             it.remove(Keys.PIN_SALT)
             it[Keys.APP_LOCK_ENABLED] = false
+            it[Keys.FAILED_PIN_ATTEMPTS] = 0
+            it[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
         }
     }
 
     suspend fun setAppLockEnabled(enabled: Boolean) {
         context.scanKaroDataStore.edit {
             it[Keys.APP_LOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun recordFailedPinAttempt(nowMs: Long = System.currentTimeMillis()): Long {
+        var nextLockoutUntil = 0L
+        context.scanKaroDataStore.edit { prefs ->
+            val nextAttempts = (prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0) + 1
+            val durationMs = PinLockManager.computeLockoutDurationMs(nextAttempts)
+            nextLockoutUntil = if (durationMs > 0L) nowMs + durationMs else 0L
+            prefs[Keys.FAILED_PIN_ATTEMPTS] = nextAttempts
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = nextLockoutUntil
+        }
+        return nextLockoutUntil
+    }
+
+    suspend fun resetPinAttempts() {
+        context.scanKaroDataStore.edit { prefs ->
+            prefs[Keys.FAILED_PIN_ATTEMPTS] = 0
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
         }
     }
 

@@ -20,6 +20,12 @@ class PdfToolsEngineTest {
     }
 
     @Test
+    fun parseSplitRanges_ignoresCompletelyOutOfRangeBounds() {
+        val groups = PdfToolsEngine.parseSplitRanges("5-8", totalPages = 3)
+        assertTrue(groups.isEmpty())
+    }
+
+    @Test
     fun splitEveryNPages_chunksEvenlyWithRemainder() {
         val chunks = PdfToolsEngine.splitEveryNPages(totalPages = 5, chunkSize = 2)
         assertEquals(listOf(listOf(1, 2), listOf(3, 4), listOf(5)), chunks)

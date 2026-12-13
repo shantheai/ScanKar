@@ -8,9 +8,9 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +63,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,10 +73,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
-import com.example.data.local.entity.PageEntity
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.PageEditMode
+import com.example.scanner.CanvasCoordinateMath
+import com.example.scanner.ImageProcessor
 import com.example.scanner.NormalizedStroke
 import com.example.ui.theme.ScanKaroTheme
 import java.io.File
@@ -85,16 +92,31 @@ fun PageCanvasEditorDialog(
     onSaveWatermark: (text: String, opacity: Float, angle: Float, tiled: Boolean, allPages: Boolean, pageId: Long) -> Unit,
     onSaveRestorePhoto: (pageId: Long, strength: Float) -> Unit
 ) {
+    val context = LocalContext.current
     val pages = remember(document) { document.orderedPages }
-    val activePage: PageEntity = pages.firstOrNull() ?: run {
-        onDismiss()
-        return
+
+    LaunchedEffect(pages.isEmpty()) {
+        if (pages.isEmpty()) onDismiss()
     }
+    if (pages.isEmpty()) return
+
+    var selectedPageIndex by remember(document.document.id) { mutableIntStateOf(0) }
+    val safeIndex = selectedPageIndex.coerceIn(0, pages.lastIndex)
+    val activePage = pages[safeIndex]
     val ext = ScanKaroTheme.extendedColors
 
-    val completedStrokes = remember { mutableStateListOf<NormalizedStroke>() }
-    var activePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    val completedStrokes = remember(activePage.id) { mutableStateListOf<NormalizedStroke>() }
+    var activePoints by remember(activePage.id) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // Resolve true EXIF-aware bitmap dimensions so strokes map 1:1 with ContentScale.Fit pixels
+    val imageDims = remember(activePage.id, activePage.imagePath, activePage.updatedAt, activePage.imageWidth, activePage.imageHeight) {
+        if (activePage.imageWidth > 0 && activePage.imageHeight > 0) {
+            activePage.imageWidth to activePage.imageHeight
+        } else {
+            ImageProcessor.readImageDimensions(File(activePage.imagePath))
+        }
+    }
 
     // Mode-specific controls
     val signInkColors = remember {
@@ -112,7 +134,8 @@ fun PageCanvasEditorDialog(
     }
 
     // Watermark controls
-    var watermarkText by remember { mutableStateOf("CONFIDENTIAL") }
+    val defaultWatermark = stringResource(R.string.editor_watermark_default)
+    var watermarkText by remember(defaultWatermark) { mutableStateOf(defaultWatermark) }
     var watermarkOpacity by remember { mutableFloatStateOf(0.30f) }
     var watermarkTiled by remember { mutableStateOf(true) }
     var watermarkAllPages by remember { mutableStateOf(true) }
@@ -120,14 +143,6 @@ fun PageCanvasEditorDialog(
     // Restore photo controls
     var restoreStrength by remember { mutableFloatStateOf(0.65f) }
     var showOriginalCompare by remember { mutableStateOf(false) }
-
-    val aspectRatio = remember(activePage) {
-        if (activePage.imageWidth > 0 && activePage.imageHeight > 0) {
-            (activePage.imageWidth.toFloat() / activePage.imageHeight.toFloat()).coerceIn(0.55f, 1.5f)
-        } else {
-            0.72f
-        }
-    }
 
     val titleRes = when (mode) {
         PageEditMode.SIGN -> R.string.tool_sign
@@ -161,6 +176,15 @@ fun PageCanvasEditorDialog(
         } else {
             null
         }
+    }
+
+    val pageImageRequest = remember(activePage.imagePath, activePage.updatedAt) {
+        val cacheKey = "${activePage.imagePath}_${activePage.updatedAt}"
+        ImageRequest.Builder(context)
+            .data(File(activePage.imagePath))
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
+            .build()
     }
 
     Dialog(
@@ -263,7 +287,27 @@ fun PageCanvasEditorDialog(
                     }
                 }
 
-                // Interactive Page Canvas Area
+                // Multi-page selector strip when document has more than 1 page
+                if (pages.size > 1) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(pages, key = { _, page -> page.id }) { idx, _ ->
+                            FilterChip(
+                                selected = idx == safeIndex,
+                                onClick = { selectedPageIndex = idx },
+                                label = { Text(stringResource(R.string.viewer_page_number_label, idx + 1)) },
+                                modifier = Modifier.testTag("page_editor_select_page_${idx + 1}")
+                            )
+                        }
+                    }
+                }
+
+                // Interactive Page Canvas Area (exact ContentScale.Fit coordinate mapping)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -277,28 +321,43 @@ fun PageCanvasEditorDialog(
 
                     Box(
                         modifier = Modifier
-                            .aspectRatio(aspectRatio)
+                            .fillMaxSize()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White)
+                            .background(Color(0xFF14181D))
                             .onSizeChanged { canvasSize = it }
                             .then(
                                 if (drawingEnabled) {
-                                    Modifier.pointerInput(mode, selectedInkIndex, brushFraction, canvasSize) {
+                                    Modifier.pointerInput(
+                                        activePage.id,
+                                        mode,
+                                        selectedInkIndex,
+                                        brushFraction,
+                                        canvasSize,
+                                        imageDims
+                                    ) {
                                         detectDragGestures(
                                             onDragStart = { offset ->
-                                                if (canvasSize.width > 0 && canvasSize.height > 0) {
-                                                    val nx = (offset.x / canvasSize.width).coerceIn(0f, 1f)
-                                                    val ny = (offset.y / canvasSize.height).coerceIn(0f, 1f)
-                                                    activePoints = listOf(nx to ny)
-                                                }
+                                                val mapped = CanvasCoordinateMath.mapTouchToNormalizedImage(
+                                                    touchX = offset.x,
+                                                    touchY = offset.y,
+                                                    containerWidth = canvasSize.width.toFloat(),
+                                                    containerHeight = canvasSize.height.toFloat(),
+                                                    imageWidth = imageDims.first,
+                                                    imageHeight = imageDims.second
+                                                ) ?: return@detectDragGestures
+                                                activePoints = listOf(mapped)
                                             },
                                             onDrag = { change, _ ->
                                                 change.consume()
-                                                if (canvasSize.width > 0 && canvasSize.height > 0) {
-                                                    val nx = (change.position.x / canvasSize.width).coerceIn(0f, 1f)
-                                                    val ny = (change.position.y / canvasSize.height).coerceIn(0f, 1f)
-                                                    activePoints = activePoints + (nx to ny)
-                                                }
+                                                val mapped = CanvasCoordinateMath.mapTouchToNormalizedImage(
+                                                    touchX = change.position.x,
+                                                    touchY = change.position.y,
+                                                    containerWidth = canvasSize.width.toFloat(),
+                                                    containerHeight = canvasSize.height.toFloat(),
+                                                    imageWidth = imageDims.first,
+                                                    imageHeight = imageDims.second
+                                                ) ?: return@detectDragGestures
+                                                activePoints = activePoints + mapped
                                             },
                                             onDragEnd = {
                                                 if (activePoints.isNotEmpty()) {
@@ -324,7 +383,7 @@ fun PageCanvasEditorDialog(
                             )
                     ) {
                         AsyncImage(
-                            model = File(activePage.imagePath),
+                            model = pageImageRequest,
                             contentDescription = document.document.title,
                             contentScale = ContentScale.Fit,
                             colorFilter = restoreColorFilter,
@@ -333,7 +392,14 @@ fun PageCanvasEditorDialog(
 
                         if (drawingEnabled) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val minDim = minOf(size.width, size.height)
+                                val fittedRect = CanvasCoordinateMath.computeFittedRect(
+                                    containerWidth = size.width,
+                                    containerHeight = size.height,
+                                    imageWidth = imageDims.first,
+                                    imageHeight = imageDims.second
+                                )
+                                if (!fittedRect.isValid) return@Canvas
+                                val minDim = minOf(fittedRect.width, fittedRect.height)
                                 val allStrokes = completedStrokes.toList() + if (activePoints.isNotEmpty()) {
                                     listOf(
                                         NormalizedStroke(
@@ -351,16 +417,20 @@ fun PageCanvasEditorDialog(
                                     val drawColor = Color(stroke.colorArgb)
                                     if (stroke.points.size == 1) {
                                         val (nx, ny) = stroke.points.first()
+                                        val (cx, cy) = CanvasCoordinateMath.mapNormalizedToCanvas(
+                                            nx, ny, size.width, size.height, imageDims.first, imageDims.second
+                                        )
                                         drawCircle(
                                             color = drawColor,
                                             radius = strokePx / 2f,
-                                            center = Offset(nx * size.width, ny * size.height)
+                                            center = Offset(cx, cy)
                                         )
                                     } else if (stroke.points.size > 1) {
                                         val path = Path()
                                         stroke.points.forEachIndexed { idx, (nx, ny) ->
-                                            val x = nx * size.width
-                                            val y = ny * size.height
+                                            val (x, y) = CanvasCoordinateMath.mapNormalizedToCanvas(
+                                                nx, ny, size.width, size.height, imageDims.first, imageDims.second
+                                            )
                                             if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                                         }
                                         drawPath(

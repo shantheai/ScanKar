@@ -4,10 +4,12 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.model.BarcodeDetection
 import com.example.data.model.BarcodeKind
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -17,18 +19,33 @@ import javax.inject.Singleton
 
 /**
  * 100% offline on-device QR and barcode detector powered by bundled ML Kit Barcode Scanning.
+ * Supports explicit resource cleanup on memory pressure while lazily re-opening on next scan.
  */
 @Singleton
 class BarcodeScannerEngine @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    private val scanner by lazy { BarcodeScanning.getClient() }
+    private val lock = Any()
+    private var scannerInstance: BarcodeScanner? = null
+
+    private fun getOrCreateScanner(): BarcodeScanner = synchronized(lock) {
+        scannerInstance ?: BarcodeScanning.getClient().also { scannerInstance = it }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            runCatching { scannerInstance?.close() }
+            scannerInstance = null
+        }
+    }
 
     suspend fun scanImageFile(file: File): List<BarcodeDetection> = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext emptyList()
         try {
             val image = InputImage.fromFilePath(context, Uri.fromFile(file))
             scanInputImage(image)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         }
@@ -38,13 +55,15 @@ class BarcodeScannerEngine @Inject constructor(
         try {
             val image = InputImage.fromFilePath(context, uri)
             scanInputImage(image)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         }
     }
 
     private suspend fun scanInputImage(image: InputImage): List<BarcodeDetection> {
-        val results = scanner.process(image).await()
+        val results = getOrCreateScanner().process(image).await()
         return results.mapNotNull { barcode ->
             val raw = barcode.rawValue?.trim().orEmpty()
             val display = barcode.displayValue?.trim().orEmpty().ifBlank { raw }

@@ -28,9 +28,10 @@ object DatabaseModule {
         )
             .addMigrations(
                 ScanKarDatabase.MIGRATION_1_2,
-                ScanKarDatabase.MIGRATION_2_3
+                ScanKarDatabase.MIGRATION_2_3,
+                ScanKarDatabase.MIGRATION_3_4
             )
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addCallback(ScanKarDatabase.FTS_TRIGGER_CALLBACK)
             .build()
     }
 

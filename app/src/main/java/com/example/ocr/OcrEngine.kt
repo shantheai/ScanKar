@@ -2,16 +2,19 @@ package com.example.ocr
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrBox
 import com.example.data.model.OcrLanguage
+import com.example.scanner.ImageProcessor
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -46,9 +49,16 @@ interface TextRecognizerAdapter {
 
 class MlKitTextRecognizerAdapter(
     private val context: Context,
-    private val recognizer: TextRecognizer,
+    private val recognizerFactory: () -> TextRecognizer,
     private val emitConfidence: Boolean
 ) : TextRecognizerAdapter {
+
+    private val lock = Any()
+    private var recognizerInstance: TextRecognizer? = null
+
+    private fun getOrCreateRecognizer(): TextRecognizer = synchronized(lock) {
+        recognizerInstance ?: recognizerFactory().also { recognizerInstance = it }
+    }
 
     override suspend fun recognizePage(imagePath: String): RecognizedPageData = withContext(Dispatchers.IO) {
         val file = File(imagePath)
@@ -56,11 +66,22 @@ class MlKitTextRecognizerAdapter(
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val width = bounds.outWidth.coerceAtLeast(0)
-        val height = bounds.outHeight.coerceAtLeast(0)
+        val rawWidth = bounds.outWidth.coerceAtLeast(0)
+        val rawHeight = bounds.outHeight.coerceAtLeast(0)
+        val orientation = try {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val swaps = ImageProcessor.swapsWidthAndHeight(orientation)
+        val width = if (swaps) rawHeight else rawWidth
+        val height = if (swaps) rawWidth else rawHeight
 
         val inputImage = InputImage.fromFilePath(context, Uri.fromFile(file))
-        val result = recognizer.process(inputImage).await()
+        val result = getOrCreateRecognizer().process(inputImage).await()
 
         val blocks = mutableListOf<OcrBlockData>()
         var blockCounter = 0
@@ -69,8 +90,6 @@ class MlKitTextRecognizerAdapter(
             textBlock.lines.forEach { line ->
                 val lineText = line.text.trim()
                 if (lineText.isNotEmpty()) {
-                    // Emit element-level boxes when a line contains wide horizontal gaps (tables),
-                    // otherwise emit line-level block.
                     val elements = line.elements
                     val splitIntoCells = shouldSplitLineIntoCells(elements.mapNotNull { el ->
                         val b = el.boundingBox ?: return@mapNotNull null
@@ -115,23 +134,26 @@ class MlKitTextRecognizerAdapter(
     }
 
     override fun close() {
-        recognizer.close()
+        synchronized(lock) {
+            runCatching { recognizerInstance?.close() }
+            recognizerInstance = null
+        }
     }
 
     companion object {
         fun createLatin(@ApplicationContext context: Context): TextRecognizerAdapter =
             MlKitTextRecognizerAdapter(
                 context = context,
-                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS),
+                recognizerFactory = { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) },
                 emitConfidence = true
             )
 
         fun createDevanagari(@ApplicationContext context: Context): TextRecognizerAdapter =
             MlKitTextRecognizerAdapter(
                 context = context,
-                recognizer = TextRecognition.getClient(
-                    DevanagariTextRecognizerOptions.Builder().build()
-                ),
+                recognizerFactory = {
+                    TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+                },
                 emitConfidence = false
             )
 
@@ -187,13 +209,19 @@ sealed interface OcrResult {
 
 /**
  * On-device bilingual OCR engine powered by bundled ML Kit Text Recognition v2
- * (Latin + Devanagari).
+ * (Latin + Devanagari), with intelligent Auto-mode fallback when Hindi script causes
+ * low-confidence or fragmented Latin output.
  */
 @Singleton
 class OcrEngine @Inject constructor(
     @LatinRecognizer private val latinRecognizer: TextRecognizerAdapter,
     @DevanagariRecognizer private val devanagariRecognizer: TextRecognizerAdapter
 ) {
+
+    fun close() {
+        runCatching { latinRecognizer.close() }
+        runCatching { devanagariRecognizer.close() }
+    }
 
     suspend fun recognize(
         imagePath: String,
@@ -230,7 +258,10 @@ class OcrEngine @Inject constructor(
                 OcrLanguage.AUTO -> {
                     val latinData = latinRecognizer.recognizePage(imagePath)
                     val latinText = latinData.fullText.trim()
-                    val shouldRetryDevanagari = latinText.isEmpty() || containsDevanagari(latinText)
+                    val shouldRetryDevanagari = latinText.isEmpty() ||
+                        containsDevanagari(latinText) ||
+                        looksLowQualityForAutoLatin(latinText, latinData.blocks)
+
                     if (!shouldRetryDevanagari) {
                         OcrResult.Success(
                             text = latinText,
@@ -242,8 +273,14 @@ class OcrEngine @Inject constructor(
                     } else {
                         val devData = devanagariRecognizer.recognizePage(imagePath)
                         val devText = devData.fullText.trim()
+                        val pickDevanagari = when {
+                            devText.isEmpty() -> false
+                            latinText.isEmpty() -> true
+                            containsDevanagari(devText) -> true
+                            else -> devText.length > latinText.length * 1.2
+                        }
                         when {
-                            devText.isNotEmpty() -> OcrResult.Success(
+                            pickDevanagari -> OcrResult.Success(
                                 text = devText,
                                 resolvedLanguage = OcrLanguage.HINDI,
                                 blocks = devData.blocks,
@@ -262,6 +299,8 @@ class OcrEngine @Inject constructor(
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             OcrResult.Error(e.localizedMessage ?: "OCR failed")
         }
@@ -272,5 +311,24 @@ class OcrEngine @Inject constructor(
 
         fun containsDevanagari(text: String): Boolean =
             text.any { it in DEVANAGARI_RANGE }
+
+        /**
+         * Detects when Latin ML Kit likely misread a Devanagari page as noisy punctuation,
+         * very short fragments, or low-confidence blocks so AUTO mode falls back to Devanagari.
+         */
+        internal fun looksLowQualityForAutoLatin(
+            text: String,
+            blocks: List<OcrBlockData>
+        ): Boolean {
+            val nonWs = text.filter { !it.isWhitespace() }
+            if (nonWs.isEmpty()) return true
+            val alnumCount = nonWs.count { it.isLetterOrDigit() }
+            if (alnumCount < 8) return true
+            val alnumRatio = alnumCount.toFloat() / nonWs.length.toFloat()
+            if (alnumRatio < 0.55f) return true
+            val confidences = blocks.mapNotNull { it.confidence }
+            if (confidences.isNotEmpty() && confidences.average() < 0.70) return true
+            return false
+        }
     }
 }

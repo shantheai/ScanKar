@@ -520,10 +520,12 @@ fun ReviewCropEditorOverlay(
             modifier = Modifier.fillMaxSize()
         )
 
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val hitRadiusPx = with(density) { 48.dp.toPx() }
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(canvasSize) {
+                .pointerInput(canvasSize, hitRadiusPx) {
                     detectDragGestures(
                         onDragStart = { start ->
                             if (canvasSize.width <= 0 || canvasSize.height <= 0) return@detectDragGestures
@@ -536,16 +538,20 @@ fun ReviewCropEditorOverlay(
                                 CropHandle.BOTTOM_LEFT to Offset(c.left * w, c.bottom * h),
                                 CropHandle.BOTTOM_RIGHT to Offset(c.right * w, c.bottom * h)
                             )
-                            val nearest = corners.minByOrNull { (_, pt) ->
-                                hypot(start.x - pt.x, start.y - pt.y)
+                            val nearest = corners
+                                .map { (handle, pt) -> handle to hypot(start.x - pt.x, start.y - pt.y) }
+                                .minByOrNull { it.second }
+                            activeHandle = if (nearest != null && nearest.second <= hitRadiusPx) {
+                                nearest.first
+                            } else {
+                                null
                             }
-                            activeHandle = nearest?.first
                         },
                         onDragEnd = { activeHandle = null },
                         onDragCancel = { activeHandle = null },
                         onDrag = { change, dragAmount ->
-                            change.consume()
                             val handle = activeHandle ?: return@detectDragGestures
+                            change.consume()
                             if (canvasSize.width <= 0 || canvasSize.height <= 0) return@detectDragGestures
                             val dx = dragAmount.x / canvasSize.width.toFloat()
                             val dy = dragAmount.y / canvasSize.height.toFloat()

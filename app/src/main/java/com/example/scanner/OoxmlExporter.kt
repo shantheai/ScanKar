@@ -17,7 +17,7 @@ class OoxmlExporter @Inject constructor() {
 
     /**
      * Writes a genuine multi-sheet OOXML Excel (.xlsx) workbook:
-     * - Sheet 1 ("Table"): extracted headers & rows with numeric/string typing and bold styled header row.
+     * - Sheet 1 ("Table"): extracted headers & rows with strict numeric/string typing and bold styled header row.
      * - Sheet 2 ("Info"): clean document metadata (title, rows, columns, optional template).
      */
     fun writeXlsx(
@@ -28,8 +28,9 @@ class OoxmlExporter @Inject constructor() {
     ): Boolean {
         val norm = table.normalized()
         outputFile.parentFile?.mkdirs()
+        val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            ZipOutputStream(FileOutputStream(outputFile)).use { zip ->
+            ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
                 writeZipEntry(zip, "[Content_Types].xml", XLSX_CONTENT_TYPES)
                 writeZipEntry(zip, "_rels/.rels", ROOT_RELS)
                 writeZipEntry(zip, "xl/workbook.xml", XLSX_WORKBOOK)
@@ -38,9 +39,9 @@ class OoxmlExporter @Inject constructor() {
                 writeZipEntry(zip, "xl/worksheets/sheet1.xml", buildDataSheetXml(norm))
                 writeZipEntry(zip, "xl/worksheets/sheet2.xml", buildMetadataSheetXml(documentTitle, norm, metadata))
             }
-            true
+            ImageProcessor.replaceFileAtomically(tempFile, outputFile)
         } catch (_: Exception) {
-            outputFile.delete()
+            tempFile.delete()
             false
         }
     }
@@ -56,15 +57,16 @@ class OoxmlExporter @Inject constructor() {
         outputFile: File
     ): Boolean {
         outputFile.parentFile?.mkdirs()
+        val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            ZipOutputStream(FileOutputStream(outputFile)).use { zip ->
+            ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
                 writeZipEntry(zip, "[Content_Types].xml", DOCX_CONTENT_TYPES)
                 writeZipEntry(zip, "_rels/.rels", DOCX_ROOT_RELS)
                 writeZipEntry(zip, "word/document.xml", buildDocxDocumentXml(title, paragraphs, table))
             }
-            true
+            ImageProcessor.replaceFileAtomically(tempFile, outputFile)
         } catch (_: Exception) {
-            outputFile.delete()
+            tempFile.delete()
             false
         }
     }
@@ -76,6 +78,7 @@ class OoxmlExporter @Inject constructor() {
         outputFile: File
     ): Boolean {
         outputFile.parentFile?.mkdirs()
+        val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
             val content = buildString {
                 appendLine(title.trim())
@@ -91,10 +94,10 @@ class OoxmlExporter @Inject constructor() {
                     appendLine(plainText.trim())
                 }
             }
-            outputFile.writeText(content.trimEnd() + "\n", Charsets.UTF_8)
-            true
+            tempFile.writeText(content.trimEnd() + "\n", Charsets.UTF_8)
+            ImageProcessor.replaceFileAtomically(tempFile, outputFile)
         } catch (_: Exception) {
-            outputFile.delete()
+            tempFile.delete()
             false
         }
     }
@@ -120,8 +123,8 @@ class OoxmlExporter @Inject constructor() {
             row.forEachIndexed { colIdx, value ->
                 val ref = "${columnLetter(colIdx)}$excelRow"
                 val trimmed = value.trim()
-                val numeric = trimmed.replace(",", "").toDoubleOrNull()
-                if (numeric != null && !trimmed.startsWith("0") || trimmed == "0") {
+                val numeric = parseStrictExcelNumber(trimmed)
+                if (numeric != null) {
                     sb.append("""<c r="$ref"><v>$numeric</v></c>""")
                 } else {
                     sb.append("""<c r="$ref" t="inlineStr"><is><t xml:space="preserve">${escapeXml(trimmed)}</t></is></c>""")
@@ -223,6 +226,19 @@ class OoxmlExporter @Inject constructor() {
     }
 
     companion object {
+        // Accepts "0", "-0.5", "0.25", "1234", "1,234.56", "+99.5" while rejecting
+        // leading-zero IDs ("00123"), "NaN", "Infinity", "10F", "10D", and malformed commas ("1,2,3").
+        private val STRICT_NUMBER_REGEX = Regex(
+            """^[+-]?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$"""
+        )
+
+        internal fun parseStrictExcelNumber(raw: String): Double? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || !STRICT_NUMBER_REGEX.matches(trimmed)) return null
+            val parsed = trimmed.replace(",", "").toDoubleOrNull() ?: return null
+            return if (parsed.isFinite()) parsed else null
+        }
+
         internal fun columnLetter(zeroBasedIndex: Int): String {
             var n = zeroBasedIndex + 1
             val sb = StringBuilder()
@@ -234,17 +250,39 @@ class OoxmlExporter @Inject constructor() {
             return sb.reverse().toString()
         }
 
+        /**
+         * Escapes XML special characters and strips all illegal XML 1.0 code points
+         * (C0 controls except tab/CR/LF, 0xFFFE, 0xFFFF, and unpaired UTF-16 surrogates).
+         */
         internal fun escapeXml(input: String): String {
             val sb = StringBuilder(input.length)
-            input.forEach { ch ->
-                when (ch) {
-                    '&' -> sb.append("&amp;")
-                    '<' -> sb.append("&lt;")
-                    '>' -> sb.append("&gt;")
-                    '"' -> sb.append("&quot;")
-                    '\'' -> sb.append("&apos;")
-                    else -> if (ch.code >= 0x20 || ch == '\t' || ch == '\n' || ch == '\r') sb.append(ch)
+            var i = 0
+            while (i < input.length) {
+                val ch = input[i]
+                when {
+                    ch == '&' -> sb.append("&amp;")
+                    ch == '<' -> sb.append("&lt;")
+                    ch == '>' -> sb.append("&gt;")
+                    ch == '"' -> sb.append("&quot;")
+                    ch == '\'' -> sb.append("&apos;")
+                    Character.isHighSurrogate(ch) -> {
+                        if (i + 1 < input.length && Character.isLowSurrogate(input[i + 1])) {
+                            sb.append(ch).append(input[i + 1])
+                            i++
+                        }
+                    }
+                    Character.isLowSurrogate(ch) -> {
+                        // Drop unpaired low surrogate
+                    }
+                    else -> {
+                        val code = ch.code
+                        val isValidXml10 = code == 0x9 || code == 0xA || code == 0xD ||
+                            (code in 0x20..0xD7FF) ||
+                            (code in 0xE000..0xFFFD)
+                        if (isValidXml10) sb.append(ch)
+                    }
                 }
+                i++
             }
             return sb.toString()
         }

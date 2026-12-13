@@ -43,6 +43,7 @@ class DocumentRepositoryTest {
         val ooxmlExporter = OoxmlExporter()
         val idCardComposer = IdCardComposer(imageProcessor)
         repository = DocumentRepository(
+            database = database,
             documentDao = database.documentDao(),
             folderDao = database.folderDao(),
             fileStorageManager = fileStorageManager,
@@ -93,6 +94,9 @@ class DocumentRepositoryTest {
 
         val hindiMatch = repository.observeDocuments("रमेश", null).first()
         assertEquals(listOf(doc2), hindiMatch.map { it.document.id })
+
+        val specialCharQuery = repository.observeDocuments("\"Electricity\" (Bill) -*:^%", null).first()
+        assertEquals(listOf(doc1), specialCharQuery.map { it.document.id })
     }
 
     @Test

@@ -61,6 +61,8 @@ fun ExportBottomSheet(
     pageCount: Int,
     hasTable: Boolean,
     organizationMode: Boolean,
+    defaultSearchablePdf: Boolean = true,
+    defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
     isExporting: Boolean,
     onDismiss: () -> Unit,
     onExport: (
@@ -83,18 +85,27 @@ fun ExportBottomSheet(
     val extended = ScanKaroTheme.extendedColors
 
     var fileName by remember(suggestedFileName) { mutableStateOf(suggestedFileName) }
-    var searchablePdf by remember { mutableStateOf(true) }
-    var pdfQuality by remember { mutableStateOf(PdfQuality.STANDARD) }
+    var searchablePdf by remember(defaultSearchablePdf) { mutableStateOf(defaultSearchablePdf) }
+    var pdfQuality by remember(defaultPdfQuality) { mutableStateOf(defaultPdfQuality) }
     var showPdfOptions by remember { mutableStateOf(false) }
     var fromPageText by remember(pageCount) { mutableStateOf("1") }
     var toPageText by remember(pageCount) { mutableStateOf(pageCount.coerceAtLeast(1).toString()) }
 
     val primaryShareFormat = if (organizationMode && hasTable) ExportFormat.EXCEL else ExportFormat.PDF
 
-    fun parsedPageRange(): IntRange? {
-        if (pageCount <= 1) return null
-        val start = fromPageText.toIntOrNull()?.coerceIn(1, pageCount) ?: 1
-        val end = toPageText.toIntOrNull()?.coerceIn(start, pageCount) ?: pageCount
+    val startPage = fromPageText.toIntOrNull()
+    val endPage = toPageText.toIntOrNull()
+    val isPageRangeValid = pageCount <= 1 || (
+        startPage != null &&
+            endPage != null &&
+            startPage in 1..pageCount &&
+            endPage in startPage..pageCount
+        )
+
+    fun parsedPdfPageRange(): IntRange? {
+        if (pageCount <= 1 || !isPageRangeValid) return null
+        val start = startPage ?: return null
+        val end = endPage ?: return null
         return if (start == 1 && end == pageCount) null else start..end
     }
 
@@ -140,7 +151,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -160,10 +171,10 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange())
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank(),
+                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -177,10 +188,10 @@ fun ExportBottomSheet(
             } else {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange())
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank(),
+                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -273,6 +284,7 @@ fun ExportBottomSheet(
                                     value = fromPageText,
                                     onValueChange = { v -> fromPageText = v.filter { it.isDigit() } },
                                     singleLine = true,
+                                    isError = !isPageRangeValid,
                                     placeholder = { Text("1") },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -280,8 +292,17 @@ fun ExportBottomSheet(
                                     value = toPageText,
                                     onValueChange = { v -> toPageText = v.filter { it.isDigit() } },
                                     singleLine = true,
+                                    isError = !isPageRangeValid,
                                     placeholder = { Text("$pageCount") },
                                     modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (!isPageRangeValid) {
+                                Text(
+                                    text = stringResource(R.string.export_page_range_invalid, pageCount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
                         }
@@ -293,7 +314,7 @@ fun ExportBottomSheet(
             if (!(organizationMode && hasTable)) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null)
                         onDismiss()
                     },
                     enabled = !isExporting && hasTable && fileName.isNotBlank(),
@@ -321,7 +342,7 @@ fun ExportBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -337,7 +358,7 @@ fun ExportBottomSheet(
                 }
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, parsedPageRange())
+                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -361,6 +382,10 @@ fun ExportBottomSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = extended.textMuted
             )
+            val shareRange = if (primaryShareFormat == ExportFormat.PDF) parsedPdfPageRange() else null
+            val shareEnabled = !isExporting &&
+                fileName.isNotBlank() &&
+                (primaryShareFormat != ExportFormat.PDF || isPageRangeValid)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
@@ -372,12 +397,12 @@ fun ExportBottomSheet(
                             primaryShareFormat,
                             searchablePdf,
                             pdfQuality,
-                            parsedPageRange(),
+                            shareRange,
                             true
                         )
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank(),
+                    enabled = shareEnabled,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = extended.whatsApp,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -400,12 +425,12 @@ fun ExportBottomSheet(
                             primaryShareFormat,
                             searchablePdf,
                             pdfQuality,
-                            parsedPageRange(),
+                            shareRange,
                             false
                         )
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank(),
+                    enabled = shareEnabled,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .weight(1f)

@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -124,9 +126,13 @@ fun ScanReviewScreen(
     val activePage = if (!isAddPageCard && currentPagerIndex in pages.indices) pages[currentPagerIndex] else null
 
     LaunchedEffect(initialPageIndex, pages.size) {
-        val target = initialPageIndex.coerceIn(0, pages.size)
-        if (pagerState.currentPage != target && pages.isNotEmpty() && pagerState.currentPage >= pages.size) {
-            pagerState.scrollToPage(target.coerceAtMost(pages.lastIndex))
+        if (pages.isNotEmpty()) {
+            val maxValidSlot = pages.size
+            if (pagerState.currentPage > maxValidSlot) {
+                pagerState.scrollToPage(pages.lastIndex)
+            } else if (initialPageIndex in pages.indices && pagerState.currentPage != initialPageIndex && pagerState.currentPage >= pages.size) {
+                pagerState.scrollToPage(initialPageIndex)
+            }
         }
     }
 
@@ -139,15 +145,16 @@ fun ScanReviewScreen(
         }
     }
 
-    // Render miniature filter thumbnails once per active page geometry when Filter panel is open
+    // Gate filter thumbnail generation strictly on Filter panel being visible
+    val isFilterPanelOpen = bottomMode == ReviewBottomPanelMode.FILTER
     val filterThumbnails by produceState<Map<ScanPageFilter, Bitmap>>(
         initialValue = emptyMap(),
-        key1 = activePage?.id,
-        key2 = activePage?.rotationDegrees,
-        key3 = activePage?.cropRect
+        key1 = isFilterPanelOpen,
+        key2 = activePage?.id,
+        key3 = Pair(activePage?.rotationDegrees, activePage?.cropRect)
     ) {
         val page = activePage
-        value = if (page != null) {
+        value = if (isFilterPanelOpen && page != null) {
             filterEngine.renderFilterThumbnails(
                 originalFile = page.originalFile,
                 rotationDegrees = page.rotationDegrees,
@@ -231,7 +238,6 @@ fun ScanReviewScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // Editable title with dashed underline matching screenshots
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -272,9 +278,9 @@ fun ScanReviewScreen(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (bottomMode == ReviewBottomPanelMode.CROP && cropSourceBitmap != null) {
-                        val bmp = cropSourceBitmap!!
-                        val aspect = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.45f, 1.8f)
+                    val cropBmp = cropSourceBitmap
+                    if (bottomMode == ReviewBottomPanelMode.CROP && cropBmp != null) {
+                        val aspect = (cropBmp.width.toFloat() / cropBmp.height.toFloat()).coerceIn(0.45f, 1.8f)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -282,7 +288,7 @@ fun ScanReviewScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             ReviewCropEditorOverlay(
-                                bitmap = bmp,
+                                bitmap = cropBmp,
                                 cropRect = draftCropRect,
                                 onCropRectChange = { draftCropRect = it },
                                 modifier = Modifier
@@ -298,8 +304,8 @@ fun ScanReviewScreen(
                             userScrollEnabled = bottomMode == ReviewBottomPanelMode.PRIMARY,
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
-                            if (pageIdx < pages.size) {
-                                val page = pages[pageIdx]
+                            val page = pages.getOrNull(pageIdx)
+                            if (page != null) {
                                 val isCurrent = pageIdx == currentPagerIndex
                                 ReviewPageCard(
                                     page = page,
@@ -317,9 +323,13 @@ fun ScanReviewScreen(
                     }
                 }
 
-                // Page Stepper Row: <  1/N  > (hidden during Filter/Crop sub-panels just like Screenshot 4!)
+                // Page Stepper Row: <  1/N  > (shows "Add Page" on trailing card)
                 if (bottomMode == ReviewBottomPanelMode.PRIMARY) {
-                    val displayedNumber = (currentPagerIndex + 1).coerceAtMost(pages.size)
+                    val stepperLabel = if (isAddPageCard) {
+                        stringResource(R.string.review_add_page)
+                    } else {
+                        "${(currentPagerIndex + 1).coerceAtMost(pages.size)}/${pages.size}"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -343,7 +353,7 @@ fun ScanReviewScreen(
                         )
 
                         Text(
-                            text = "$displayedNumber/${pages.size}",
+                            text = stepperLabel,
                             style = MaterialTheme.typography.titleSmall,
                             color = Color(0xFFD0D6DC),
                             fontWeight = FontWeight.Medium,
@@ -543,20 +553,36 @@ private fun ReviewPageCard(
     onDelete: () -> Unit
 ) {
     val teal = MaterialTheme.colorScheme.primary
-    val previewBitmap by produceState<Bitmap?>(
+    // Render base preset bitmap once per geometry/preset change; apply brightness/contrast live on GPU!
+    val basePreviewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        key1 = page,
-        key2 = showOriginalCompare
+        key1 = Triple(page.id, page.rotationDegrees, page.cropRect),
+        key2 = if (showOriginalCompare) ScanPageFilter.ORIGINAL else page.filter
     ) {
         value = filterEngine.renderPreviewBitmap(
             originalFile = page.originalFile,
             rotationDegrees = page.rotationDegrees,
             cropRect = page.cropRect,
             filter = if (showOriginalCompare) ScanPageFilter.ORIGINAL else page.filter,
-            brightness = if (showOriginalCompare) ScanReviewMath.DEFAULT_BRIGHTNESS else page.brightness,
-            contrast = if (showOriginalCompare) ScanReviewMath.DEFAULT_CONTRAST else page.contrast,
+            brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
+            contrast = ScanReviewMath.DEFAULT_CONTRAST,
             maxEdgePx = 1280
         )
+    }
+
+    val liveAdjustmentFilter = remember(showOriginalCompare, page.brightness, page.contrast) {
+        if (showOriginalCompare ||
+            (page.brightness == ScanReviewMath.DEFAULT_BRIGHTNESS &&
+                page.contrast == ScanReviewMath.DEFAULT_CONTRAST)
+        ) {
+            null
+        } else {
+            val matrixValues = ScanReviewMath.buildAdjustmentColorMatrixValues(
+                brightness = page.brightness,
+                contrast = page.contrast
+            )
+            ColorFilter.colorMatrix(ColorMatrix(matrixValues))
+        }
     }
 
     Column(
@@ -566,7 +592,6 @@ private fun ReviewPageCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // Top-right Compare pill directly above the page (matches Screenshots 3 & 4)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -606,7 +631,6 @@ private fun ReviewPageCard(
             }
         }
 
-        // Page Image Frame + Top-Left Circular Delete Icon
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -619,12 +643,13 @@ private fun ReviewPageCard(
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color(0xFF1D2024))
             ) {
-                val bmp = previewBitmap
+                val bmp = basePreviewBitmap
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = stringResource(R.string.review_page_preview_cd),
                         contentScale = ContentScale.Fit,
+                        colorFilter = liveAdjustmentFilter,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -637,12 +662,11 @@ private fun ReviewPageCard(
                 }
             }
 
-            // Translucent circular Trash button on top-left corner (matches Screenshots 3 & 4)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onDelete)
                     .testTag("review_delete_page_btn")
@@ -678,7 +702,6 @@ private fun AddPageDashedCard(onClick: () -> Unit) {
             .testTag("review_add_page_card"),
         contentAlignment = Alignment.Center
     ) {
-        // Dashed border + solid crisp white corner brackets matching Screenshot 2
         Canvas(modifier = Modifier.fillMaxSize()) {
             val stroke = 1.4.dp.toPx()
             val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
@@ -692,16 +715,12 @@ private fun AddPageDashedCard(onClick: () -> Unit) {
             val bracketLen = 20.dp.toPx()
             val bracketStroke = 2.6.dp.toPx()
             val c = Color.White
-            // Top-left
             drawLine(c, Offset(0f, 0f), Offset(bracketLen, 0f), bracketStroke)
             drawLine(c, Offset(0f, 0f), Offset(0f, bracketLen), bracketStroke)
-            // Top-right
             drawLine(c, Offset(size.width, 0f), Offset(size.width - bracketLen, 0f), bracketStroke)
             drawLine(c, Offset(size.width, 0f), Offset(size.width, bracketLen), bracketStroke)
-            // Bottom-left
             drawLine(c, Offset(0f, size.height), Offset(bracketLen, size.height), bracketStroke)
             drawLine(c, Offset(0f, size.height), Offset(0f, size.height - bracketLen), bracketStroke)
-            // Bottom-right
             drawLine(c, Offset(size.width, size.height), Offset(size.width - bracketLen, size.height), bracketStroke)
             drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - bracketLen), bracketStroke)
         }

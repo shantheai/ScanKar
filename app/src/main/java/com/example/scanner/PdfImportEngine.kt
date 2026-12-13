@@ -9,9 +9,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
-import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 
 data class PdfImportResult(
     val displayTitle: String?,
@@ -79,26 +79,29 @@ class PdfImportEngine @Inject constructor(
                 for (index in 0 until count) {
                     val page = pdf.openPage(index)
                     try {
-                        val srcW = page.width.coerceAtLeast(1)
-                        val srcH = page.height.coerceAtLeast(1)
-                        val scale = minOf(
-                            MAX_RENDER_DIM_PX.toFloat() / maxOf(srcW, srcH).toFloat(),
-                            2.2f
-                        ).coerceAtLeast(1.0f)
-                        val targetW = (srcW * scale).toInt().coerceIn(300, MAX_RENDER_DIM_PX)
-                        val targetH = (srcH * scale).toInt().coerceIn(300, MAX_RENDER_DIM_PX)
+                        val (targetW, targetH) = computeRenderSize(page.width, page.height)
+                        val bitmap = try {
+                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        } catch (_: OutOfMemoryError) {
+                            null
+                        } ?: continue
 
-                        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         try {
                             val canvas = Canvas(bitmap)
                             canvas.drawColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                            val outFile = File(targetDir, "pdf_page_${index + 1}_${System.currentTimeMillis()}.jpg")
-                            FileOutputStream(outFile).use { out ->
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)
+                            val outFile = File(targetDir, "pdf_page_${index + 1}_${System.nanoTime()}.jpg")
+                            val saved = ImageProcessor.writeBitmapAtomically(
+                                bitmap = bitmap,
+                                targetFile = outFile,
+                                quality = IMPORT_JPEG_QUALITY
+                            )
+                            if (saved && outFile.exists() && outFile.length() > 0L) {
+                                renderedFiles.add(outFile)
+                            } else {
+                                outFile.delete()
                             }
-                            renderedFiles.add(outFile)
                         } finally {
                             bitmap.recycle()
                         }
@@ -126,5 +129,21 @@ class PdfImportEngine @Inject constructor(
         const val MAX_IMPORT_PAGES = 30
         private const val MAX_RENDER_DIM_PX = 1800
         private const val IMPORT_JPEG_QUALITY = 90
+
+        /**
+         * Scales any PDF page proportionally so the longest edge never exceeds [MAX_RENDER_DIM_PX]
+         * (including giant vector blueprints) and never distorts aspect ratios.
+         */
+        internal fun computeRenderSize(pageWidth: Int, pageHeight: Int): Pair<Int, Int> {
+            val srcW = pageWidth.coerceAtLeast(1)
+            val srcH = pageHeight.coerceAtLeast(1)
+            val scale = minOf(
+                MAX_RENDER_DIM_PX.toFloat() / maxOf(srcW, srcH).toFloat(),
+                2.2f
+            )
+            val targetW = (srcW * scale).roundToInt().coerceIn(1, MAX_RENDER_DIM_PX)
+            val targetH = (srcH * scale).roundToInt().coerceIn(1, MAX_RENDER_DIM_PX)
+            return targetW to targetH
+        }
     }
 }

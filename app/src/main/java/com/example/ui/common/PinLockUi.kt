@@ -1,5 +1,6 @@
 package com.example.ui.common
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -113,18 +114,21 @@ fun PinSetupDialog(
 fun PinEntryDialog(
     title: String,
     subtitle: String,
-    allowDismiss: Boolean,
-    onVerifyPin: (String) -> Boolean,
-    onUnlocked: () -> Unit,
-    onDismiss: () -> Unit = {}
+    allowDismiss: Boolean = true,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit = {},
+    onSubmitPin: (String) -> Unit
 ) {
     var enteredPin by remember { mutableStateOf("") }
-    var wrongPinError by remember { mutableStateOf(false) }
 
     if (!allowDismiss) {
+        // Consume system Back on full-screen App Lock overlay so it cannot be dismissed
+        BackHandler(enabled = true) {}
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("app_lock_overlay")
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -134,22 +138,17 @@ fun PinEntryDialog(
                     title = title,
                     subtitle = subtitle,
                     enteredCount = enteredPin.length,
-                    errorText = if (wrongPinError) stringResource(R.string.pin_wrong_error) else null,
+                    errorText = errorMessage,
                     onDigit = { digit ->
-                        wrongPinError = false
                         val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
-                        enteredPin = next
                         if (next.length == PinLockManager.PIN_LENGTH) {
-                            if (onVerifyPin(next)) {
-                                onUnlocked()
-                            } else {
-                                wrongPinError = true
-                                enteredPin = ""
-                            }
+                            enteredPin = ""
+                            onSubmitPin(next)
+                        } else {
+                            enteredPin = next
                         }
                     },
                     onBackspace = {
-                        wrongPinError = false
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
                     onCancel = null
@@ -172,22 +171,17 @@ fun PinEntryDialog(
                     title = title,
                     subtitle = subtitle,
                     enteredCount = enteredPin.length,
-                    errorText = if (wrongPinError) stringResource(R.string.pin_wrong_error) else null,
+                    errorText = errorMessage,
                     onDigit = { digit ->
-                        wrongPinError = false
                         val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
-                        enteredPin = next
                         if (next.length == PinLockManager.PIN_LENGTH) {
-                            if (onVerifyPin(next)) {
-                                onUnlocked()
-                            } else {
-                                wrongPinError = true
-                                enteredPin = ""
-                            }
+                            enteredPin = ""
+                            onSubmitPin(next)
+                        } else {
+                            enteredPin = next
                         }
                     },
                     onBackspace = {
-                        wrongPinError = false
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
                     onCancel = onDismiss

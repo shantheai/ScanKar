@@ -14,6 +14,41 @@ import com.example.data.model.TableData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 
+private val SharedDaoJson = Json { ignoreUnknownKeys = true }
+
+object FtsQuerySanitizer {
+    /**
+     * Converts a free-text user query into a safe FTS4 MATCH prefix expression by stripping
+     * special FTS4 syntax operators (", *, -, :, ^, parentheses) and quoting each word token.
+     * Returns null if no alphanumeric/Unicode word tokens remain.
+     */
+    fun buildFtsPrefixQuery(rawQuery: String): String? {
+        val tokens = rawQuery
+            .trim()
+            .split(Regex("[\\s\\p{Punct}]+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(12)
+        if (tokens.isEmpty()) return null
+        return tokens.joinToString(separator = " ") { token ->
+            val safe = token.replace("\"", "")
+            "\"$safe\"*"
+        }
+    }
+
+    /**
+     * Escapes SQL LIKE wildcards (%, _, \) for use with `ESCAPE '\'`.
+     */
+    fun buildEscapedLikeQuery(rawQuery: String): String {
+        val trimmed = rawQuery.trim()
+        val escaped = trimmed
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        return "%$escaped%"
+    }
+}
+
 @Dao
 interface DocumentDao {
 
@@ -38,9 +73,6 @@ interface DocumentDao {
         SELECT * FROM documents
         WHERE id IN (
             SELECT documentId FROM document_fts WHERE document_fts MATCH :ftsQuery
-            UNION
-            SELECT documentId FROM document_fts
-            WHERE title LIKE :likeQuery OR tags LIKE :likeQuery OR ocrText LIKE :likeQuery
         )
         AND (:folderId IS NULL OR folderId = :folderId)
         ORDER BY updatedAt DESC
@@ -48,7 +80,6 @@ interface DocumentDao {
     )
     fun searchDocumentsWithFts(
         ftsQuery: String,
-        likeQuery: String,
         folderId: Long?
     ): Flow<List<DocumentWithDetails>>
 
@@ -58,7 +89,9 @@ interface DocumentDao {
         SELECT * FROM documents
         WHERE id IN (
             SELECT documentId FROM document_fts
-            WHERE title LIKE :likeQuery OR tags LIKE :likeQuery OR ocrText LIKE :likeQuery
+            WHERE title LIKE :likeQuery ESCAPE '\'
+               OR tags LIKE :likeQuery ESCAPE '\'
+               OR ocrText LIKE :likeQuery ESCAPE '\'
         )
         AND (:folderId IS NULL OR folderId = :folderId)
         ORDER BY updatedAt DESC
@@ -86,7 +119,7 @@ interface DocumentDao {
     @Query("SELECT * FROM pages WHERE id = :pageId")
     suspend fun getPageById(pageId: Long): PageEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDocument(document: DocumentEntity): Long
 
     @Update
@@ -139,6 +172,19 @@ interface DocumentDao {
     suspend fun deleteAllFts()
 
     @Transaction
+    suspend fun deleteDocumentAndFts(documentId: Long) {
+        deleteFtsForDocument(documentId)
+        deleteDocumentById(documentId)
+    }
+
+    @Transaction
+    suspend fun deleteDocumentsAndFts(documentIds: List<Long>) {
+        if (documentIds.isEmpty()) return
+        deleteFtsForDocuments(documentIds)
+        deleteDocumentsByIds(documentIds)
+    }
+
+    @Transaction
     suspend fun refreshFtsIndex(documentId: Long) {
         val doc = getDocumentById(documentId) ?: return
         val pages = getPagesForDocument(documentId)
@@ -147,7 +193,7 @@ interface DocumentDao {
             .joinToString(separator = "\n")
         val tableText = doc.tableJson?.let { raw ->
             try {
-                Json { ignoreUnknownKeys = true }.decodeFromString<TableData>(raw).toPlainSearchText()
+                SharedDaoJson.decodeFromString<TableData>(raw).toPlainSearchText()
             } catch (_: Exception) {
                 ""
             }

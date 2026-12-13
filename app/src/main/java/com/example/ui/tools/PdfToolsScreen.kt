@@ -64,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,12 +88,14 @@ import com.example.data.model.ScanKaroToolId
 import com.example.scanner.DocumentPrintHelper
 import com.example.scanner.PdfInfoSummary
 import com.example.scanner.ShareIntentHelper
+import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.files.DevicePdfManagerSheet
 import com.example.ui.home.HomeViewModel
 import com.example.ui.settings.formatReadableBytes
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
+import kotlinx.coroutines.launch
 
 private data class PdfToolTileSpec(
     val id: ScanKaroToolId,
@@ -102,16 +105,30 @@ private data class PdfToolTileSpec(
     val fgColor: Color
 )
 
+private fun toolSupportsQuickScan(tool: ScanKaroToolId): Boolean = when (tool) {
+    ScanKaroToolId.TO_WORD,
+    ScanKaroToolId.TO_EXCEL,
+    ScanKaroToolId.TO_PPT,
+    ScanKaroToolId.PDF_TO_TEXT,
+    ScanKaroToolId.SIGN,
+    ScanKaroToolId.ADD_WATERMARK,
+    ScanKaroToolId.COMPRESS,
+    ScanKaroToolId.PRINT -> true
+    else -> false
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PdfToolsScreen(
     onNavigateBack: () -> Unit,
     onOpenDocument: (Long) -> Unit,
+    onOpenScanStudio: () -> Unit = {},
     toolsViewModel: ToolsViewModel = hiltViewModel(),
     homeViewModel: HomeViewModel = hiltViewModel()
 ) {
     val ext = ScanKaroTheme.extendedColors
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
@@ -122,8 +139,15 @@ fun PdfToolsScreen(
     val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
 
     var showDevicePdfSheet by remember { mutableStateOf(false) }
+    var devicePdfSheetTargetTool by remember { mutableStateOf<ScanKaroToolId?>(null) }
     var pendingPickerTool by remember { mutableStateOf<ScanKaroToolId?>(null) }
+    var pendingFileManagerTool by remember { mutableStateOf<ScanKaroToolId?>(null) }
+    var pendingFileManagerForMerge by remember { mutableStateOf(false) }
+
     var showMergeSheet by remember { mutableStateOf(false) }
+    var mergeSelectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var unlockedMergeDocIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
     var extractTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var splitTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var removeTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
@@ -132,12 +156,24 @@ fun PdfToolsScreen(
     var compressTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var canvasEditorState by remember { mutableStateOf<Pair<DocumentWithDetails, PageEditMode>?>(null) }
     var showPinSetupForLock by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var pendingLockedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pinDialogError by remember { mutableStateOf<String?>(null) }
     var pdfInfoSummary by remember { mutableStateOf<PdfInfoSummary?>(null) }
 
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) toolsViewModel.importPdf(uri)
+        val forMerge = pendingFileManagerForMerge
+        val tool = pendingFileManagerTool
+        pendingFileManagerForMerge = false
+        pendingFileManagerTool = null
+        if (uri != null) {
+            when {
+                forMerge -> toolsViewModel.importPdfForMerge(uri)
+                tool != null -> toolsViewModel.importPdfForTool(uri, tool)
+                else -> toolsViewModel.importPdf(uri)
+            }
+        }
     }
 
     val imagesToPdfPicker = rememberLauncherForActivityResult(
@@ -146,89 +182,7 @@ fun PdfToolsScreen(
         if (uris.isNotEmpty()) toolsViewModel.importImagesAsPdf(uris)
     }
 
-    LaunchedEffect(Unit) {
-        toolsViewModel.events.collect { event ->
-            when (event) {
-                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId)
-                is ToolsEvent.ExportReady -> {
-                    val res = snackbarHostState.showSnackbar(
-                        message = context.getString(R.string.export_saved_toast, event.result.fileName),
-                        actionLabel = context.getString(R.string.action_share),
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        ShareIntentHelper.shareFileSystemChooser(
-                            context = context,
-                            uri = event.result.shareUri,
-                            mimeType = event.result.mimeType,
-                            title = event.result.fileName,
-                            chooserTitle = context.getString(R.string.action_share)
-                        )
-                    }
-                }
-                is ToolsEvent.ImagesExported -> {
-                    val res = snackbarHostState.showSnackbar(
-                        message = context.getString(R.string.tool_images_saved_msg, event.result.exportedCount),
-                        actionLabel = context.getString(R.string.action_open),
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        ShareIntentHelper.openExportedFile(context, event.result.primaryShareUri, "image/jpeg")
-                    }
-                }
-                is ToolsEvent.PrintReady -> {
-                    val started = DocumentPrintHelper.printPdfFile(context, event.pdfFile, event.title)
-                    if (!started) {
-                        snackbarHostState.showSnackbar(context.getString(R.string.tool_print_failed))
-                    }
-                }
-                is ToolsEvent.ShareReady -> {
-                    ShareIntentHelper.shareFileSystemChooser(
-                        context = context,
-                        uri = event.uri,
-                        mimeType = event.mimeType,
-                        title = event.title,
-                        chooserTitle = context.getString(R.string.action_share)
-                    )
-                }
-                is ToolsEvent.CompressionDone -> {
-                    snackbarHostState.showSnackbar(
-                        context.getString(
-                            R.string.compress_done_msg,
-                            formatReadableBytes(event.stats.beforeBytes),
-                            formatReadableBytes(event.stats.afterBytes),
-                            event.stats.savedPercent
-                        )
-                    )
-                }
-                is ToolsEvent.PdfInfoLoaded -> {
-                    pdfInfoSummary = event.info
-                }
-                is ToolsEvent.ShowMessage -> {
-                    val msg = when (event.key) {
-                        ToolMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
-                        ToolMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
-                        ToolMessageKey.MERGED_SUCCESS -> context.getString(R.string.tool_merged_msg)
-                        ToolMessageKey.SPLIT_SUCCESS -> context.getString(R.string.tool_split_success_msg, event.detail)
-                        ToolMessageKey.EXTRACTED_SUCCESS -> context.getString(R.string.tool_extracted_msg)
-                        ToolMessageKey.PAGES_REMOVED -> context.getString(R.string.tool_pages_removed_msg)
-                        ToolMessageKey.PAGES_ROTATED -> context.getString(R.string.tool_pages_rotated_msg)
-                        ToolMessageKey.PAGE_NUMBERS_ADDED -> context.getString(R.string.tool_page_numbers_msg)
-                        ToolMessageKey.GRAYSCALE_APPLIED -> context.getString(R.string.tool_grayscale_applied_msg)
-                        ToolMessageKey.EDIT_SAVED -> context.getString(R.string.tool_edit_saved_msg)
-                        ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
-                        ToolMessageKey.DOC_LOCKED -> context.getString(R.string.tool_doc_locked_msg)
-                        ToolMessageKey.DOC_UNLOCKED -> context.getString(R.string.tool_doc_unlocked_msg)
-                        ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
-                        else -> context.getString(R.string.tool_operation_failed)
-                    }
-                    snackbarHostState.showSnackbar(msg)
-                }
-            }
-        }
-    }
-
-    fun executeOnDocument(tool: ScanKaroToolId, item: DocumentWithDetails) {
+    fun executeOnDocumentUnlocked(tool: ScanKaroToolId, item: DocumentWithDetails) {
         val docId = item.document.id
         when (tool) {
             ScanKaroToolId.TO_WORD -> toolsViewModel.exportDirect(docId, ExportFormat.WORD)
@@ -263,13 +217,126 @@ fun PdfToolsScreen(
         }
     }
 
+    fun executeOnDocument(tool: ScanKaroToolId, item: DocumentWithDetails) {
+        if (item.document.isLocked && homeState.settings.hasPinConfigured) {
+            pinDialogError = null
+            pendingLockedAction = { executeOnDocumentUnlocked(tool, item) }
+        } else {
+            executeOnDocumentUnlocked(tool, item)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        toolsViewModel.events.collect { event ->
+            when (event) {
+                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is ToolsEvent.ImportedForTool -> executeOnDocument(event.tool, event.document)
+                is ToolsEvent.ImportedForMerge -> {
+                    mergeSelectedIds = mergeSelectedIds + event.documentId
+                    showMergeSheet = true
+                }
+                is ToolsEvent.ExportReady -> {
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = context.getString(R.string.export_saved_toast, event.result.fileName),
+                            actionLabel = context.getString(R.string.action_share),
+                            duration = SnackbarDuration.Long
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            ShareIntentHelper.shareFileSystemChooser(
+                                context = context,
+                                uri = event.result.shareUri,
+                                mimeType = event.result.mimeType,
+                                title = event.result.fileName,
+                                chooserTitle = context.getString(R.string.action_share)
+                            )
+                        }
+                    }
+                }
+                is ToolsEvent.ImagesExported -> {
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = context.getString(R.string.tool_images_saved_msg, event.result.exportedCount),
+                            actionLabel = context.getString(R.string.action_open),
+                            duration = SnackbarDuration.Long
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            ShareIntentHelper.openExportedFile(context, event.result.primaryShareUri, "image/jpeg")
+                        }
+                    }
+                }
+                is ToolsEvent.PrintReady -> {
+                    val started = DocumentPrintHelper.printPdfFile(context, event.pdfFile, event.title)
+                    if (!started) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.tool_print_failed))
+                        }
+                    }
+                }
+                is ToolsEvent.ShareReady -> {
+                    ShareIntentHelper.shareFileSystemChooser(
+                        context = context,
+                        uri = event.uri,
+                        mimeType = event.mimeType,
+                        title = event.title,
+                        chooserTitle = context.getString(R.string.action_share)
+                    )
+                }
+                is ToolsEvent.CompressionDone -> {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            context.getString(
+                                R.string.compress_done_msg,
+                                formatReadableBytes(event.stats.beforeBytes),
+                                formatReadableBytes(event.stats.afterBytes),
+                                event.stats.savedPercent
+                            )
+                        )
+                    }
+                }
+                is ToolsEvent.PdfInfoLoaded -> {
+                    pdfInfoSummary = event.info
+                }
+                is ToolsEvent.ShowMessage -> {
+                    val msg = when (event.key) {
+                        ToolMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
+                        ToolMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
+                        ToolMessageKey.MERGED_SUCCESS -> context.getString(R.string.tool_merged_msg)
+                        ToolMessageKey.SPLIT_SUCCESS -> context.getString(R.string.tool_split_success_msg, event.detail)
+                        ToolMessageKey.EXTRACTED_SUCCESS -> context.getString(R.string.tool_extracted_msg)
+                        ToolMessageKey.PAGES_REMOVED -> context.getString(R.string.tool_pages_removed_msg)
+                        ToolMessageKey.PAGES_ROTATED -> context.getString(R.string.tool_pages_rotated_msg)
+                        ToolMessageKey.PAGE_NUMBERS_ADDED -> context.getString(R.string.tool_page_numbers_msg)
+                        ToolMessageKey.GRAYSCALE_APPLIED -> context.getString(R.string.tool_grayscale_applied_msg)
+                        ToolMessageKey.EDIT_SAVED -> context.getString(R.string.tool_edit_saved_msg)
+                        ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
+                        ToolMessageKey.DOC_LOCKED -> context.getString(R.string.tool_doc_locked_msg)
+                        ToolMessageKey.DOC_UNLOCKED -> context.getString(R.string.tool_doc_unlocked_msg)
+                        ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
+                        else -> context.getString(R.string.tool_operation_failed)
+                    }
+                    scope.launch {
+                        snackbarHostState.showSnackbar(msg)
+                    }
+                }
+            }
+        }
+    }
+
     fun onTileTapped(tool: ScanKaroToolId) {
         when (tool) {
             ScanKaroToolId.IMAGES_TO_PDF -> imagesToPdfPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
             )
-            ScanKaroToolId.IMPORT_FILES -> pdfImportLauncher.launch(arrayOf("application/pdf"))
-            ScanKaroToolId.MERGE_FILES -> showMergeSheet = true
+            ScanKaroToolId.IMPORT_FILES -> {
+                pendingFileManagerTool = null
+                pendingFileManagerForMerge = false
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            }
+            ScanKaroToolId.MERGE_FILES -> {
+                mergeSelectedIds = emptySet()
+                showMergeSheet = true
+            }
             else -> pendingPickerTool = tool
         }
     }
@@ -390,7 +457,6 @@ fun PdfToolsScreen(
                     )
                 }
 
-                // Bottom banner matching screenshot: "Seamlessly manage documents from other apps. >"
                 item(key = "pdf_external_banner") {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -398,7 +464,10 @@ fun PdfToolsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { showDevicePdfSheet = true }
+                            .clickable {
+                                devicePdfSheetTargetTool = null
+                                showDevicePdfSheet = true
+                            }
                             .testTag("pdf_manage_other_apps_banner")
                     ) {
                         Row(
@@ -442,13 +511,25 @@ fun PdfToolsScreen(
     }
 
     if (showDevicePdfSheet) {
+        val activeTargetTool = devicePdfSheetTargetTool
         DevicePdfManagerSheet(
             devicePdfs = devicePdfs,
             isScanning = isScanningDevicePdfs,
             onRefreshPdfs = toolsViewModel::refreshDevicePdfs,
-            onImportDevicePdf = { file -> toolsViewModel.importDevicePdfFile(file) },
-            onFallbackSystemPicker = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
-            onDismiss = { showDevicePdfSheet = false }
+            onImportDevicePdf = { item ->
+                devicePdfSheetTargetTool = null
+                toolsViewModel.importDevicePdfItem(item = item, targetTool = activeTargetTool)
+            },
+            onFallbackSystemPicker = {
+                pendingFileManagerTool = activeTargetTool
+                pendingFileManagerForMerge = false
+                devicePdfSheetTargetTool = null
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            },
+            onDismiss = {
+                devicePdfSheetTargetTool = null
+                showDevicePdfSheet = false
+            }
         )
     }
 
@@ -460,6 +541,25 @@ fun PdfToolsScreen(
             onSelectDocument = { doc ->
                 pendingPickerTool = null
                 executeOnDocument(tool, doc)
+            },
+            onImportFromFiles = {
+                pendingPickerTool = null
+                pendingFileManagerTool = tool
+                pendingFileManagerForMerge = false
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            },
+            onBrowseDevicePdfs = {
+                pendingPickerTool = null
+                devicePdfSheetTargetTool = tool
+                showDevicePdfSheet = true
+            },
+            onScanNew = if (toolSupportsQuickScan(tool)) {
+                {
+                    pendingPickerTool = null
+                    onOpenScanStudio()
+                }
+            } else {
+                null
             }
         )
     }
@@ -467,11 +567,26 @@ fun PdfToolsScreen(
     if (showMergeSheet) {
         MergeDocumentsSheet(
             documents = allDocuments,
-            initialSelectedIds = emptySet(),
+            initialSelectedIds = mergeSelectedIds,
             onDismiss = { showMergeSheet = false },
             onConfirmMerge = { ids, title ->
                 showMergeSheet = false
+                mergeSelectedIds = emptySet()
                 toolsViewModel.mergeDocuments(ids, title)
+            },
+            onImportFromFiles = {
+                pendingFileManagerForMerge = true
+                pendingFileManagerTool = null
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            },
+            isPinConfigured = homeState.settings.hasPinConfigured,
+            unlockedDocIds = unlockedMergeDocIds,
+            onRequestUnlockForMerge = { lockedDoc ->
+                pinDialogError = null
+                pendingLockedAction = {
+                    unlockedMergeDocIds = unlockedMergeDocIds + lockedDoc.document.id
+                    mergeSelectedIds = mergeSelectedIds + lockedDoc.document.id
+                }
             }
         )
     }
@@ -571,6 +686,39 @@ fun PdfToolsScreen(
                     showPinSetupForLock = null
                     if (ok) {
                         toolsViewModel.toggleDocumentLock(targetDoc.document.id, false)
+                    }
+                }
+            }
+        )
+    }
+
+    pendingLockedAction?.let { action ->
+        PinEntryDialog(
+            title = stringResource(R.string.pin_unlock_doc_title),
+            subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
+            errorMessage = pinDialogError,
+            onDismiss = {
+                pendingLockedAction = null
+                pinDialogError = null
+            },
+            onSubmitPin = { enteredPin ->
+                scope.launch {
+                    when (val outcome = toolsViewModel.verifyPinWithLockout(enteredPin)) {
+                        PinVerifyOutcome.Success -> {
+                            pinDialogError = null
+                            val toRun = pendingLockedAction
+                            pendingLockedAction = null
+                            toRun?.invoke()
+                        }
+                        is PinVerifyOutcome.Incorrect -> {
+                            pinDialogError = context.getString(R.string.pin_incorrect_error)
+                        }
+                        is PinVerifyOutcome.LockedOut -> {
+                            pinDialogError = context.getString(
+                                R.string.pin_lockout_error,
+                                outcome.remainingSeconds
+                            )
+                        }
                     }
                 }
             }

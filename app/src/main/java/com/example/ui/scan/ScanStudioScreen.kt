@@ -2,7 +2,10 @@ package com.example.ui.scan
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +16,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -78,6 +82,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -89,8 +94,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -113,6 +121,7 @@ fun ScanStudioScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -132,6 +141,7 @@ fun ScanStudioScreen(
     var activeMode by rememberSaveable { mutableStateOf(startMode) }
     var idCardSubType by rememberSaveable { mutableStateOf(IdCardSubType.GENERAL) }
     var flashMode by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
+    var hasFlashUnit by remember { mutableStateOf(true) }
     var autoEnhance by rememberSaveable { mutableStateOf(true) }
     var hdEnabled by rememberSaveable { mutableStateOf(true) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
@@ -139,6 +149,8 @@ fun ScanStudioScreen(
     var showAllFeatures by remember { mutableStateOf(false) }
     var isTakingPhoto by remember { mutableStateOf(false) }
     var cameraBindError by remember { mutableStateOf(false) }
+    var cameraRetryKey by remember { mutableIntStateOf(0) }
+    var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -146,14 +158,44 @@ fun ScanStudioScreen(
         )
     }
 
+    val isPermanentlyDenied = !hasCameraPermission &&
+        hasRequestedPermission &&
+        activity != null &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+
+    // Re-check camera permission whenever returning from App Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted && cameraBindError) {
+                    cameraBindError = false
+                    cameraRetryKey++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasRequestedPermission = true
         hasCameraPermission = granted
+        if (granted) {
+            cameraBindError = false
+            cameraRetryKey++
+        }
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
+        if (!hasCameraPermission && !hasRequestedPermission) {
+            hasRequestedPermission = true
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
@@ -211,7 +253,7 @@ fun ScanStudioScreen(
                         ScanStudioMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
                         ScanStudioMessageKey.FILTER_APPLIED_ALL -> context.getString(R.string.review_filter_applied_all_msg)
                     }
-                    snackbarHostState.showSnackbar(msg)
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
                 }
             }
         }
@@ -228,8 +270,12 @@ fun ScanStudioScreen(
     fun triggerShutterCapture() {
         val capture = imageCaptureRef.value ?: return
         if (isTakingPhoto || isProcessing) return
+        // Snapshot capture configuration at shutter tap so mode switches can't race capture callbacks
+        val capturedMode = activeMode
+        val capturedSubType = idCardSubType
+        val capturedAutoEnhance = autoEnhance
         isTakingPhoto = true
-        capture.flashMode = flashMode
+        capture.flashMode = if (hasFlashUnit) flashMode else ImageCapture.FLASH_MODE_OFF
         val outputFile = viewModel.createCaptureTempFile()
         val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
         capture.takePicture(
@@ -240,9 +286,9 @@ fun ScanStudioScreen(
                     isTakingPhoto = false
                     viewModel.onPhotoCaptured(
                         capturedFile = outputFile,
-                        mode = activeMode,
-                        idCardSubType = idCardSubType,
-                        autoEnhance = autoEnhance
+                        mode = capturedMode,
+                        idCardSubType = capturedSubType,
+                        autoEnhance = capturedAutoEnhance
                     )
                 }
 
@@ -345,6 +391,7 @@ fun ScanStudioScreen(
 
                     IconButton(
                         onClick = {
+                            if (!hasFlashUnit) return@IconButton
                             flashMode = when (flashMode) {
                                 ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
                                 ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
@@ -352,18 +399,25 @@ fun ScanStudioScreen(
                             }
                             imageCaptureRef.value?.flashMode = flashMode
                         },
+                        enabled = hasFlashUnit,
                         modifier = Modifier
                             .size(48.dp)
+                            .alpha(if (hasFlashUnit) 1f else 0.35f)
                             .testTag("scan_flash_btn")
                     ) {
                         Icon(
-                            imageVector = when (flashMode) {
-                                ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
-                                ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
+                            imageVector = when {
+                                !hasFlashUnit -> Icons.Default.FlashOff
+                                flashMode == ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                                flashMode == ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
                                 else -> Icons.Default.FlashAuto
                             },
                             contentDescription = stringResource(R.string.scan_cd_flash),
-                            tint = if (flashMode == ImageCapture.FLASH_MODE_ON) MaterialTheme.colorScheme.primary else Color.White
+                            tint = if (hasFlashUnit && flashMode == ImageCapture.FLASH_MODE_ON) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White
+                            }
                         )
                     }
 
@@ -389,12 +443,12 @@ fun ScanStudioScreen(
                         ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable { hdEnabled = !hdEnabled }
+                            .clickable(enabled = !isTakingPhoto) { hdEnabled = !hdEnabled }
                             .padding(horizontal = 2.dp)
                             .testTag("scan_hd_toggle")
                     ) {
                         Text(
-                            text = "HD",
+                            text = stringResource(R.string.scan_hd_badge),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (hdEnabled) MaterialTheme.colorScheme.primary else Color.White,
@@ -464,8 +518,15 @@ fun ScanStudioScreen(
                         CameraPreviewSurface(
                             hdEnabled = hdEnabled,
                             flashMode = flashMode,
-                            onImageCaptureReady = { imageCaptureRef.value = it },
-                            onBindFailed = { cameraBindError = true }
+                            retryKey = cameraRetryKey,
+                            onImageCaptureReady = { capture, flashAvailable ->
+                                imageCaptureRef.value = capture
+                                hasFlashUnit = flashAvailable
+                            },
+                            onBindFailed = {
+                                imageCaptureRef.value = null
+                                cameraBindError = true
+                            }
                         )
 
                         ModeGuidanceOverlay(
@@ -511,8 +572,22 @@ fun ScanStudioScreen(
                     } else {
                         CameraPermissionOrUnavailableCard(
                             permissionMissing = !hasCameraPermission,
+                            permanentlyDenied = isPermanentlyDenied,
                             onRequestPermission = {
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            onOpenAppSettings = {
+                                runCatching {
+                                    val intent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                }
+                            },
+                            onRetryCamera = {
+                                cameraBindError = false
+                                cameraRetryKey++
                             },
                             onImportImages = {
                                 photoPickerLauncher.launch(
@@ -551,7 +626,7 @@ fun ScanStudioScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { activeMode = mode }
+                                    .clickable(enabled = !isTakingPhoto && !isProcessing) { activeMode = mode }
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                                     .testTag("scan_mode_tab_${mode.name.lowercase()}")
                             ) {
@@ -573,7 +648,6 @@ fun ScanStudioScreen(
                         }
                     }
                 } else {
-                    // Focused active mode pill (matches Screenshot 1 centered "Batch" teal indicator)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -610,7 +684,6 @@ fun ScanStudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left slot: Curved Undo arrow (when Batch pages captured) OR All Features
                     if (showBatchCapturedBar) {
                         Box(
                             modifier = Modifier.width(86.dp),
@@ -638,7 +711,7 @@ fun ScanStudioScreen(
                             modifier = Modifier
                                 .width(86.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { showAllFeatures = true }
+                                .clickable(enabled = !isTakingPhoto && !isProcessing) { showAllFeatures = true }
                                 .padding(vertical = 6.dp)
                                 .testTag("scan_all_features_btn")
                         ) {
@@ -679,7 +752,6 @@ fun ScanStudioScreen(
                         )
                     }
 
-                    // Right slot: Thumbnail + Coral-Red Badge + Chevron (opens Review) OR Import Images/Files
                     if (showBatchCapturedBar) {
                         Box(
                             modifier = Modifier.width(86.dp),
@@ -775,19 +847,14 @@ fun ScanStudioScreen(
             onDismiss = viewModel::dismissBarcodeResults
         )
     }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            // CameraX lifecycle binding releases hardware automatically.
-        }
-    }
 }
 
 @Composable
 private fun CameraPreviewSurface(
     hdEnabled: Boolean,
     flashMode: Int,
-    onImageCaptureReady: (ImageCapture) -> Unit,
+    retryKey: Int,
+    onImageCaptureReady: (ImageCapture, Boolean) -> Unit,
     onBindFailed: () -> Unit
 ) {
     val context = LocalContext.current
@@ -802,12 +869,24 @@ private fun CameraPreviewSurface(
         }
     }
 
-    LaunchedEffect(hdEnabled) {
+    DisposableEffect(lifecycleOwner, hdEnabled, retryKey) {
+        var disposed = false
+        var boundProvider: ProcessCameraProvider? = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
             {
+                if (disposed) return@addListener
                 try {
                     val provider = cameraProviderFuture.get()
+                    if (disposed) return@addListener
+                    val selector = when {
+                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                        provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                        else -> {
+                            onBindFailed()
+                            return@addListener
+                        }
+                    }
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
@@ -820,19 +899,34 @@ private fun CameraPreviewSurface(
                         .build()
 
                     provider.unbindAll()
-                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                        CameraSelector.DEFAULT_BACK_CAMERA
+                    val viewPort = previewView.viewPort
+                    val camera = if (viewPort != null) {
+                        val useCaseGroup = UseCaseGroup.Builder()
+                            .setViewPort(viewPort)
+                            .addUseCase(preview)
+                            .addUseCase(capture)
+                            .build()
+                        provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
                     } else {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
                     }
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-                    onImageCaptureReady(capture)
+                    boundProvider = provider
+                    val hasFlash = camera.cameraInfo.hasFlashUnit()
+                    if (!hasFlash) {
+                        capture.flashMode = ImageCapture.FLASH_MODE_OFF
+                    }
+                    onImageCaptureReady(capture, hasFlash)
                 } catch (_: Exception) {
-                    onBindFailed()
+                    if (!disposed) onBindFailed()
                 }
             },
             ContextCompat.getMainExecutor(context)
         )
+
+        onDispose {
+            disposed = true
+            runCatching { boundProvider?.unbindAll() }
+        }
     }
 
     AndroidView(
@@ -875,7 +969,10 @@ private fun CompactBottomAction(
 @Composable
 private fun CameraPermissionOrUnavailableCard(
     permissionMissing: Boolean,
+    permanentlyDenied: Boolean,
     onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onRetryCamera: () -> Unit,
     onImportImages: () -> Unit,
     onImportFiles: () -> Unit
 ) {
@@ -915,14 +1012,37 @@ private fun CameraPermissionOrUnavailableCard(
         )
         Spacer(modifier = Modifier.height(20.dp))
         if (permissionMissing) {
+            if (permanentlyDenied) {
+                Button(
+                    onClick = onOpenAppSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("scan_open_settings_btn")
+                ) {
+                    Text(stringResource(R.string.scan_open_app_settings))
+                }
+            } else {
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("scan_grant_camera_btn")
+                ) {
+                    Text(stringResource(R.string.scan_grant_camera_cta))
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        } else {
             Button(
-                onClick = onRequestPermission,
+                onClick = onRetryCamera,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .testTag("scan_grant_camera_btn")
+                    .testTag("scan_retry_camera_btn")
             ) {
-                Text(stringResource(R.string.scan_grant_camera_cta))
+                Text(stringResource(R.string.scan_retry_camera))
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -953,6 +1073,7 @@ private fun scanModeLabelRes(mode: ScanStudioMode): Int = when (mode) {
     ScanStudioMode.BATCH -> R.string.scan_mode_batch
     ScanStudioMode.ID_CARDS -> R.string.tool_id_cards
     ScanStudioMode.QUESTION_SET -> R.string.tool_question_set
+    ScanStudioMode.EXTRACT_TEXT -> R.string.tool_extract_text
     ScanStudioMode.BOOK -> R.string.tool_book
     ScanStudioMode.WHITEBOARD -> R.string.tool_whiteboard
     ScanStudioMode.SLIDES -> R.string.tool_slides

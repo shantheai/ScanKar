@@ -59,9 +59,17 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppThemeMode
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
+import com.example.data.security.AppPinVerifyResult
+import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.theme.ScanKaroTheme
 import kotlinx.coroutines.launch
+
+private enum class PendingSecurityAction {
+    DISABLE_APP_LOCK,
+    CHANGE_PIN,
+    REMOVE_PIN
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +88,8 @@ fun MoreSettingsScreen(
     var showShareExportSheet by remember { mutableStateOf(false) }
     var showSecuritySheet by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
+    var pendingSecurityAction by remember { mutableStateOf<PendingSecurityAction?>(null) }
+    var securityPinError by remember { mutableStateOf<String?>(null) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showOcrSheet by remember { mutableStateOf(false) }
@@ -326,7 +336,14 @@ fun MoreSettingsScreen(
                         }
                         Switch(
                             checked = uiState.settings.appLockEnabled,
-                            onCheckedChange = viewModel::setAppLockEnabled
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    viewModel.setAppLockEnabled(true)
+                                } else {
+                                    securityPinError = null
+                                    pendingSecurityAction = PendingSecurityAction.DISABLE_APP_LOCK
+                                }
+                            }
                         )
                     }
 
@@ -337,7 +354,8 @@ fun MoreSettingsScreen(
                         Button(
                             onClick = {
                                 showSecuritySheet = false
-                                showPinSetupDialog = true
+                                securityPinError = null
+                                pendingSecurityAction = PendingSecurityAction.CHANGE_PIN
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -345,11 +363,9 @@ fun MoreSettingsScreen(
                         }
                         TextButton(
                             onClick = {
-                                viewModel.removePin()
                                 showSecuritySheet = false
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(context.getString(R.string.security_pin_removed))
-                                }
+                                securityPinError = null
+                                pendingSecurityAction = PendingSecurityAction.REMOVE_PIN
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -375,6 +391,55 @@ fun MoreSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    pendingSecurityAction?.let { action ->
+        PinEntryDialog(
+            title = stringResource(R.string.security_verify_pin_title),
+            subtitle = stringResource(R.string.security_verify_pin_subtitle),
+            allowDismiss = true,
+            errorMessage = securityPinError,
+            onDismiss = {
+                pendingSecurityAction = null
+                securityPinError = null
+            },
+            onSubmitPin = { enteredPin ->
+                scope.launch {
+                    when (val result = viewModel.verifyCurrentPinWithLockout(enteredPin)) {
+                        AppPinVerifyResult.Success -> {
+                            pendingSecurityAction = null
+                            securityPinError = null
+                            when (action) {
+                                PendingSecurityAction.DISABLE_APP_LOCK -> {
+                                    viewModel.setAppLockEnabled(false)
+                                }
+                                PendingSecurityAction.CHANGE_PIN -> {
+                                    showPinSetupDialog = true
+                                }
+                                PendingSecurityAction.REMOVE_PIN -> {
+                                    viewModel.removePin()
+                                    showSecuritySheet = false
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.security_pin_removed)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is AppPinVerifyResult.Incorrect -> {
+                            securityPinError = context.getString(R.string.pin_wrong_error)
+                        }
+                        is AppPinVerifyResult.LockedOut -> {
+                            securityPinError = context.getString(
+                                R.string.pin_lockout_error,
+                                result.remainingSeconds
+                            )
+                        }
+                    }
+                }
+            }
+        )
     }
 
     if (showPinSetupDialog) {

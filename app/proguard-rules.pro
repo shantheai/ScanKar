@@ -1,7 +1,7 @@
-# ScanKar ProGuard / R8 Keep Rules
+# ScanKaro ProGuard / R8 Keep Rules
 
-# Keep Kotlin Serialization navigation routes
--keepattributes *Annotation*, InnerClasses
+# Keep Kotlin Serialization models, navigation routes, and generated serializers
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -16,14 +16,27 @@
 -keepclasseswithmembers class com.example.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.example.data.model.** { *; }
+-keep,includedescriptorclasses class com.example.data.model.**$$serializer { *; }
+-keepclassmembers class com.example.data.model.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.example.data.model.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
-# Google ML Kit Text Recognition v2 (Bundled Latin + Devanagari) & Document Scanner
+# Google ML Kit Text Recognition v2 (Bundled Latin + Devanagari), Barcode & Document Scanner
 -keep class com.google.mlkit.vision.text.** { *; }
+-keep class com.google.mlkit.vision.barcode.** { *; }
 -keep class com.google.mlkit.vision.documentscanner.** { *; }
 -keep class com.google.android.gms.common.annotation.KeepName { *; }
 -keep class com.google.android.gms.common.annotation.KeepForSdk { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# CameraX
+-keep class androidx.camera.** { *; }
+-dontwarn androidx.camera.**
 
 # Room entities and generated implementations
 -keep class * extends androidx.room.RoomDatabase

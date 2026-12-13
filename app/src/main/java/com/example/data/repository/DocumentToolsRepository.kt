@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.net.Uri
+import androidx.room.withTransaction
+import com.example.data.local.ScanKarDatabase
 import com.example.data.local.dao.DocumentDao
 import com.example.data.local.dao.FolderDao
 import com.example.data.local.entity.DocumentEntity
@@ -9,6 +11,7 @@ import com.example.data.model.CompressionLevel
 import com.example.data.model.DocumentType
 import com.example.data.model.ExportFormat
 import com.example.data.model.IdPhotoFormat
+import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PageNumberPosition
 import com.example.data.model.PageNumberStyle
@@ -29,6 +32,7 @@ import com.example.scanner.PdfImportEngine
 import com.example.scanner.PdfInfoSummary
 import com.example.scanner.PdfToolsEngine
 import com.example.scanner.SmartNameGenerator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -38,13 +42,21 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
+private data class CopiedPagePayload(
+    val file: File,
+    val extractedText: String = "",
+    val ocrBlocksJson: String = ""
+)
+
 /**
  * Coordinates all ScanKaro offline Studio Tools (Import PDF, Book Split, Timestamp, ID Photo Sheet,
- * Merge, Extract Pages, Compress, To PPT/Word/Excel, PDF to Images/Long Image, Sign, Watermark,
- * Smart Erase, Restore Photo, and Print preparation).
+ * Merge, Extract Pages, Split, Remove Pages, Rotate, Page Numbers, Grayscale, Compress,
+ * To PPT/Word/Excel/Text, PDF to Images/Long Image, Sign, Watermark, Smart Erase, Restore Photo,
+ * and Print preparation).
  */
 @Singleton
 class DocumentToolsRepository @Inject constructor(
+    private val database: ScanKarDatabase,
     private val documentDao: DocumentDao,
     private val folderDao: FolderDao,
     private val documentRepository: DocumentRepository,
@@ -81,6 +93,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -110,6 +125,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -128,8 +146,8 @@ class DocumentToolsRepository @Inject constructor(
             uris.forEachIndexed { idx, uri ->
                 val rawFile = File(docDir, "spread_raw_${idx + 1}.jpg")
                 if (fileStorageManager.copyUriToFile(uri, rawFile)) {
-                    val leftFile = File(docDir, "book_${idx + 1}_L_${System.currentTimeMillis()}.jpg")
-                    val rightFile = File(docDir, "book_${idx + 1}_R_${System.currentTimeMillis()}.jpg")
+                    val leftFile = File(docDir, "book_${idx + 1}_L_${System.nanoTime()}.jpg")
+                    val rightFile = File(docDir, "book_${idx + 1}_R_${System.nanoTime()}.jpg")
                     if (pageEditEngine.splitBookSpread(rawFile, leftFile, rightFile)) {
                         splitFiles.add(leftFile)
                         splitFiles.add(rightFile)
@@ -153,6 +171,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -171,7 +192,7 @@ class DocumentToolsRepository @Inject constructor(
         val stampLabel = SimpleDateFormat("dd MMM yyyy  HH:mm", Locale.getDefault()).format(Date(now))
         try {
             uris.forEachIndexed { idx, uri ->
-                val pageFile = File(docDir, "stamp_${idx + 1}_$now.jpg")
+                val pageFile = File(docDir, "stamp_${idx + 1}_${System.nanoTime()}.jpg")
                 if (fileStorageManager.copyUriToFile(uri, pageFile)) {
                     pageEditEngine.applyTimestampToPage(pageFile, pageFile, stampLabel)
                     stampedFiles.add(pageFile)
@@ -191,6 +212,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -226,6 +250,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.ID_CARD
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -239,7 +266,7 @@ class DocumentToolsRepository @Inject constructor(
     ): Long? = withContext(Dispatchers.IO) {
         if (documentIds.size < 2) return@withContext null
         val docDir = fileStorageManager.createDocumentDirectory()
-        val copiedFiles = mutableListOf<File>()
+        val copiedPayloads = mutableListOf<CopiedPagePayload>()
         try {
             var counter = 1
             documentIds.forEach { docId ->
@@ -247,27 +274,36 @@ class DocumentToolsRepository @Inject constructor(
                 details.orderedPages.forEach { page ->
                     val src = File(page.imagePath)
                     if (src.exists()) {
-                        val dest = File(docDir, "merged_${counter}_${System.currentTimeMillis()}.jpg")
+                        val dest = File(docDir, "merged_${counter}_${System.nanoTime()}.jpg")
                         src.copyTo(dest, overwrite = true)
-                        copiedFiles.add(dest)
+                        copiedPayloads.add(
+                            CopiedPagePayload(
+                                file = dest,
+                                extractedText = page.extractedText,
+                                ocrBlocksJson = page.ocrBlocksJson
+                            )
+                        )
                         counter++
                     }
                 }
             }
-            if (copiedFiles.isEmpty()) {
+            if (copiedPayloads.isEmpty()) {
                 docDir.deleteRecursively()
                 return@withContext null
             }
             val safeTitle = mergedTitle.trim().ifBlank { "Merged ${formatTimestampShort(System.currentTimeMillis())}" }
-            createDocumentFromPageFiles(
+            createDocumentFromPayloads(
                 docDir = docDir,
-                pageFiles = copiedFiles,
+                payloads = copiedPayloads,
                 title = safeTitle,
                 folderId = null,
                 tagsCsv = "Merged",
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -286,30 +322,39 @@ class DocumentToolsRepository @Inject constructor(
         if (picked.isEmpty()) return@withContext null
 
         val docDir = fileStorageManager.createDocumentDirectory()
-        val copiedFiles = mutableListOf<File>()
+        val copiedPayloads = mutableListOf<CopiedPagePayload>()
         try {
             picked.forEachIndexed { idx, page ->
                 val src = File(page.imagePath)
                 if (src.exists()) {
-                    val dest = File(docDir, "extracted_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                    val dest = File(docDir, "extracted_${idx + 1}_${System.nanoTime()}.jpg")
                     src.copyTo(dest, overwrite = true)
-                    copiedFiles.add(dest)
+                    copiedPayloads.add(
+                        CopiedPagePayload(
+                            file = dest,
+                            extractedText = page.extractedText,
+                            ocrBlocksJson = page.ocrBlocksJson
+                        )
+                    )
                 }
             }
-            if (copiedFiles.isEmpty()) {
+            if (copiedPayloads.isEmpty()) {
                 docDir.deleteRecursively()
                 return@withContext null
             }
             val safeTitle = newTitle.trim().ifBlank { "${source.document.title} (Extracted)" }
-            createDocumentFromPageFiles(
+            createDocumentFromPayloads(
                 docDir = docDir,
-                pageFiles = copiedFiles,
+                payloads = copiedPayloads,
                 title = safeTitle,
                 folderId = source.document.folderId,
                 tagsCsv = source.document.tagsCsv,
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -342,7 +387,15 @@ class DocumentToolsRepository @Inject constructor(
                     totalBefore += stats.beforeBytes
                     totalAfter += stats.afterBytes
                     val (w, h) = imageProcessor.readImageDimensions(file)
-                    documentDao.updatePage(page.copy(imageWidth = w, imageHeight = h, updatedAt = now))
+                    val dimensionsChanged = w != page.imageWidth || h != page.imageHeight
+                    documentDao.updatePage(
+                        page.copy(
+                            ocrBlocksJson = if (dimensionsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
+                    )
                 }
             }
         }
@@ -419,27 +472,34 @@ class DocumentToolsRepository @Inject constructor(
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
 
-        // Ensure OCR/Table exists when converting directly to Word or Excel from Home/Tools
+        // Run OCR across ALL pages missing extractedText when converting to Word or Excel
         if (format == ExportFormat.WORD || format == ExportFormat.EXCEL) {
-            val firstPage = details.orderedPages.firstOrNull()
-            if (firstPage != null && firstPage.extractedText.isBlank()) {
-                val ocr = ocrEngine.recognize(firstPage.imagePath, ocrLanguage)
-                if (ocr is OcrResult.Success) {
-                    documentRepository.savePageOcrText(
-                        documentId = documentId,
-                        pageId = firstPage.id,
-                        extractedText = ocr.text,
-                        blocks = ocr.blocks,
-                        imageWidth = ocr.imageWidth.takeIf { it > 0 },
-                        imageHeight = ocr.imageHeight.takeIf { it > 0 }
-                    )
-                    val analysis = structureEngine.analyze(ocr.blocks, organizationMode)
-                    documentRepository.saveDocumentStructure(
-                        documentId = documentId,
-                        docType = analysis.documentType,
-                        table = analysis.table
-                    )
+            val allBlocks = mutableListOf<OcrBlockData>()
+            details.orderedPages.forEach { page ->
+                if (page.extractedText.isBlank()) {
+                    val ocr = ocrEngine.recognize(page.imagePath, ocrLanguage)
+                    if (ocr is OcrResult.Success) {
+                        documentRepository.savePageOcrText(
+                            documentId = documentId,
+                            pageId = page.id,
+                            extractedText = ocr.text,
+                            blocks = ocr.blocks,
+                            imageWidth = ocr.imageWidth.takeIf { it > 0 },
+                            imageHeight = ocr.imageHeight.takeIf { it > 0 }
+                        )
+                        allBlocks.addAll(ocr.blocks)
+                    }
+                } else {
+                    allBlocks.addAll(documentRepository.decodeBlocks(page.ocrBlocksJson))
                 }
+            }
+            if (allBlocks.isNotEmpty() && documentRepository.decodeTable(details.document.tableJson) == null) {
+                val analysis = structureEngine.analyze(allBlocks, organizationMode)
+                documentRepository.saveDocumentStructure(
+                    documentId = documentId,
+                    docType = analysis.documentType,
+                    table = analysis.table
+                )
             }
             if (format == ExportFormat.EXCEL) {
                 val refreshed = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
@@ -519,20 +579,26 @@ class DocumentToolsRepository @Inject constructor(
             val picked = group.mapNotNull { oneBased -> ordered.getOrNull(oneBased - 1) }
             if (picked.isEmpty()) return@forEachIndexed
             val docDir = fileStorageManager.createDocumentDirectory()
-            val copiedFiles = mutableListOf<File>()
+            val copiedPayloads = mutableListOf<CopiedPagePayload>()
             try {
                 picked.forEachIndexed { idx, page ->
                     val src = File(page.imagePath)
                     if (src.exists()) {
-                        val dest = File(docDir, "split_${partIdx + 1}_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                        val dest = File(docDir, "split_${partIdx + 1}_${idx + 1}_${System.nanoTime()}.jpg")
                         src.copyTo(dest, overwrite = true)
-                        copiedFiles.add(dest)
+                        copiedPayloads.add(
+                            CopiedPagePayload(
+                                file = dest,
+                                extractedText = page.extractedText,
+                                ocrBlocksJson = page.ocrBlocksJson
+                            )
+                        )
                     }
                 }
-                if (copiedFiles.isNotEmpty()) {
-                    val newId = createDocumentFromPageFiles(
+                if (copiedPayloads.isNotEmpty()) {
+                    val newId = createDocumentFromPayloads(
                         docDir = docDir,
-                        pageFiles = copiedFiles,
+                        payloads = copiedPayloads,
                         title = "$cleanBase (Part ${partIdx + 1})",
                         folderId = source.document.folderId,
                         tagsCsv = source.document.tagsCsv,
@@ -543,6 +609,9 @@ class DocumentToolsRepository @Inject constructor(
                 } else {
                     docDir.deleteRecursively()
                 }
+            } catch (ce: CancellationException) {
+                docDir.deleteRecursively()
+                throw ce
             } catch (_: Exception) {
                 docDir.deleteRecursively()
             }
@@ -560,28 +629,32 @@ class DocumentToolsRepository @Inject constructor(
         val remaining = ordered.filter { it.id !in pageIdsToRemove }
         if (remaining.isEmpty() || remaining.size == ordered.size) return@withContext false
 
-        ordered.filter { it.id in pageIdsToRemove }.forEach { removed ->
-            documentDao.deletePageById(removed.id)
-            fileStorageManager.deleteFileQuietly(removed.imagePath)
-        }
+        val removedPages = ordered.filter { it.id in pageIdsToRemove }
         val reindexed = remaining.mapIndexed { idx, p -> p.copy(pageOrder = idx) }
-        documentDao.updatePages(reindexed)
         val firstFile = File(reindexed.first().imagePath)
         val now = System.currentTimeMillis()
         val thumbTarget = File(firstFile.parentFile ?: fileStorageManager.documentsRoot(), "thumb_$now.jpg")
         val thumbOk = imageProcessor.createDownsampledThumbnail(firstFile, thumbTarget)
+
+        database.withTransaction {
+            removedPages.forEach { removed ->
+                documentDao.deletePageById(removed.id)
+            }
+            documentDao.updatePages(reindexed)
+            documentDao.updateDocument(
+                details.document.copy(
+                    pageCount = reindexed.size,
+                    thumbnailPath = if (thumbOk) thumbTarget.absolutePath else details.document.thumbnailPath,
+                    pdfPath = null,
+                    pdfDirty = true,
+                    updatedAt = now
+                )
+            )
+            documentDao.refreshFtsIndex(documentId)
+        }
+        removedPages.forEach { fileStorageManager.deleteFileQuietly(it.imagePath) }
         if (thumbOk) fileStorageManager.deleteFileQuietly(details.document.thumbnailPath)
         fileStorageManager.deleteFileQuietly(details.document.pdfPath)
-        documentDao.updateDocument(
-            details.document.copy(
-                pageCount = reindexed.size,
-                thumbnailPath = if (thumbOk) thumbTarget.absolutePath else details.document.thumbnailPath,
-                pdfPath = null,
-                pdfDirty = true,
-                updatedAt = now
-            )
-        )
-        documentDao.refreshFtsIndex(documentId)
         true
     }
 
@@ -604,9 +677,11 @@ class DocumentToolsRepository @Inject constructor(
             if (pdfToolsEngine.rotateFileByDegrees(file, file, degrees)) {
                 rotatedAny = true
                 val (w, h) = imageProcessor.readImageDimensions(file)
+                val normalizedRot = ((page.rotationDegrees + degrees) % 360 + 360) % 360
                 documentDao.updatePage(
                     page.copy(
-                        rotationDegrees = (page.rotationDegrees + degrees) % 360,
+                        rotationDegrees = normalizedRot,
+                        ocrBlocksJson = "",
                         imageWidth = w,
                         imageHeight = h,
                         updatedAt = now
@@ -732,7 +807,7 @@ class DocumentToolsRepository @Inject constructor(
         val processed = mutableListOf<File>()
         try {
             imageFiles.forEachIndexed { idx, src ->
-                val dest = File(docDir, "${if (isSlides) "slide" else "board"}_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                val dest = File(docDir, "${if (isSlides) "slide" else "board"}_${idx + 1}_${System.nanoTime()}.jpg")
                 if (pdfToolsEngine.applyWhiteboardGlareFilter(src, dest, isSlides = isSlides)) {
                     processed.add(dest)
                 } else if (src.exists()) {
@@ -754,6 +829,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -768,9 +846,9 @@ class DocumentToolsRepository @Inject constructor(
         if (imageFiles.isEmpty()) return@withContext null
         val docDir = fileStorageManager.createDocumentDirectory()
         val copied = mutableListOf<File>()
-        try {
+        val docId = try {
             imageFiles.forEachIndexed { idx, src ->
-                val dest = File(docDir, "qset_${idx + 1}_${System.currentTimeMillis()}.jpg")
+                val dest = File(docDir, "qset_${idx + 1}_${System.nanoTime()}.jpg")
                 if (src.exists()) {
                     src.copyTo(dest, overwrite = true)
                     copied.add(dest)
@@ -780,7 +858,7 @@ class DocumentToolsRepository @Inject constructor(
                 docDir.deleteRecursively()
                 return@withContext null
             }
-            val docId = createDocumentFromPageFiles(
+            createDocumentFromPageFiles(
                 docDir = docDir,
                 pageFiles = copied,
                 title = "Question Set ${formatTimestampShort(System.currentTimeMillis())}",
@@ -789,7 +867,16 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.TEXT
             )
-            // Extract & group numbered questions on-device immediately
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
+        } catch (_: Exception) {
+            docDir.deleteRecursively()
+            return@withContext null
+        }
+
+        // Best-effort post-commit OCR; never deletes committed docDir if OCR fails
+        try {
             val details = documentDao.getDocumentWithDetails(docId)
             details?.orderedPages?.forEach { page ->
                 val ocr = ocrEngine.recognize(page.imagePath, defaultOcrLanguage)
@@ -810,11 +897,12 @@ class DocumentToolsRepository @Inject constructor(
                     )
                 }
             }
-            docId
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
-            docDir.deleteRecursively()
-            null
+            // Keep committed Question Set document intact; user can re-run OCR in Viewer.
         }
+        docId
     }
 
     suspend fun importLocalFilesAsDocument(
@@ -838,18 +926,18 @@ class DocumentToolsRepository @Inject constructor(
             imageFiles.forEachIndexed { idx, src ->
                 if (!src.exists()) return@forEachIndexed
                 if (bookSplit) {
-                    val left = File(docDir, "book_${idx + 1}_L_$now.jpg")
-                    val right = File(docDir, "book_${idx + 1}_R_$now.jpg")
+                    val left = File(docDir, "book_${idx + 1}_L_${System.nanoTime()}.jpg")
+                    val right = File(docDir, "book_${idx + 1}_R_${System.nanoTime()}.jpg")
                     if (pageEditEngine.splitBookSpread(src, left, right)) {
                         outFiles.add(left)
                         outFiles.add(right)
                     } else {
-                        val copy = File(docDir, "page_${idx + 1}_$now.jpg")
+                        val copy = File(docDir, "page_${idx + 1}_${System.nanoTime()}.jpg")
                         src.copyTo(copy, overwrite = true)
                         outFiles.add(copy)
                     }
                 } else {
-                    val dest = File(docDir, "page_${idx + 1}_$now.jpg")
+                    val dest = File(docDir, "page_${idx + 1}_${System.nanoTime()}.jpg")
                     src.copyTo(dest, overwrite = true)
                     if (restorePhoto) {
                         pageEditEngine.applyRestorePhotoFilter(dest, dest, strength = 0.72f)
@@ -877,6 +965,9 @@ class DocumentToolsRepository @Inject constructor(
                 defaultOcrLanguage = defaultOcrLanguage,
                 docType = DocumentType.DOCUMENT
             )
+        } catch (ce: CancellationException) {
+            docDir.deleteRecursively()
+            throw ce
         } catch (_: Exception) {
             docDir.deleteRecursively()
             null
@@ -891,57 +982,88 @@ class DocumentToolsRepository @Inject constructor(
         tagsCsv: String,
         defaultOcrLanguage: OcrLanguage,
         docType: DocumentType
+    ): Long = createDocumentFromPayloads(
+        docDir = docDir,
+        payloads = pageFiles.map { CopiedPagePayload(file = it) },
+        title = title,
+        folderId = folderId,
+        tagsCsv = tagsCsv,
+        defaultOcrLanguage = defaultOcrLanguage,
+        docType = docType
+    )
+
+    private suspend fun createDocumentFromPayloads(
+        docDir: File,
+        payloads: List<CopiedPagePayload>,
+        title: String,
+        folderId: Long?,
+        tagsCsv: String,
+        defaultOcrLanguage: OcrLanguage,
+        docType: DocumentType
     ): Long {
-        val thumbFile = File(docDir, "thumb.jpg")
-        val thumbOk = imageProcessor.createDownsampledThumbnail(pageFiles.first(), thumbFile)
         val now = System.currentTimeMillis()
-        val documentId = documentDao.insertDocument(
-            DocumentEntity(
-                title = title,
-                folderId = folderId,
-                tagsCsv = tagsCsv,
-                pageCount = pageFiles.size,
-                thumbnailPath = if (thumbOk) thumbFile.absolutePath else null,
-                pdfPath = null,
-                pdfDirty = true,
-                ocrLanguage = defaultOcrLanguage.storageKey,
-                docType = docType.storageKey,
-                createdAt = now,
-                updatedAt = now
+        val thumbFile = File(docDir, "thumb_$now.jpg")
+        val thumbOk = imageProcessor.createDownsampledThumbnail(payloads.first().file, thumbFile)
+        val dimensions = payloads.map { imageProcessor.readImageDimensions(it.file) }
+
+        return database.withTransaction {
+            val documentId = documentDao.insertDocument(
+                DocumentEntity(
+                    title = title,
+                    folderId = folderId,
+                    tagsCsv = tagsCsv,
+                    pageCount = payloads.size,
+                    thumbnailPath = if (thumbOk) thumbFile.absolutePath else null,
+                    pdfPath = null,
+                    pdfDirty = true,
+                    ocrLanguage = defaultOcrLanguage.storageKey,
+                    docType = docType.storageKey,
+                    createdAt = now,
+                    updatedAt = now
+                )
             )
-        )
-        val pageEntities = pageFiles.mapIndexed { idx, file ->
-            val (w, h) = imageProcessor.readImageDimensions(file)
-            PageEntity(
-                documentId = documentId,
-                pageOrder = idx,
-                imagePath = file.absolutePath,
-                rotationDegrees = 0,
-                extractedText = "",
-                imageWidth = w,
-                imageHeight = h,
-                updatedAt = now
-            )
+            val pageEntities = payloads.mapIndexed { idx, payload ->
+                val (w, h) = dimensions[idx]
+                PageEntity(
+                    documentId = documentId,
+                    pageOrder = idx,
+                    imagePath = payload.file.absolutePath,
+                    rotationDegrees = 0,
+                    extractedText = payload.extractedText,
+                    ocrBlocksJson = payload.ocrBlocksJson,
+                    imageWidth = w,
+                    imageHeight = h,
+                    updatedAt = now
+                )
+            }
+            documentDao.insertPages(pageEntities)
+            documentDao.refreshFtsIndex(documentId)
+            documentId
         }
-        documentDao.insertPages(pageEntities)
-        documentDao.refreshFtsIndex(documentId)
-        return documentId
     }
 
     private suspend fun refreshThumbnailAndMarkPdfDirty(documentId: Long) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return
         val firstPage = details.orderedPages.firstOrNull() ?: return
         val firstFile = File(firstPage.imagePath)
-        val thumbFile = details.document.thumbnailPath?.let { File(it) }
-            ?: File(firstFile.parentFile ?: fileStorageManager.documentsRoot(), "thumb.jpg")
-        val thumbOk = imageProcessor.createDownsampledThumbnail(firstFile, thumbFile)
+        val now = System.currentTimeMillis()
+        val thumbDir = firstFile.parentFile ?: fileStorageManager.documentsRoot()
+        val newThumbFile = File(thumbDir, "thumb_$now.jpg")
+        val thumbOk = imageProcessor.createDownsampledThumbnail(firstFile, newThumbFile)
+        val oldThumbPath = details.document.thumbnailPath
+        val oldPdfPath = details.document.pdfPath
         documentDao.updateDocument(
             details.document.copy(
-                thumbnailPath = if (thumbOk) thumbFile.absolutePath else details.document.thumbnailPath,
+                thumbnailPath = if (thumbOk) newThumbFile.absolutePath else oldThumbPath,
+                pdfPath = null,
                 pdfDirty = true,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             )
         )
+        if (thumbOk && oldThumbPath != null && oldThumbPath != newThumbFile.absolutePath) {
+            fileStorageManager.deleteFileQuietly(oldThumbPath)
+        }
+        fileStorageManager.deleteFileQuietly(oldPdfPath)
     }
 
     private fun formatTimestampShort(timestamp: Long): String =

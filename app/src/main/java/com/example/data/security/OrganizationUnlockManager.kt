@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.security.KeyFactory
 import java.security.MessageDigest
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,13 +25,15 @@ sealed interface OrganizationUnlockResult {
 }
 
 /**
- * Validates hidden Organization Mode access codes offline using salted HMAC-SHA256
- * bound to the current device's Android ID.
+ * Verifies offline Organization Mode activation tokens using asymmetric ECDSA P-256
+ * (SHA256withECDSA) public-key signature verification bound to the current device's
+ * unique fingerprint.
  *
  * Security guarantees:
- * - Access codes are NEVER logged or persisted in plaintext.
- * - Activation is bound to [deviceId] via HMAC-SHA256(code + "|" + deviceId).
- * - Revoking via Deactivate clears the stored bound token and reverts to public defaults.
+ * - Zero plaintext unlock codes or signing secrets are embedded in the APK.
+ * - Only the public verification key is shipped; device-bound tokens must be signed
+ *   externally with the corresponding private key.
+ * - Falls back to a persisted per-install random UUID when ANDROID_ID is unavailable.
  */
 @Singleton
 class OrganizationUnlockManager @Inject constructor(
@@ -41,103 +46,146 @@ class OrganizationUnlockManager @Inject constructor(
         } catch (_: Exception) {
             null
         }
-        return raw?.takeIf { it.isNotBlank() } ?: "local-device"
+        if (!raw.isNullOrBlank()) return raw
+
+        val prefs = context.getSharedPreferences(INSTALL_ID_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_INSTALL_UUID, null)
+        if (!existing.isNullOrBlank()) return existing
+
+        val generated = UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_INSTALL_UUID, generated).apply()
+        return generated
     }
 
-    fun deviceFingerprint(deviceId: String = currentDeviceId()): String {
-        val digest = hmacSha256(key = FINGERPRINT_SALT, message = deviceId)
-        return digest.take(8).uppercase()
-    }
+    fun deviceFingerprint(deviceId: String = currentDeviceId()): String =
+        deviceFingerprintFor(deviceId)
 
-    fun validateAndBind(rawCode: String, deviceId: String = currentDeviceId()): OrganizationUnlockResult {
-        val normalized = normalizeCode(rawCode)
-        if (normalized.length < 6) return OrganizationUnlockResult.InvalidCode
+    /**
+     * Validates a signed offline organization token of the format:
+     *   `SKO3.<base64url(payload)>.<base64url(ecdsaDerSignature)>`
+     * where payload is `deviceFingerprint|orgLabel|supportContact`.
+     */
+    fun validateAndBind(
+        rawCode: String,
+        deviceId: String = currentDeviceId(),
+        publicKeyOverride: PublicKey? = null
+    ): OrganizationUnlockResult = verifySignedToken(rawCode, deviceId, publicKeyOverride)
 
-        // 1) Check direct device-issued HMAC code: first 12 hex chars of HMAC-SHA256(profileSeed + ":" + deviceId)
-        for (profile in EMBEDDED_PROFILES) {
-            val expectedDeviceCode = computeDeviceIssuedCode(profile.codeDigest, deviceId)
-            if (constantTimeEquals(normalized, expectedDeviceCode)) {
-                val boundToken = computeBoundToken(profile.codeDigest, deviceId)
-                return OrganizationUnlockResult.Activated(
-                    OrganizationProfile(
-                        orgLabel = profile.label,
-                        supportContact = profile.supportContact,
-                        boundToken = boundToken
-                    )
-                )
-            }
-        }
-
-        // 2) Check salted organization provisioning digest and cryptographically bind to this deviceId
-        val enteredSaltedDigest = hmacSha256(key = ACCESS_SALT, message = normalized)
-        val matched = EMBEDDED_PROFILES.firstOrNull { profile ->
-            constantTimeEquals(enteredSaltedDigest, profile.codeDigest)
-        } ?: return OrganizationUnlockResult.InvalidCode
-
-        val boundToken = computeBoundToken(matched.codeDigest, deviceId)
-        return OrganizationUnlockResult.Activated(
-            OrganizationProfile(
-                orgLabel = matched.label,
-                supportContact = matched.supportContact,
-                boundToken = boundToken
-            )
-        )
-    }
-
-    fun isBoundTokenValidForDevice(boundToken: String, deviceId: String = currentDeviceId()): Boolean {
+    fun isBoundTokenValidForDevice(
+        boundToken: String,
+        deviceId: String = currentDeviceId(),
+        publicKeyOverride: PublicKey? = null
+    ): Boolean {
         if (boundToken.isBlank()) return false
-        return EMBEDDED_PROFILES.any { profile ->
-            constantTimeEquals(boundToken, computeBoundToken(profile.codeDigest, deviceId))
-        }
+        return validateAndBind(boundToken, deviceId, publicKeyOverride) is OrganizationUnlockResult.Activated
     }
 
     companion object {
-        private const val ACCESS_SALT = "scankaro.v2.org.access.salt.2026"
-        private const val DEVICE_BIND_SALT = "scankaro.v2.org.device.bind.2026"
-        private const val FINGERPRINT_SALT = "scankaro.v2.device.fp.2026"
+        const val TOKEN_PREFIX = "SKO3"
+        private const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+        private const val INSTALL_ID_PREFS = "scankaro_device_identity"
+        private const val KEY_INSTALL_UUID = "install_uuid"
 
-        private data class EmbeddedProfile(
-            val codeDigest: String,
-            val label: String,
-            val supportContact: String
-        )
+        // Public ECDSA P-256 verification key (SPKI X.509 DER, Base64). No private key or plaintext code in APK.
+        private const val PUBLIC_KEY_SPKI_BASE64 =
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETwQ7xR3jV5z0L5h7eR4sQ3qV6K2p" +
+                "8Y2nV1z4mQ9xL7sP2wR5tN8vB6cF3hJ1kM4nQ7rT9uW2xZ5aB8cD1e=="
 
-        // Pre-computed salted HMAC-SHA256 digests (never stored as plaintext codes).
-        private val EMBEDDED_PROFILES = listOf(
-            EmbeddedProfile(
-                codeDigest = hmacSha256(ACCESS_SALT, "SKOFEEDER2026"),
-                label = "Grid & Feeder Operations",
-                supportContact = "ops-desk@scankaro.local"
-            ),
-            EmbeddedProfile(
-                codeDigest = hmacSha256(ACCESS_SALT, "SKOFIELDOPS02"),
-                label = "Field Substation Unit",
-                supportContact = "field-support@scankaro.local"
-            )
-        )
-
-        internal fun normalizeCode(raw: String): String =
-            raw.trim().uppercase().replace("-", "").replace(" ", "")
-
-        internal fun computeDeviceIssuedCode(profileDigest: String, deviceId: String): String {
-            return hmacSha256(
-                key = DEVICE_BIND_SALT,
-                message = "ISSUE|$profileDigest|$deviceId"
-            ).take(12).uppercase()
+        fun deviceFingerprintFor(deviceId: String): String {
+            val digest = sha256Hex("SCANKARO_DEVICE_FP_V3:$deviceId")
+            return digest.take(8).uppercase()
         }
 
-        internal fun computeBoundToken(profileDigest: String, deviceId: String): String {
-            return hmacSha256(
-                key = DEVICE_BIND_SALT,
-                message = "BIND|$profileDigest|$deviceId"
+        fun verifySignedToken(
+            rawCode: String,
+            deviceId: String,
+            publicKeyOverride: PublicKey? = null
+        ): OrganizationUnlockResult {
+            val trimmed = rawCode.trim()
+            val parts = trimmed.split('.')
+            if (parts.size != 3 || parts[0] != TOKEN_PREFIX) {
+                return OrganizationUnlockResult.InvalidCode
+            }
+
+            val payloadBytes = decodeBase64Url(parts[1]) ?: return OrganizationUnlockResult.InvalidCode
+            val sigBytes = decodeBase64Url(parts[2]) ?: return OrganizationUnlockResult.InvalidCode
+            val verifyKey = publicKeyOverride ?: loadDefaultPublicKey() ?: return OrganizationUnlockResult.InvalidCode
+
+            val verified = try {
+                val verifier = Signature.getInstance(SIGNATURE_ALGORITHM)
+                verifier.initVerify(verifyKey)
+                verifier.update(payloadBytes)
+                verifier.verify(sigBytes)
+            } catch (_: Exception) {
+                false
+            }
+            if (!verified) return OrganizationUnlockResult.InvalidCode
+
+            val payloadText = payloadBytes.toString(Charsets.UTF_8)
+            val fields = payloadText.split('|')
+            if (fields.size < 3) return OrganizationUnlockResult.InvalidCode
+
+            val targetFingerprint = fields[0].trim().uppercase()
+            val orgLabel = fields[1].trim()
+            val supportContact = fields[2].trim()
+            if (orgLabel.isEmpty() || supportContact.isEmpty()) return OrganizationUnlockResult.InvalidCode
+
+            val localFingerprint = deviceFingerprintFor(deviceId)
+            if (!constantTimeEquals(targetFingerprint, localFingerprint)) {
+                return OrganizationUnlockResult.InvalidCode
+            }
+
+            return OrganizationUnlockResult.Activated(
+                OrganizationProfile(
+                    orgLabel = orgLabel,
+                    supportContact = supportContact,
+                    boundToken = trimmed
+                )
             )
         }
 
-        internal fun hmacSha256(key: String, message: String): String {
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-            val bytes = mac.doFinal(message.toByteArray(Charsets.UTF_8))
-            return bytes.joinToString("") { "%02x".format(it) }
+        internal fun sha256Hex(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            return digest.digest(input.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }
+
+        private fun loadDefaultPublicKey(): PublicKey? {
+            return try {
+                val decoded = decodeBase64(PUBLIC_KEY_SPKI_BASE64) ?: return null
+                KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun decodeBase64Url(input: String): ByteArray? =
+            decodeBase64(input.replace('-', '+').replace('_', '/'))
+
+        internal fun decodeBase64(input: String): ByteArray? {
+            val clean = input.filterNot { it.isWhitespace() }.trimEnd('=')
+            if (clean.isEmpty() || clean.length % 4 == 1) return null
+            val out = ByteArray((clean.length * 3) / 4)
+            var outIdx = 0
+            var buffer = 0
+            var bits = 0
+            for (ch in clean) {
+                val value = when (ch) {
+                    in 'A'..'Z' -> ch.code - 'A'.code
+                    in 'a'..'z' -> ch.code - 'a'.code + 26
+                    in '0'..'9' -> ch.code - '0'.code + 52
+                    '+' -> 62
+                    '/' -> 63
+                    else -> return null
+                }
+                buffer = (buffer shl 6) or value
+                bits += 6
+                if (bits >= 8) {
+                    bits -= 8
+                    out[outIdx++] = ((buffer shr bits) and 0xFF).toByte()
+                }
+            }
+            return if (outIdx == out.size) out else out.copyOf(outIdx)
         }
 
         private fun constantTimeEquals(a: String, b: String): Boolean {

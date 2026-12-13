@@ -8,10 +8,12 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -101,8 +103,7 @@ object ScanReviewMath {
     const val MAX_CONTRAST = 1.8f
 
     fun rotateLeftDegrees(currentDegrees: Int): Int {
-        val normalized = ((currentDegrees - 90) % 360 + 360) % 360
-        return normalized
+        return ((currentDegrees - 90) % 360 + 360) % 360
     }
 
     fun clampBrightness(value: Float): Float = value.coerceIn(MIN_BRIGHTNESS, MAX_BRIGHTNESS)
@@ -180,7 +181,6 @@ object ScanReviewMath {
         val contrastTranslate = 128f * (1f - finalContrast)
         val totalTranslate = contrastTranslate + baseBrightnessOffset + (b * 160f)
 
-        // Saturation matrix (Rec. 709 luma weights)
         val invSat = 1f - saturation
         val lr = 0.2126f * invSat
         val lg = 0.7152f * invSat
@@ -205,6 +205,25 @@ object ScanReviewMath {
             0f, 0f, 0f, 1f, 0f
         )
     }
+
+    /**
+     * Pure brightness/contrast adjustment matrix suitable for real-time GPU preview overlays
+     * on top of a base preset bitmap without re-decoding or re-running CPU passes per drag tick.
+     */
+    fun buildAdjustmentColorMatrixValues(
+        brightness: Float,
+        contrast: Float
+    ): FloatArray {
+        val b = clampBrightness(brightness)
+        val c = clampContrast(contrast)
+        val translate = 128f * (1f - c) + (b * 160f)
+        return floatArrayOf(
+            c, 0f, 0f, 0f, translate,
+            0f, c, 0f, 0f, translate,
+            0f, 0f, c, 0f, translate,
+            0f, 0f, 0f, 1f, 0f
+        )
+    }
 }
 
 @Singleton
@@ -218,19 +237,34 @@ class ScanFilterEngine @Inject constructor() {
         brightness: Float,
         contrast: Float,
         maxEdgePx: Int = 1280
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        val base = decodeTransformedBitmap(
-            file = originalFile,
-            userRotationDegrees = rotationDegrees,
-            cropRect = cropRect,
-            maxEdgePx = maxEdgePx
-        ) ?: return@withContext null
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        currentCoroutineContext().ensureActive()
+        val base = withContext(Dispatchers.IO) {
+            decodeTransformedBitmap(
+                file = originalFile,
+                userRotationDegrees = rotationDegrees,
+                cropRect = cropRect,
+                maxEdgePx = maxEdgePx
+            )
+        } ?: return@withContext null
 
-        val filtered = applyFilterToBitmap(base, filter, brightness, contrast)
-        if (filtered !== base) {
+        try {
+            currentCoroutineContext().ensureActive()
+            val filtered = applyFilterToBitmap(base, filter, brightness, contrast)
+            if (filtered !== base) {
+                base.recycle()
+            }
+            filtered
+        } catch (ce: CancellationException) {
             base.recycle()
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            base.recycle()
+            null
+        } catch (_: Exception) {
+            base.recycle()
+            null
         }
-        filtered
     }
 
     suspend fun renderFilterThumbnails(
@@ -238,30 +272,43 @@ class ScanFilterEngine @Inject constructor() {
         rotationDegrees: Int,
         cropRect: NormalizedCropRect,
         thumbSizePx: Int = 180
-    ): Map<ScanPageFilter, Bitmap> = withContext(Dispatchers.IO) {
-        val base = decodeTransformedBitmap(
-            file = originalFile,
-            userRotationDegrees = rotationDegrees,
-            cropRect = cropRect,
-            maxEdgePx = thumbSizePx
-        ) ?: return@withContext emptyMap()
+    ): Map<ScanPageFilter, Bitmap> = withContext(Dispatchers.Default) {
+        currentCoroutineContext().ensureActive()
+        val base = withContext(Dispatchers.IO) {
+            decodeTransformedBitmap(
+                file = originalFile,
+                userRotationDegrees = rotationDegrees,
+                cropRect = cropRect,
+                maxEdgePx = thumbSizePx
+            )
+        } ?: return@withContext emptyMap()
 
         val result = linkedMapOf<ScanPageFilter, Bitmap>()
-        ScanPageFilter.entries.forEach { preset ->
-            val rendered = if (preset == ScanPageFilter.ORIGINAL) {
-                base.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                applyFilterToBitmap(
-                    source = base,
-                    filter = preset,
-                    brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
-                    contrast = ScanReviewMath.DEFAULT_CONTRAST
-                )
+        try {
+            ScanPageFilter.entries.forEach { preset ->
+                currentCoroutineContext().ensureActive()
+                val rendered = if (preset == ScanPageFilter.ORIGINAL) {
+                    base.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    applyFilterToBitmap(
+                        source = base,
+                        filter = preset,
+                        brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
+                        contrast = ScanReviewMath.DEFAULT_CONTRAST
+                    )
+                }
+                result[preset] = rendered
             }
-            result[preset] = rendered
+            result
+        } catch (ce: CancellationException) {
+            result.values.forEach { if (!it.isRecycled) it.recycle() }
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            result.values.forEach { if (!it.isRecycled) it.recycle() }
+            emptyMap()
+        } finally {
+            base.recycle()
         }
-        base.recycle()
-        result
     }
 
     suspend fun bakePageToFile(
@@ -273,7 +320,7 @@ class ScanFilterEngine @Inject constructor() {
         brightness: Float,
         contrast: Float,
         maxEdgePx: Int = 2400
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.Default) {
         val rendered = renderPreviewBitmap(
             originalFile = originalFile,
             rotationDegrees = rotationDegrees,
@@ -285,13 +332,12 @@ class ScanFilterEngine @Inject constructor() {
         ) ?: return@withContext false
 
         try {
-            outputFile.parentFile?.mkdirs()
-            val tmp = File(outputFile.parentFile, "${outputFile.name}.tmp")
-            FileOutputStream(tmp).use { out ->
-                rendered.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            currentCoroutineContext().ensureActive()
+            withContext(Dispatchers.IO) {
+                ImageProcessor.writeBitmapAtomically(rendered, outputFile, quality = 92)
             }
-            if (outputFile.exists()) outputFile.delete()
-            tmp.renameTo(outputFile)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         } finally {
@@ -315,22 +361,48 @@ class ScanFilterEngine @Inject constructor() {
             sampleSize *= 2
         }
 
-        val decoded = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+        val decoded = try {
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            null
+        } ?: return null
+
+        val orientation = readExifOrientation(file)
+        val combinedMatrix = Matrix()
+        var needsTransform = false
+        ImageProcessor.exifOrientationMatrix(orientation)?.let { exifMatrix ->
+            combinedMatrix.postConcat(exifMatrix)
+            needsTransform = true
+        }
+        val normalizedUserRot = ((userRotationDegrees % 360) + 360) % 360
+        if (normalizedUserRot != 0) {
+            combinedMatrix.postRotate(normalizedUserRot.toFloat())
+            needsTransform = true
+        }
+
+        val rotated = if (needsTransform) {
+            try {
+                val r = Bitmap.createBitmap(
+                    decoded,
+                    0,
+                    0,
+                    decoded.width,
+                    decoded.height,
+                    combinedMatrix,
+                    true
+                )
+                if (r !== decoded) decoded.recycle()
+                r
+            } catch (_: OutOfMemoryError) {
+                decoded.recycle()
+                return null
             }
-        ) ?: return null
-
-        val exifRotation = readExifRotationDegrees(file)
-        val totalRotation = ((exifRotation + userRotationDegrees) % 360 + 360) % 360
-
-        val rotated = if (totalRotation != 0) {
-            val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
-            val r = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (r !== decoded) decoded.recycle()
-            r
         } else {
             decoded
         }
@@ -345,9 +417,14 @@ class ScanFilterEngine @Inject constructor() {
             val h = ((clampedCrop.bottom - clampedCrop.top) * rotated.height)
                 .roundToInt()
                 .coerceIn(1, rotated.height - y)
-            val c = Bitmap.createBitmap(rotated, x, y, w, h)
-            if (c !== rotated) rotated.recycle()
-            c
+            try {
+                val c = Bitmap.createBitmap(rotated, x, y, w, h)
+                if (c !== rotated) rotated.recycle()
+                c
+            } catch (_: OutOfMemoryError) {
+                rotated.recycle()
+                return null
+            }
         } else {
             rotated
         }
@@ -357,29 +434,31 @@ class ScanFilterEngine @Inject constructor() {
             val scale = maxEdgePx.toFloat() / longest.toFloat()
             val nw = (cropped.width * scale).roundToInt().coerceAtLeast(1)
             val nh = (cropped.height * scale).roundToInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(cropped, nw, nh, true)
-            if (scaled !== cropped) cropped.recycle()
-            scaled
+            try {
+                val scaled = Bitmap.createScaledBitmap(cropped, nw, nh, true)
+                if (scaled !== cropped) cropped.recycle()
+                scaled
+            } catch (_: OutOfMemoryError) {
+                cropped.recycle()
+                null
+            }
         } else {
             cropped
         }
     }
 
-    private fun readExifRotationDegrees(file: File): Int {
+    private fun readExifOrientation(file: File): Int {
         return try {
-            val exif = ExifInterface(file.absolutePath)
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
         } catch (_: Exception) {
-            0
+            ExifInterface.ORIENTATION_NORMAL
         }
     }
 
-    private fun applyFilterToBitmap(
+    private suspend fun applyFilterToBitmap(
         source: Bitmap,
         filter: ScanPageFilter,
         brightness: Float,
@@ -393,97 +472,138 @@ class ScanFilterEngine @Inject constructor() {
         }
 
         val working = if (filter == ScanPageFilter.NO_SHADOW) {
-            flattenShadows(source)
+            flattenShadowsStriped(source)
         } else {
             source
         }
 
         val matrixValues = ScanReviewMath.buildColorMatrixValues(filter, brightness, contrast)
         val out = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+        try {
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+            }
+            canvas.drawBitmap(working, 0f, 0f, paint)
+        } catch (t: Throwable) {
+            out.recycle()
+            if (working !== source) working.recycle()
+            throw t
         }
-        canvas.drawBitmap(working, 0f, 0f, paint)
         if (working !== source) {
             working.recycle()
         }
 
         if (filter == ScanPageFilter.BW || filter == ScanPageFilter.ECO) {
-            applyMonochromeDocumentPass(out, isEco = filter == ScanPageFilter.ECO)
+            try {
+                applyMonochromeDocumentPassStriped(out, isEco = filter == ScanPageFilter.ECO)
+            } catch (t: Throwable) {
+                out.recycle()
+                throw t
+            }
         }
         return out
     }
 
     /**
-     * Estimates smooth local illumination by downsampling heavily and upscaling back,
-     * then divides each pixel by its local background so uneven shadows lift cleanly to white.
+     * Strip-based local illumination flattener: processes horizontal bands of [STRIP_HEIGHT] rows
+     * reusing two small IntArrays instead of allocating three full-frame pixel arrays (>100 MB on
+     * 2400x3200 scans).
      */
-    private fun flattenShadows(source: Bitmap): Bitmap {
+    private suspend fun flattenShadowsStriped(source: Bitmap): Bitmap {
         val w = source.width
         val h = source.height
         val bgW = max(12, w / 24)
         val bgH = max(12, h / 24)
-        val tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
-        val bg = Bitmap.createScaledBitmap(tiny, w, h, true)
-        tiny.recycle()
+        var tiny: Bitmap? = null
+        var bg: Bitmap? = null
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
+            bg = Bitmap.createScaledBitmap(tiny, w, h, true)
+            tiny.recycle()
+            tiny = null
 
-        val srcPixels = IntArray(w * h)
-        val bgPixels = IntArray(w * h)
-        source.getPixels(srcPixels, 0, w, 0, 0, w, h)
-        bg.getPixels(bgPixels, 0, w, 0, 0, w, h)
-        bg.recycle()
+            val bandMaxH = min(STRIP_HEIGHT, h)
+            val srcStrip = IntArray(w * bandMaxH)
+            val bgStrip = IntArray(w * bandMaxH)
 
-        val outPixels = IntArray(w * h)
-        for (i in srcPixels.indices) {
-            val sp = srcPixels[i]
-            val bp = bgPixels[i]
-            val sr = (sp shr 16) and 0xFF
-            val sg = (sp shr 8) and 0xFF
-            val sb = sp and 0xFF
+            var y = 0
+            while (y < h) {
+                currentCoroutineContext().ensureActive()
+                val stripH = min(STRIP_HEIGHT, h - y)
+                val count = w * stripH
+                source.getPixels(srcStrip, 0, w, 0, y, w, stripH)
+                bg.getPixels(bgStrip, 0, w, 0, y, w, stripH)
 
-            val br = max(48, (bp shr 16) and 0xFF)
-            val bgC = max(48, (bp shr 8) and 0xFF)
-            val bb = max(48, bp and 0xFF)
+                for (i in 0 until count) {
+                    val sp = srcStrip[i]
+                    val bp = bgStrip[i]
+                    val sr = (sp shr 16) and 0xFF
+                    val sg = (sp shr 8) and 0xFF
+                    val sb = sp and 0xFF
 
-            val nr = min(255, (sr * 246) / br)
-            val ng = min(255, (sg * 246) / bgC)
-            val nb = min(255, (sb * 246) / bb)
-            outPixels[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
-        }
+                    val br = max(48, (bp shr 16) and 0xFF)
+                    val bgC = max(48, (bp shr 8) and 0xFF)
+                    val bb = max(48, bp and 0xFF)
 
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            setPixels(outPixels, 0, w, 0, 0, w, h)
+                    val nr = min(255, (sr * 246) / br)
+                    val ng = min(255, (sg * 246) / bgC)
+                    val nb = min(255, (sb * 246) / bb)
+                    srcStrip[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                }
+                out.setPixels(srcStrip, 0, w, 0, y, w, stripH)
+                y += stripH
+            }
+            return out
+        } catch (t: Throwable) {
+            out.recycle()
+            throw t
+        } finally {
+            tiny?.let { if (!it.isRecycled) it.recycle() }
+            bg?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
     /**
-     * Crisp B&W thresholding or ink-saving Eco pass (lifts mid-tones to clean paper white while
-     * softening heavy solid black ink regions into readable dark charcoal).
+     * Strip-based crisp B&W thresholding or ink-saving Eco pass with cooperative cancellation.
      */
-    private fun applyMonochromeDocumentPass(bitmap: Bitmap, isEco: Boolean) {
+    private suspend fun applyMonochromeDocumentPassStriped(bitmap: Bitmap, isEco: Boolean) {
         val w = bitmap.width
         val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            val luma = (p shr 16) and 0xFF
-            val mapped = if (isEco) {
-                when {
-                    luma > 165 -> 255
-                    luma < 52 -> 64 // Ink-saving dark charcoal instead of solid black
-                    else -> (((luma - 52) * 191) / 113 + 64).coerceIn(64, 255)
+        val bandMaxH = min(STRIP_HEIGHT, h)
+        val strip = IntArray(w * bandMaxH)
+
+        var y = 0
+        while (y < h) {
+            currentCoroutineContext().ensureActive()
+            val stripH = min(STRIP_HEIGHT, h - y)
+            val count = w * stripH
+            bitmap.getPixels(strip, 0, w, 0, y, w, stripH)
+            for (i in 0 until count) {
+                val p = strip[i]
+                val luma = (p shr 16) and 0xFF
+                val mapped = if (isEco) {
+                    when {
+                        luma > 165 -> 255
+                        luma < 52 -> 64
+                        else -> (((luma - 52) * 191) / 113 + 64).coerceIn(64, 255)
+                    }
+                } else {
+                    when {
+                        luma > 175 -> 255
+                        luma < 72 -> 12
+                        else -> (((luma - 72) * 243) / 103 + 12).coerceIn(12, 255)
+                    }
                 }
-            } else {
-                when {
-                    luma > 175 -> 255
-                    luma < 72 -> 12
-                    else -> (((luma - 72) * 243) / 103 + 12).coerceIn(12, 255)
-                }
+                strip[i] = (0xFF shl 24) or (mapped shl 16) or (mapped shl 8) or mapped
             }
-            pixels[i] = (0xFF shl 24) or (mapped shl 16) or (mapped shl 8) or mapped
+            bitmap.setPixels(strip, 0, w, 0, y, w, stripH)
+            y += stripH
         }
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
+    companion object {
+        private const val STRIP_HEIGHT = 64
     }
 }

@@ -182,23 +182,13 @@ fun OnboardingScreen(
                             ) {
                                 FilterChip(
                                     selected = currentLanguage == AppLanguage.ENGLISH || currentLanguage == AppLanguage.SYSTEM,
-                                    onClick = {
-                                        onSelectLanguage(AppLanguage.ENGLISH)
-                                        AppCompatDelegate.setApplicationLocales(
-                                            LocaleListCompat.forLanguageTags("en")
-                                        )
-                                    },
+                                    onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
                                     label = { Text(stringResource(R.string.settings_lang_english)) },
                                     modifier = Modifier.testTag("onboarding_lang_en")
                                 )
                                 FilterChip(
                                     selected = currentLanguage == AppLanguage.HINDI,
-                                    onClick = {
-                                        onSelectLanguage(AppLanguage.HINDI)
-                                        AppCompatDelegate.setApplicationLocales(
-                                            LocaleListCompat.forLanguageTags("hi")
-                                        )
-                                    },
+                                    onClick = { onSelectLanguage(AppLanguage.HINDI) },
                                     label = { Text(stringResource(R.string.settings_lang_hindi)) },
                                     modifier = Modifier.testTag("onboarding_lang_hi")
                                 )

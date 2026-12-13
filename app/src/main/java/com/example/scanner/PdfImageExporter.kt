@@ -15,9 +15,10 @@ import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 
 data class ImageBatchExportResult(
     val exportedCount: Int,
@@ -89,17 +90,25 @@ class PdfImageExporter @Inject constructor(
         }
 
         val gapPx = 16
-        val rawTotalHeight = pageHeights.sum() + gapPx * (validFiles.size - 1).coerceAtLeast(0)
+        val gapCount = (validFiles.size - 1).coerceAtLeast(0)
+        val rawTotalHeight = pageHeights.sum().toLong() + gapPx.toLong() * gapCount
         val scaleDown = if (rawTotalHeight > MAX_LONG_IMAGE_HEIGHT_PX) {
             MAX_LONG_IMAGE_HEIGHT_PX.toFloat() / rawTotalHeight.toFloat()
         } else {
             1f
         }
-        val finalWidth = (targetWidth * scaleDown).toInt().coerceAtLeast(480)
-        val finalHeights = pageHeights.map { (it * scaleDown).toInt().coerceAtLeast(80) }
-        val finalGap = (gapPx * scaleDown).toInt().coerceAtLeast(4)
-        val finalTotalHeight = (finalHeights.sum() + finalGap * (validFiles.size - 1).coerceAtLeast(0))
-            .coerceAtMost(MAX_LONG_IMAGE_HEIGHT_PX)
+        val finalWidth = (targetWidth * scaleDown).roundToInt().coerceAtLeast(320)
+        val finalGap = if (gapCount > 0) (gapPx * scaleDown).roundToInt().coerceAtLeast(2) else 0
+        val availableForPages = (MAX_LONG_IMAGE_HEIGHT_PX - finalGap * gapCount).coerceAtLeast(validFiles.size)
+        val rawHeightsSum = pageHeights.sum().coerceAtLeast(1).toDouble()
+        val finalHeights = if (scaleDown < 1f) {
+            pageHeights.map { h ->
+                ((h.toDouble() / rawHeightsSum) * availableForPages).toInt().coerceAtLeast(1)
+            }
+        } else {
+            pageHeights
+        }
+        val finalTotalHeight = (finalHeights.sum() + finalGap * gapCount).coerceAtLeast(1)
 
         val stitched = try {
             Bitmap.createBitmap(finalWidth, finalTotalHeight, Bitmap.Config.RGB_565)
@@ -107,7 +116,7 @@ class PdfImageExporter @Inject constructor(
             return null
         }
 
-        val tempFile = File(context.cacheDir, "long_${System.currentTimeMillis()}.jpg")
+        val tempFile = File(context.cacheDir, "long_${System.nanoTime()}.jpg")
         try {
             val canvas = Canvas(stitched)
             canvas.drawColor(Color.WHITE)
@@ -116,20 +125,24 @@ class PdfImageExporter @Inject constructor(
 
             validFiles.forEachIndexed { idx, file ->
                 val targetH = finalHeights[idx]
-                val decoded = imageProcessor.decodeSampledBitmap(file, finalWidth, targetH)
-                if (decoded != null) {
-                    try {
-                        val dest = Rect(0, currentTop, finalWidth, (currentTop + targetH).coerceAtMost(finalTotalHeight))
-                        canvas.drawBitmap(decoded, null, dest, paint)
-                    } finally {
-                        decoded.recycle()
+                val bottom = (currentTop + targetH).coerceAtMost(finalTotalHeight)
+                if (bottom > currentTop) {
+                    val decoded = imageProcessor.decodeSampledBitmap(file, finalWidth, targetH)
+                    if (decoded != null) {
+                        try {
+                            val dest = Rect(0, currentTop, finalWidth, bottom)
+                            canvas.drawBitmap(decoded, null, dest, paint)
+                        } finally {
+                            decoded.recycle()
+                        }
                     }
                 }
-                currentTop += targetH + finalGap
+                currentTop = bottom + finalGap
             }
 
-            FileOutputStream(tempFile).use { out ->
-                stitched.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            if (!ImageProcessor.writeBitmapAtomically(stitched, tempFile, quality = 88)) {
+                tempFile.delete()
+                return null
             }
         } catch (_: Exception) {
             tempFile.delete()
@@ -164,23 +177,25 @@ class PdfImageExporter @Inject constructor(
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             if (uri != null) {
                 try {
-                    resolver.openOutputStream(uri)?.use { out ->
+                    val outStream = resolver.openOutputStream(uri)
+                        ?: throw IOException("Unable to open MediaStore Images output stream")
+                    outStream.use { out ->
                         FileInputStream(sourceFile).use { input ->
                             input.copyTo(out)
                         }
+                        out.flush()
                     }
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
                     return uri to true
                 } catch (_: Exception) {
-                    resolver.delete(uri, null, null)
+                    runCatching { resolver.delete(uri, null, null) }
                 }
             }
         }
 
-        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-        val outDir = File(baseDir, "exports/images").apply { mkdirs() }
+        val outDir = File(context.cacheDir, "exports/images").apply { mkdirs() }
         val outFile = File(outDir, safeName)
         return try {
             sourceFile.copyTo(outFile, overwrite = true)

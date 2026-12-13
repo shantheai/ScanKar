@@ -2,6 +2,8 @@ package com.example.scanner
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
@@ -14,9 +16,11 @@ import androidx.core.content.FileProvider
 import com.example.data.model.OcrBlockData
 import com.example.data.model.PdfQuality
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,8 +50,9 @@ typealias PdfExportResult = ExportFileResult
 
 /**
  * Generates watermark-free multi-page PDFs locally via [android.graphics.pdf.PdfDocument],
- * optionally drawing a transparent searchable OCR text layer mapped to page bounding boxes,
- * and saves exported files directly to Downloads/ScanKaro without requiring storage permissions.
+ * optionally drawing a near-transparent searchable OCR text layer (alpha=1 so Skia preserves
+ * glyphs in the PDF stream) underneath the page bitmap, and saves exported files directly to
+ * Downloads/ScanKaro without requiring storage permissions.
  */
 @Singleton
 class PdfGenerator @Inject constructor(
@@ -67,7 +72,7 @@ class PdfGenerator @Inject constructor(
     }
 
     /**
-     * Generates a watermark-free PDF from [pages], optionally embedding an invisible selectable/
+     * Generates a watermark-free PDF from [pages], optionally embedding a selectable/
      * searchable OCR text layer aligned to each block's bounding box.
      */
     fun generatePdfFromPages(
@@ -80,20 +85,26 @@ class PdfGenerator @Inject constructor(
 
         val pdfDocument = PdfDocument()
         val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        val invisibleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.TRANSPARENT
-            alpha = 0
+        // Alpha = 1 prevents Skia's PDF backend from culling alpha-0 text ops while remaining
+        // completely invisible underneath the opaque page bitmap drawn immediately afterward.
+        val searchableTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(1, 0, 0, 0)
         }
-        val maxPx = (PDF_RENDER_MAX_PX * options.quality.scaleFactor).toInt()
+        val maxPx = (PDF_RENDER_MAX_PX * options.quality.scaleFactor).toInt().coerceAtLeast(600)
         var addedPages = 0
 
         try {
             validPages.forEachIndexed { index, pageInput ->
-                val bitmap = imageProcessor.decodeSampledBitmap(
+                val rawBitmap = imageProcessor.decodeSampledBitmap(
                     file = pageInput.imageFile,
                     reqWidth = maxPx,
                     reqHeight = maxPx
                 ) ?: return@forEachIndexed
+
+                val bitmap = preparePageBitmapForQuality(rawBitmap, options.quality)
+                if (bitmap !== rawBitmap) {
+                    rawBitmap.recycle()
+                }
 
                 try {
                     val isLandscape = bitmap.width > bitmap.height
@@ -111,13 +122,14 @@ class PdfGenerator @Inject constructor(
                         pageWidth.toFloat() / bitmap.width.toFloat(),
                         pageHeight.toFloat() / bitmap.height.toFloat()
                     )
-                    val drawWidth = (bitmap.width * scale).toInt()
-                    val drawHeight = (bitmap.height * scale).toInt()
+                    val drawWidth = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val drawHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
                     val left = (pageWidth - drawWidth) / 2
                     val top = (pageHeight - drawHeight) / 2
                     val destRect = Rect(left, top, left + drawWidth, top + drawHeight)
 
-                    // Draw invisible searchable OCR text layer mapped to original image coordinates
+                    // Draw searchable OCR text layer BEFORE opaque bitmap so glyphs are retained
+                    // in the PDF stream without altering visual output.
                     if (options.searchable && pageInput.ocrBlocks.isNotEmpty()) {
                         val refW = (if (pageInput.sourceWidth > 0) pageInput.sourceWidth else bitmap.width).toFloat()
                         val refH = (if (pageInput.sourceHeight > 0) pageInput.sourceHeight else bitmap.height).toFloat()
@@ -132,11 +144,11 @@ class PdfGenerator @Inject constructor(
                                     val x = left + box.left * scaleX
                                     val y = top + box.bottom * scaleY
                                     val targetH = (box.height * scaleY).coerceIn(6f, 28f)
-                                    invisibleTextPaint.textSize = targetH
-                                    page.canvas.drawText(cleanText, x, y, invisibleTextPaint)
+                                    searchableTextPaint.textSize = targetH
+                                    page.canvas.drawText(cleanText, x, y, searchableTextPaint)
                                 } else {
-                                    invisibleTextPaint.textSize = 10f
-                                    page.canvas.drawText(cleanText, left + 12f, top + 20f, invisibleTextPaint)
+                                    searchableTextPaint.textSize = 10f
+                                    page.canvas.drawText(cleanText, left + 12f, top + 20f, searchableTextPaint)
                                 }
                             }
                         }
@@ -153,22 +165,42 @@ class PdfGenerator @Inject constructor(
             if (addedPages == 0) return false
 
             outputPdfFile.parentFile?.mkdirs()
-            val tempPdf = File(outputPdfFile.parentFile, "${outputPdfFile.name}.tmp")
+            val tempPdf = File(outputPdfFile.parentFile, "${outputPdfFile.name}.${System.nanoTime()}.tmp")
             FileOutputStream(tempPdf).use { out ->
                 pdfDocument.writeTo(out)
+                out.flush()
             }
-            if (outputPdfFile.exists()) {
-                outputPdfFile.delete()
-            }
-            if (!tempPdf.renameTo(outputPdfFile)) {
-                tempPdf.copyTo(outputPdfFile, overwrite = true)
+            if (tempPdf.length() <= 0L) {
                 tempPdf.delete()
+                return false
             }
-            return true
+            return ImageProcessor.replaceFileAtomically(tempPdf, outputPdfFile)
+        } catch (_: OutOfMemoryError) {
+            return false
         } catch (_: Exception) {
             return false
         } finally {
             pdfDocument.close()
+        }
+    }
+
+    /**
+     * Re-encodes lower quality tiers through JPEG before PDF embedding so Small/Standard PDFs
+     * honor [PdfQuality.jpegQuality] while keeping High quality crisp.
+     */
+    private fun preparePageBitmapForQuality(source: Bitmap, quality: PdfQuality): Bitmap {
+        if (quality == PdfQuality.HIGH) return source
+        return try {
+            val baos = ByteArrayOutputStream()
+            if (!source.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, baos)) {
+                return source
+            }
+            val bytes = baos.toByteArray()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: source
+        } catch (_: OutOfMemoryError) {
+            source
+        } catch (_: Exception) {
+            source
         }
     }
 
@@ -186,8 +218,9 @@ class PdfGenerator @Inject constructor(
     }
 
     /**
-     * Saves any exported file (PDF, XLSX, DOCX, TXT) into public Downloads/ScanKaro on Android 10+
-     * via zero-permission [MediaStore.Downloads], or app-private exports with FileProvider on API 23-28.
+     * Saves any exported file (PDF, XLSX, DOCX, TXT, PPTX) into public Downloads/ScanKaro on
+     * Android 10+ via zero-permission [MediaStore.Downloads], or app-private cache/exports with
+     * FileProvider on API 23-28.
      */
     fun saveFileToDownloads(
         sourceFile: File,
@@ -209,10 +242,13 @@ class PdfGenerator @Inject constructor(
             val itemUri = resolver.insert(collection, values)
             if (itemUri != null) {
                 try {
-                    resolver.openOutputStream(itemUri)?.use { out ->
+                    val outStream = resolver.openOutputStream(itemUri)
+                        ?: throw IOException("Unable to open MediaStore Downloads output stream")
+                    outStream.use { out ->
                         FileInputStream(sourceFile).use { input ->
                             input.copyTo(out)
                         }
+                        out.flush()
                     }
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -224,13 +260,12 @@ class PdfGenerator @Inject constructor(
                         savedToDownloads = true
                     )
                 } catch (_: Exception) {
-                    resolver.delete(itemUri, null, null)
+                    runCatching { resolver.delete(itemUri, null, null) }
                 }
             }
         }
 
-        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-        val exportsDir = File(baseDir, "exports").apply { mkdirs() }
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val exportedFile = File(exportsDir, safeName)
         return try {
             sourceFile.copyTo(exportedFile, overwrite = true)

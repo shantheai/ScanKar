@@ -1,7 +1,6 @@
 package com.example.scanner
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -14,7 +13,6 @@ import android.graphics.Typeface
 import com.example.data.model.CompressionLevel
 import com.example.data.model.IdPhotoFormat
 import java.io.File
-import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -90,7 +88,9 @@ class PageEditEngine @Inject constructor(
                     canvas.drawPath(path, paint)
                 }
             }
-            saveBitmapAtomically(mutable, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             mutable.recycle()
         }
@@ -140,7 +140,9 @@ class PageEditEngine @Inject constructor(
                 canvas.drawText(cleanText, w / 2f, h / 2f, paint)
                 canvas.restore()
             }
-            saveBitmapAtomically(mutable, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             mutable.recycle()
         }
@@ -153,8 +155,9 @@ class PageEditEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val src = decodeMutableBitmap(sourceFile) ?: return false
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        var out: Bitmap? = null
         return try {
+            out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
             val s = strength.coerceIn(0.1f, 1.0f)
             val contrast = 1f + 0.28f * s
             val translate = (-0.5f * contrast + 0.5f) * 255f + 8f * s
@@ -176,10 +179,12 @@ class PageEditEngine @Inject constructor(
                 colorFilter = ColorMatrixColorFilter(contrastMatrix)
             }
             canvas.drawBitmap(src, 0f, 0f, paint)
-            saveBitmapAtomically(out, targetFile, quality = 93)
+            ImageProcessor.writeBitmapAtomically(out, targetFile, quality = 93)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             src.recycle()
-            out.recycle()
+            out?.recycle()
         }
     }
 
@@ -219,7 +224,9 @@ class PageEditEngine @Inject constructor(
             canvas.drawRoundRect(RectF(rectLeft, rectTop, rectRight, rectBottom), corner, corner, bgPaint)
             canvas.drawText(timestampText, rectLeft + padH, rectTop + padV - fm.ascent, textPaint)
 
-            saveBitmapAtomically(mutable, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
             mutable.recycle()
         }
@@ -232,20 +239,22 @@ class PageEditEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val full = decodeMutableBitmap(sourceFile) ?: return false
+        var leftBmp: Bitmap? = null
+        var rightBmp: Bitmap? = null
         return try {
-            val halfW = (full.width / 2).coerceAtLeast(1)
-            val rightW = (full.width - halfW).coerceAtLeast(1)
-            val leftBmp = Bitmap.createBitmap(full, 0, 0, halfW, full.height)
-            val rightBmp = Bitmap.createBitmap(full, halfW, 0, rightW, full.height)
-            try {
-                val okLeft = saveBitmapAtomically(leftBmp, leftOutFile, quality = 92)
-                val okRight = saveBitmapAtomically(rightBmp, rightOutFile, quality = 92)
-                okLeft && okRight
-            } finally {
-                leftBmp.recycle()
-                rightBmp.recycle()
-            }
+            if (full.width < 2 || full.height < 1) return false
+            val halfW = full.width / 2
+            val rightW = full.width - halfW
+            leftBmp = Bitmap.createBitmap(full, 0, 0, halfW, full.height)
+            rightBmp = Bitmap.createBitmap(full, halfW, 0, rightW, full.height)
+            val okLeft = ImageProcessor.writeBitmapAtomically(leftBmp, leftOutFile, quality = 92)
+            val okRight = ImageProcessor.writeBitmapAtomically(rightBmp, rightOutFile, quality = 92)
+            okLeft && okRight
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
+            leftBmp?.recycle()
+            rightBmp?.recycle()
             full.recycle()
         }
     }
@@ -257,15 +266,16 @@ class PageEditEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val raw = decodeMutableBitmap(sourceFile) ?: return false
-        val targetAspect = format.aspectWidth / format.aspectHeight
-        val cropped = centerCropToAspect(raw, targetAspect)
-        raw.recycle()
-
-        // Print-ready A4 landscape/portrait sheet (1654 x 2339 @ 200dpi scaled cleanly to 1240 x 1754)
-        val sheetW = 1240
-        val sheetH = 1754
-        val sheet = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
+        var cropped: Bitmap? = null
+        var sheet: Bitmap? = null
         return try {
+            val targetAspect = format.aspectWidth / format.aspectHeight
+            cropped = centerCropToAspect(raw, targetAspect)
+            raw.recycle()
+
+            val sheetW = 1240
+            val sheetH = 1754
+            sheet = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(sheet)
             canvas.drawColor(Color.WHITE)
 
@@ -274,7 +284,8 @@ class PageEditEngine @Inject constructor(
             val cols = format.columns
             val rows = format.rows
             val cellW = (sheetW - outerMargin * 2 - gap * (cols - 1)) / cols
-            val cellH = (cellW / targetAspect).toInt().coerceAtMost((sheetH - outerMargin * 2 - gap * (rows - 1)) / rows)
+            val cellH = (cellW / targetAspect).toInt()
+                .coerceAtMost((sheetH - outerMargin * 2 - gap * (rows - 1)) / rows)
             val adjustedCellW = (cellH * targetAspect).toInt()
             val gridW = adjustedCellW * cols + gap * (cols - 1)
             val startX = (sheetW - gridW) / 2
@@ -296,10 +307,13 @@ class PageEditEngine @Inject constructor(
                     canvas.drawRect(rect, borderPaint)
                 }
             }
-            saveBitmapAtomically(sheet, targetFile, quality = 94)
+            ImageProcessor.writeBitmapAtomically(sheet, targetFile, quality = 94)
+        } catch (_: OutOfMemoryError) {
+            false
         } finally {
-            cropped.recycle()
-            sheet.recycle()
+            if (!raw.isRecycled) raw.recycle()
+            cropped?.let { if (!it.isRecycled) it.recycle() }
+            sheet?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -316,7 +330,11 @@ class PageEditEngine @Inject constructor(
             reqHeight = level.maxDimensionPx
         ) ?: return null
         return try {
-            val saved = saveBitmapAtomically(decoded, targetFile, quality = level.jpegQuality)
+            val saved = ImageProcessor.writeBitmapAtomically(
+                bitmap = decoded,
+                targetFile = targetFile,
+                quality = level.jpegQuality
+            )
             if (!saved) null else CompressionStats(beforeBytes = beforeBytes, afterBytes = targetFile.length())
         } finally {
             decoded.recycle()
@@ -356,7 +374,6 @@ class PageEditEngine @Inject constructor(
             cropH = (src.width / targetAspect).toInt().coerceIn(1, src.height)
         }
         val x = ((src.width - cropW) / 2).coerceAtLeast(0)
-        // Slight upward bias for portraits so head/eyes stay well-framed
         val y = ((src.height - cropH) / 3).coerceIn(0, (src.height - cropH).coerceAtLeast(0))
         return Bitmap.createBitmap(src, x, y, cropW, cropH)
     }
@@ -365,35 +382,20 @@ class PageEditEngine @Inject constructor(
         val sampled = imageProcessor.decodeSampledBitmap(
             file = file,
             reqWidth = ImageProcessor.MAX_EDIT_DIMENSION_PX,
-            reqHeight = ImageProcessor.MAX_EDIT_DIMENSION_PX
+            reqHeight = ImageProcessor.MAX_EDIT_DIMENSION_PX,
+            preferredConfig = Bitmap.Config.ARGB_8888
         ) ?: return null
         return if (sampled.isMutable && sampled.config == Bitmap.Config.ARGB_8888) {
             sampled
         } else {
-            val copy = sampled.copy(Bitmap.Config.ARGB_8888, true)
-            sampled.recycle()
-            copy
-        }
-    }
-
-    private fun saveBitmapAtomically(bitmap: Bitmap, targetFile: File, quality: Int): Boolean {
-        targetFile.parentFile?.mkdirs()
-        val temp = File(targetFile.parentFile, "${targetFile.name}.edit.tmp")
-        return try {
-            FileOutputStream(temp).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            try {
+                val copy = sampled.copy(Bitmap.Config.ARGB_8888, true)
+                sampled.recycle()
+                copy
+            } catch (_: OutOfMemoryError) {
+                sampled.recycle()
+                null
             }
-            if (targetFile.exists()) targetFile.delete()
-            if (temp.renameTo(targetFile)) {
-                true
-            } else {
-                temp.copyTo(targetFile, overwrite = true)
-                temp.delete()
-                true
-            }
-        } catch (_: Exception) {
-            temp.delete()
-            false
         }
     }
 
