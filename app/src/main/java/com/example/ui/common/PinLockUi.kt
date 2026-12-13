@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.R
 import com.example.data.security.PinLockManager
 import com.example.ui.theme.ScanKaroTheme
@@ -57,7 +61,10 @@ fun PinSetupDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = SecureFlagPolicy.SecureOn
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -104,7 +111,8 @@ fun PinSetupDialog(
                         if (confirmPin.isNotEmpty()) confirmPin = confirmPin.dropLast(1)
                     }
                 },
-                onCancel = onDismiss
+                onCancel = onDismiss,
+                onBiometricClick = null
             )
         }
     }
@@ -116,13 +124,14 @@ fun PinEntryDialog(
     subtitle: String,
     allowDismiss: Boolean = true,
     errorMessage: String? = null,
+    onBiometricClick: (() -> Unit)? = null,
     onDismiss: () -> Unit = {},
     onSubmitPin: (String) -> Unit
 ) {
     var enteredPin by remember { mutableStateOf("") }
 
     if (!allowDismiss) {
-        // Consume system Back on full-screen App Lock overlay so it cannot be dismissed
+        // Consume system Back on full-screen App Lock surface so it cannot be dismissed
         BackHandler(enabled = true) {}
         Surface(
             color = MaterialTheme.colorScheme.background,
@@ -151,14 +160,18 @@ fun PinEntryDialog(
                     onBackspace = {
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
-                    onCancel = null
+                    onCancel = null,
+                    onBiometricClick = onBiometricClick
                 )
             }
         }
     } else {
         Dialog(
             onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                securePolicy = SecureFlagPolicy.SecureOn
+            )
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -184,7 +197,8 @@ fun PinEntryDialog(
                     onBackspace = {
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
-                    onCancel = onDismiss
+                    onCancel = onDismiss,
+                    onBiometricClick = onBiometricClick
                 )
             }
         }
@@ -199,7 +213,8 @@ private fun PinPadContent(
     errorText: String?,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
-    onCancel: (() -> Unit)?
+    onCancel: (() -> Unit)?,
+    onBiometricClick: (() -> Unit)?
 ) {
     val ext = ScanKaroTheme.extendedColors
     Column(
@@ -318,6 +333,21 @@ private fun PinPadContent(
                         }
                     }
                 }
+            }
+        }
+
+        if (onBiometricClick != null) {
+            OutlinedButton(
+                onClick = onBiometricClick,
+                modifier = Modifier.testTag("pin_biometric_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fingerprint,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.pin_use_biometric))
             }
         }
 

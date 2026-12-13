@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
@@ -121,7 +122,7 @@ private fun toolSupportsQuickScan(tool: ScanKaroToolId): Boolean = when (tool) {
 @Composable
 fun PdfToolsScreen(
     onNavigateBack: () -> Unit,
-    onOpenDocument: (Long) -> Unit,
+    onOpenDocument: (Long, Int) -> Unit,
     onOpenScanStudio: () -> Unit = {},
     toolsViewModel: ToolsViewModel = hiltViewModel(),
     homeViewModel: HomeViewModel = hiltViewModel()
@@ -137,6 +138,7 @@ fun PdfToolsScreen(
     val estimatedDocBytes by toolsViewModel.estimatedDocBytes.collectAsStateWithLifecycle()
     val devicePdfs by toolsViewModel.devicePdfs.collectAsStateWithLifecycle()
     val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
+    val savedSignatures by toolsViewModel.savedSignatures.collectAsStateWithLifecycle()
 
     var showDevicePdfSheet by remember { mutableStateOf(false) }
     var devicePdfSheetTargetTool by remember { mutableStateOf<ScanKaroToolId?>(null) }
@@ -154,6 +156,8 @@ fun PdfToolsScreen(
     var rotateTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var pageNumberTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var compressTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var protectTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var pendingUnlockPdfUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var canvasEditorState by remember { mutableStateOf<Pair<DocumentWithDetails, PageEditMode>?>(null) }
     var showPinSetupForLock by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var pendingLockedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -170,6 +174,7 @@ fun PdfToolsScreen(
         if (uri != null) {
             when {
                 forMerge -> toolsViewModel.importPdfForMerge(uri)
+                tool == ScanKaroToolId.UNLOCK_PDF -> pendingUnlockPdfUri = uri
                 tool != null -> toolsViewModel.importPdfForTool(uri, tool)
                 else -> toolsViewModel.importPdf(uri)
             }
@@ -191,7 +196,10 @@ fun PdfToolsScreen(
             ScanKaroToolId.PDF_TO_IMAGES -> toolsViewModel.exportPdfToImages(docId)
             ScanKaroToolId.PDF_TO_LONG_IMAGE -> toolsViewModel.exportPdfToLongImage(docId)
             ScanKaroToolId.PDF_TO_TEXT -> toolsViewModel.exportPdfToText(docId)
-            ScanKaroToolId.SIGN -> canvasEditorState = item to PageEditMode.SIGN
+            ScanKaroToolId.SIGN -> {
+                toolsViewModel.refreshSavedSignatures()
+                canvasEditorState = item to PageEditMode.SIGN
+            }
             ScanKaroToolId.ADD_WATERMARK -> canvasEditorState = item to PageEditMode.WATERMARK
             ScanKaroToolId.COMPRESS -> {
                 toolsViewModel.loadEstimatedSize(docId)
@@ -200,17 +208,11 @@ fun PdfToolsScreen(
             ScanKaroToolId.SPLIT_PDF -> splitTargetDoc = item
             ScanKaroToolId.EXTRACT_PDF_PAGES -> extractTargetDoc = item
             ScanKaroToolId.REMOVE_PAGES -> removeTargetDoc = item
-            ScanKaroToolId.REORDER_PAGES -> onOpenDocument(docId)
+            ScanKaroToolId.REORDER_PAGES -> onOpenDocument(docId, 0)
             ScanKaroToolId.ROTATE_PDF -> rotateTargetDoc = item
             ScanKaroToolId.ADD_PAGE_NUMBERS -> pageNumberTargetDoc = item
             ScanKaroToolId.GRAYSCALE_PDF -> toolsViewModel.applyGrayscalePdf(docId)
-            ScanKaroToolId.LOCK_DOC -> {
-                if (!item.document.isLocked && !homeState.settings.hasPinConfigured) {
-                    showPinSetupForLock = item
-                } else {
-                    toolsViewModel.toggleDocumentLock(docId, item.document.isLocked)
-                }
-            }
+            ScanKaroToolId.LOCK_DOC -> protectTargetDoc = item
             ScanKaroToolId.PDF_INFO -> toolsViewModel.loadPdfInfo(docId)
             ScanKaroToolId.PRINT -> toolsViewModel.preparePrint(docId)
             else -> Unit
@@ -220,7 +222,10 @@ fun PdfToolsScreen(
     fun executeOnDocument(tool: ScanKaroToolId, item: DocumentWithDetails) {
         if (item.document.isLocked && homeState.settings.hasPinConfigured) {
             pinDialogError = null
-            pendingLockedAction = { executeOnDocumentUnlocked(tool, item) }
+            pendingLockedAction = {
+                toolsViewModel.markDocumentUnlocked(item.document.id)
+                executeOnDocumentUnlocked(tool, item)
+            }
         } else {
             executeOnDocumentUnlocked(tool, item)
         }
@@ -229,7 +234,7 @@ fun PdfToolsScreen(
     LaunchedEffect(Unit) {
         toolsViewModel.events.collect { event ->
             when (event) {
-                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId, 0)
                 is ToolsEvent.ImportedForTool -> executeOnDocument(event.tool, event.document)
                 is ToolsEvent.ImportedForMerge -> {
                     mergeSelectedIds = mergeSelectedIds + event.documentId
@@ -243,11 +248,37 @@ fun PdfToolsScreen(
                             duration = SnackbarDuration.Long
                         )
                         if (res == SnackbarResult.ActionPerformed) {
+                            toolsViewModel.beginExternalIntentFlow()
                             ShareIntentHelper.shareFileSystemChooser(
                                 context = context,
                                 uri = event.result.shareUri,
                                 mimeType = event.result.mimeType,
                                 title = event.result.fileName,
+                                chooserTitle = context.getString(R.string.action_share)
+                            )
+                        }
+                    }
+                }
+                is ToolsEvent.TargetKbCompressionDone -> {
+                    scope.launch {
+                        val kb = (event.outcome.compressionResult.finalBytes / 1024L).coerceAtLeast(1L)
+                        val msg = context.getString(
+                            R.string.compress_target_kb_done_msg,
+                            kb.toInt(),
+                            event.outcome.compressionResult.targetKb
+                        )
+                        val res = snackbarHostState.showSnackbar(
+                            message = msg,
+                            actionLabel = context.getString(R.string.action_share),
+                            duration = SnackbarDuration.Long
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            toolsViewModel.beginExternalIntentFlow()
+                            ShareIntentHelper.shareFileSystemChooser(
+                                context = context,
+                                uri = event.outcome.exportResult.shareUri,
+                                mimeType = event.outcome.exportResult.mimeType,
+                                title = event.outcome.exportResult.fileName,
                                 chooserTitle = context.getString(R.string.action_share)
                             )
                         }
@@ -261,11 +292,13 @@ fun PdfToolsScreen(
                             duration = SnackbarDuration.Long
                         )
                         if (res == SnackbarResult.ActionPerformed) {
+                            toolsViewModel.beginExternalIntentFlow()
                             ShareIntentHelper.openExportedFile(context, event.result.primaryShareUri, "image/jpeg")
                         }
                     }
                 }
                 is ToolsEvent.PrintReady -> {
+                    toolsViewModel.beginExternalIntentFlow()
                     val started = DocumentPrintHelper.printPdfFile(context, event.pdfFile, event.title)
                     if (!started) {
                         scope.launch {
@@ -274,6 +307,7 @@ fun PdfToolsScreen(
                     }
                 }
                 is ToolsEvent.ShareReady -> {
+                    toolsViewModel.beginExternalIntentFlow()
                     ShareIntentHelper.shareFileSystemChooser(
                         context = context,
                         uri = event.uri,
@@ -312,6 +346,11 @@ fun PdfToolsScreen(
                         ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
                         ToolMessageKey.DOC_LOCKED -> context.getString(R.string.tool_doc_locked_msg)
                         ToolMessageKey.DOC_UNLOCKED -> context.getString(R.string.tool_doc_unlocked_msg)
+                        ToolMessageKey.PDF_UNLOCKED -> context.getString(R.string.unlock_pdf_success_msg)
+                        ToolMessageKey.PDF_WRONG_PASSWORD -> context.getString(R.string.unlock_pdf_wrong_password)
+                        ToolMessageKey.PDF_NOT_ENCRYPTED -> context.getString(R.string.unlock_pdf_not_encrypted)
+                        ToolMessageKey.SIGNATURE_SAVED -> context.getString(R.string.editor_signature_saved_msg)
+                        ToolMessageKey.GALLERY_IMPORT_DISABLED -> context.getString(R.string.gallery_import_disabled_msg)
                         ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
                         else -> context.getString(R.string.tool_operation_failed)
                     }
@@ -325,12 +364,28 @@ fun PdfToolsScreen(
 
     fun onTileTapped(tool: ScanKaroToolId) {
         when (tool) {
-            ScanKaroToolId.IMAGES_TO_PDF -> imagesToPdfPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
+            ScanKaroToolId.IMAGES_TO_PDF -> {
+                if (!homeState.settings.allowGalleryImport) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.gallery_import_disabled_msg))
+                    }
+                    return
+                }
+                toolsViewModel.beginExternalIntentFlow()
+                imagesToPdfPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
             ScanKaroToolId.IMPORT_FILES -> {
                 pendingFileManagerTool = null
                 pendingFileManagerForMerge = false
+                toolsViewModel.beginExternalIntentFlow()
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            }
+            ScanKaroToolId.UNLOCK_PDF -> {
+                pendingFileManagerTool = ScanKaroToolId.UNLOCK_PDF
+                pendingFileManagerForMerge = false
+                toolsViewModel.beginExternalIntentFlow()
                 pdfImportLauncher.launch(arrayOf("application/pdf"))
             }
             ScanKaroToolId.MERGE_FILES -> {
@@ -362,6 +417,7 @@ fun PdfToolsScreen(
             PdfToolTileSpec(ScanKaroToolId.EXTRACT_PDF_PAGES, R.string.tool_pdf_extract, Icons.Default.ContentCut, ext.badgeBlueBg, ext.badgeBlueFg),
             PdfToolTileSpec(ScanKaroToolId.REORDER_PAGES, R.string.tool_reorder_pages, Icons.Default.SwapVert, ext.badgeBlueBg, ext.badgeBlueFg),
             PdfToolTileSpec(ScanKaroToolId.LOCK_DOC, R.string.tool_protect_pdf, Icons.Default.Lock, ext.badgeTealBg, ext.badgeTealFg),
+            PdfToolTileSpec(ScanKaroToolId.UNLOCK_PDF, R.string.tool_unlock_pdf, Icons.Default.LockOpen, ext.badgeAmberBg, ext.badgeAmberFg),
             PdfToolTileSpec(ScanKaroToolId.SPLIT_PDF, R.string.tool_split_pdf, Icons.Default.CallSplit, ext.badgeAmberBg, ext.badgeAmberFg),
             PdfToolTileSpec(ScanKaroToolId.REMOVE_PAGES, R.string.tool_remove_pages, Icons.Default.DeleteSweep, ext.badgeCoralBg, ext.badgeCoralFg),
             PdfToolTileSpec(ScanKaroToolId.ROTATE_PDF, R.string.tool_rotate_pdf, Icons.Default.RotateRight, ext.badgeCyanBg, ext.badgeCyanFg),
@@ -524,6 +580,7 @@ fun PdfToolsScreen(
                 pendingFileManagerTool = activeTargetTool
                 pendingFileManagerForMerge = false
                 devicePdfSheetTargetTool = null
+                toolsViewModel.beginExternalIntentFlow()
                 pdfImportLauncher.launch(arrayOf("application/pdf"))
             },
             onDismiss = {
@@ -546,6 +603,7 @@ fun PdfToolsScreen(
                 pendingPickerTool = null
                 pendingFileManagerTool = tool
                 pendingFileManagerForMerge = false
+                toolsViewModel.beginExternalIntentFlow()
                 pdfImportLauncher.launch(arrayOf("application/pdf"))
             },
             onBrowseDevicePdfs = {
@@ -577,6 +635,7 @@ fun PdfToolsScreen(
             onImportFromFiles = {
                 pendingFileManagerForMerge = true
                 pendingFileManagerTool = null
+                toolsViewModel.beginExternalIntentFlow()
                 pdfImportLauncher.launch(arrayOf("application/pdf"))
             },
             isPinConfigured = homeState.settings.hasPinConfigured,
@@ -654,6 +713,38 @@ fun PdfToolsScreen(
             onConfirmCompress = { level ->
                 compressTargetDoc = null
                 toolsViewModel.compressDocument(doc.document.id, level)
+            },
+            onConfirmTargetKb = { targetKb ->
+                compressTargetDoc = null
+                toolsViewModel.compressDocumentToTargetKb(doc.document.id, targetKb)
+            }
+        )
+    }
+
+    protectTargetDoc?.let { doc ->
+        ProtectPdfOptionsDialog(
+            documentTitle = doc.document.title,
+            isCurrentlyAppLocked = doc.document.isLocked,
+            onDismiss = { protectTargetDoc = null },
+            onToggleAppLock = {
+                if (!doc.document.isLocked && !homeState.settings.hasPinConfigured) {
+                    showPinSetupForLock = doc
+                } else {
+                    toolsViewModel.toggleDocumentLock(doc.document.id, doc.document.isLocked)
+                }
+            },
+            onExportEncryptedPdf = { password ->
+                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password)
+            }
+        )
+    }
+
+    pendingUnlockPdfUri?.let { uri ->
+        UnlockPdfPasswordDialog(
+            onDismiss = { pendingUnlockPdfUri = null },
+            onUnlock = { password ->
+                pendingUnlockPdfUri = null
+                toolsViewModel.unlockEncryptedPdf(uri, password)
             }
         )
     }
@@ -667,6 +758,10 @@ fun PdfToolsScreen(
                 canvasEditorState = null
                 toolsViewModel.applyStrokesToPage(doc.document.id, pageId, strokes)
             },
+            onSaveMultiPageStrokes = { strokesByPage ->
+                canvasEditorState = null
+                toolsViewModel.applyStrokesToPages(doc.document.id, strokesByPage)
+            },
             onSaveWatermark = { text, opacity, angle, tiled, allPages, pageId ->
                 canvasEditorState = null
                 toolsViewModel.applyWatermark(doc.document.id, text, opacity, angle, tiled, allPages, pageId)
@@ -674,7 +769,14 @@ fun PdfToolsScreen(
             onSaveRestorePhoto = { pageId, strength ->
                 canvasEditorState = null
                 toolsViewModel.applyRestorePhoto(doc.document.id, pageId, strength)
-            }
+            },
+            savedSignatures = savedSignatures,
+            onSaveSignatureToLibrary = { strokes -> toolsViewModel.saveSignatureStrokes(strokes) },
+            onStampSavedSignature = { pageId, sigFile ->
+                canvasEditorState = null
+                toolsViewModel.stampSavedSignature(doc.document.id, pageId, sigFile)
+            },
+            onDeleteSavedSignature = { sigFile -> toolsViewModel.deleteSavedSignature(sigFile) }
         )
     }
 
@@ -729,7 +831,7 @@ fun PdfToolsScreen(
         PdfInfoDialog(
             info = info,
             onDismiss = { pdfInfoSummary = null },
-            onOpenDocument = onOpenDocument,
+            onOpenDocument = { docId -> onOpenDocument(docId, 0) },
             onPrintDocument = { toolsViewModel.preparePrint(it) }
         )
     }

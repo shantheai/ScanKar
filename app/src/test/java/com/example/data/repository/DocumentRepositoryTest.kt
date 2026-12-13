@@ -42,6 +42,7 @@ class DocumentRepositoryTest {
         val pdfGenerator = PdfGenerator(context, imageProcessor)
         val ooxmlExporter = OoxmlExporter()
         val idCardComposer = IdCardComposer(imageProcessor)
+        val pdfBoxEngine = com.example.scanner.PdfBoxEngine(imageProcessor)
         repository = DocumentRepository(
             database = database,
             documentDao = database.documentDao(),
@@ -49,6 +50,7 @@ class DocumentRepositoryTest {
             fileStorageManager = fileStorageManager,
             imageProcessor = imageProcessor,
             pdfGenerator = pdfGenerator,
+            pdfBoxEngine = pdfBoxEngine,
             ooxmlExporter = ooxmlExporter,
             pptxExporter = com.example.scanner.PptxExporter(),
             idCardComposer = idCardComposer
@@ -97,6 +99,42 @@ class DocumentRepositoryTest {
 
         val specialCharQuery = repository.observeDocuments("\"Electricity\" (Bill) -*:^%", null).first()
         assertEquals(listOf(doc1), specialCharQuery.map { it.document.id })
+    }
+
+    @Test
+    fun `fts excludes documentId from numeric searches and hides locked document OCR text and tags`() = runTest {
+        val docId = repository.createDocumentFromLocalFiles(
+            title = "Confidential Tax Return",
+            pageImagePaths = listOf("/tmp/tax.jpg"),
+            tags = listOf("SecretPanTag"),
+            initialPageTexts = listOf("SecretSalaryTokenXYZ")
+        )
+
+        // Searching by numeric documentId alone should NOT match because documentId is UNINDEXED
+        val numericIdMatch = repository.observeDocuments(docId.toString(), null).first()
+        assertTrue(numericIdMatch.isEmpty())
+
+        // While unlocked, OCR text and tags are searchable
+        assertEquals(
+            listOf(docId),
+            repository.observeDocuments("SecretSalaryTokenXYZ", null).first().map { it.document.id }
+        )
+        assertEquals(
+            listOf(docId),
+            repository.observeDocuments("SecretPanTag", null).first().map { it.document.id }
+        )
+
+        // Lock the document -> OCR text and tags must immediately disappear from FTS index
+        repository.setDocumentLocked(docId, true)
+        assertTrue(repository.observeDocuments("SecretSalaryTokenXYZ", null).first().isEmpty())
+        assertTrue(repository.observeDocuments("SecretPanTag", null).first().isEmpty())
+
+        // Unlock the document -> OCR text and tags become searchable again immediately
+        repository.setDocumentLocked(docId, false)
+        assertEquals(
+            listOf(docId),
+            repository.observeDocuments("SecretSalaryTokenXYZ", null).first().map { it.document.id }
+        )
     }
 
     @Test

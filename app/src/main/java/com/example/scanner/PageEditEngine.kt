@@ -1,10 +1,9 @@
 package com.example.scanner
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -15,6 +14,12 @@ import com.example.data.model.IdPhotoFormat
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 data class NormalizedStroke(
     val points: List<Pair<Float, Float>>, // 0f..1f relative to image width/height
@@ -38,8 +43,10 @@ data class CompressionStats(
 
 /**
  * Pure Android Bitmap & Canvas processing engine powering offline page editing:
- * Sign, Add Watermark, Smart Erase, Erase Marks, Restore Photo, Book Split,
- * Timestamp burn-in, ID Photo Sheet composer, and JPEG Compression.
+ * Sign & reusable transparent signatures, Add Watermark, continuous background-blended
+ * Smart Erase / Mark Removal, multi-stage Photo Restoration (auto white-balance + bilateral
+ * denoising + unsharp mask), spine-shadow-compensated Book Split, Timestamp burn-in,
+ * ID Photo Sheet composer, and JPEG Compression.
  */
 @Singleton
 class PageEditEngine @Inject constructor(
@@ -61,37 +68,157 @@ class PageEditEngine @Inject constructor(
 
             strokes.forEach { stroke ->
                 if (stroke.points.isEmpty()) return@forEach
-                val resolvedColor = if (stroke.smartBackgroundMatch) {
-                    sampleLocalPaperColor(mutable, stroke.points.first())
+                val strokeW = (stroke.widthFraction * minDim).coerceIn(4f, 120f)
+                if (stroke.smartBackgroundMatch) {
+                    applyAdaptiveBackgroundEraseStroke(
+                        bitmap = mutable,
+                        canvas = canvas,
+                        points = stroke.points,
+                        strokeWidthPx = strokeW
+                    )
                 } else {
-                    stroke.colorArgb
-                }
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = resolvedColor
-                    style = Paint.Style.STROKE
-                    strokeWidth = (stroke.widthFraction * minDim).coerceIn(4f, 120f)
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-
-                if (stroke.points.size == 1) {
-                    val (nx, ny) = stroke.points.first()
-                    paint.style = Paint.Style.FILL
-                    canvas.drawCircle(nx * w, ny * h, paint.strokeWidth / 2f, paint)
-                } else {
-                    val path = Path()
-                    stroke.points.forEachIndexed { idx, (nx, ny) ->
-                        val px = nx * w
-                        val py = ny * h
-                        if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = stroke.colorArgb
+                        style = Paint.Style.STROKE
+                        strokeWidth = strokeW
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
                     }
-                    canvas.drawPath(path, paint)
+
+                    if (stroke.points.size == 1) {
+                        val (nx, ny) = stroke.points.first()
+                        paint.style = Paint.Style.FILL
+                        canvas.drawCircle(nx * w, ny * h, strokeW / 2f, paint)
+                    } else {
+                        val path = Path()
+                        stroke.points.forEachIndexed { idx, (nx, ny) ->
+                            val px = nx * w
+                            val py = ny * h
+                            if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                        }
+                        canvas.drawPath(path, paint)
+                    }
                 }
             }
             ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
         } catch (_: OutOfMemoryError) {
             false
         } finally {
+            mutable.recycle()
+        }
+    }
+
+    /**
+     * Renders user-drawn signature strokes onto a tight, transparent PNG suitable for reuse
+     * across documents.
+     */
+    fun renderSignatureToTransparentPng(
+        strokes: List<NormalizedStroke>,
+        targetPngFile: File,
+        canvasWidth: Int = 720,
+        canvasHeight: Int = 320
+    ): Boolean {
+        val valid = strokes.filter { it.points.isNotEmpty() && !it.smartBackgroundMatch }
+        if (valid.isEmpty()) return false
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = Float.MIN_VALUE
+        var maxY = Float.MIN_VALUE
+        valid.forEach { s ->
+            s.points.forEach { (x, y) ->
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+        val spanX = (maxX - minX).coerceAtLeast(0.05f)
+        val spanY = (maxY - minY).coerceAtLeast(0.05f)
+        val bmp = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(bmp)
+            val pad = 28f
+            val availW = canvasWidth - pad * 2
+            val availH = canvasHeight - pad * 2
+            val scale = minOf(availW / spanX, availH / spanY)
+            val drawnW = spanX * scale
+            val drawnH = spanY * scale
+            val offsetX = (canvasWidth - drawnW) / 2f
+            val offsetY = (canvasHeight - drawnH) / 2f
+
+            valid.forEach { stroke ->
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = stroke.colorArgb
+                    style = Paint.Style.STROKE
+                    strokeWidth = (stroke.widthFraction * 680f).coerceIn(4f, 22f)
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                if (stroke.points.size == 1) {
+                    val (nx, ny) = stroke.points.first()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(
+                        offsetX + (nx - minX) * scale,
+                        offsetY + (ny - minY) * scale,
+                        paint.strokeWidth / 2f,
+                        paint
+                    )
+                } else {
+                    val path = Path()
+                    stroke.points.forEachIndexed { idx, (nx, ny) ->
+                        val px = offsetX + (nx - minX) * scale
+                        val py = offsetY + (ny - minY) * scale
+                        if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    canvas.drawPath(path, paint)
+                }
+            }
+            ImageProcessor.writeBitmapAtomically(
+                bitmap = bmp,
+                targetFile = targetPngFile,
+                quality = 100,
+                format = Bitmap.CompressFormat.PNG
+            )
+        } catch (_: OutOfMemoryError) {
+            false
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * Stamps a saved transparent PNG signature onto a page at the given normalized [centerX]/[centerY]
+     * and [widthFraction].
+     */
+    fun stampTransparentOverlay(
+        sourceFile: File,
+        overlayPngFile: File,
+        targetFile: File,
+        centerX: Float = 0.74f,
+        centerY: Float = 0.84f,
+        widthFraction: Float = 0.34f
+    ): Boolean {
+        if (!sourceFile.exists() || !overlayPngFile.exists()) return false
+        val mutable = decodeMutableBitmap(sourceFile) ?: return false
+        val overlay = BitmapFactory.decodeFile(overlayPngFile.absolutePath) ?: run {
+            mutable.recycle()
+            return false
+        }
+        return try {
+            val canvas = Canvas(mutable)
+            val targetW = (mutable.width * widthFraction.coerceIn(0.12f, 0.75f))
+            val aspect = overlay.height.toFloat() / overlay.width.toFloat().coerceAtLeast(1f)
+            val targetH = targetW * aspect
+            val left = (centerX * mutable.width - targetW / 2f).coerceIn(0f, (mutable.width - targetW).coerceAtLeast(0f))
+            val top = (centerY * mutable.height - targetH / 2f).coerceIn(0f, (mutable.height - targetH).coerceAtLeast(0f))
+            val dest = RectF(left, top, left + targetW, top + targetH)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(overlay, null, dest, paint)
+            ImageProcessor.writeBitmapAtomically(mutable, targetFile, quality = 92)
+        } catch (_: OutOfMemoryError) {
+            false
+        } finally {
+            overlay.recycle()
             mutable.recycle()
         }
     }
@@ -148,6 +275,12 @@ class PageEditEngine @Inject constructor(
         }
     }
 
+    /**
+     * Multi-stage offline photo restoration:
+     * 1. Percentile white-balance & tonal histogram stretch (corrects faded/yellowed prints).
+     * 2. Edge-preserving 3x3 bilateral smoothing (reduces grain/speckle without blurring edges).
+     * 3. Unsharp-mask micro-contrast sharpening for crisp detail recovery.
+     */
     fun applyRestorePhotoFilter(
         sourceFile: File,
         targetFile: File,
@@ -157,28 +290,113 @@ class PageEditEngine @Inject constructor(
         val src = decodeMutableBitmap(sourceFile) ?: return false
         var out: Bitmap? = null
         return try {
-            out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-            val s = strength.coerceIn(0.1f, 1.0f)
-            val contrast = 1f + 0.28f * s
-            val translate = (-0.5f * contrast + 0.5f) * 255f + 8f * s
-            val contrastMatrix = ColorMatrix(
-                floatArrayOf(
-                    contrast, 0f, 0f, 0f, translate,
-                    0f, contrast, 0f, 0f, translate,
-                    0f, 0f, contrast, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            val saturationMatrix = ColorMatrix().apply {
-                setSaturation(1f + 0.18f * s)
-            }
-            contrastMatrix.postConcat(saturationMatrix)
+            val w = src.width
+            val h = src.height
+            val s = strength.coerceIn(0.15f, 1.0f)
 
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(contrastMatrix)
+            // Stage 1: Compute per-channel 2% / 98% percentiles on a strided sample
+            val histR = IntArray(256)
+            val histG = IntArray(256)
+            val histB = IntArray(256)
+            val rowBuf = IntArray(w)
+            val stepY = max(1, h / 240)
+            val stepX = max(1, w / 240)
+            var samples = 0
+            var sy = 0
+            while (sy < h) {
+                src.getPixels(rowBuf, 0, w, 0, sy, w, 1)
+                var sx = 0
+                while (sx < w) {
+                    val px = rowBuf[sx]
+                    histR[(px shr 16) and 0xFF]++
+                    histG[(px shr 8) and 0xFF]++
+                    histB[px and 0xFF]++
+                    samples++
+                    sx += stepX
+                }
+                sy += stepY
             }
-            canvas.drawBitmap(src, 0f, 0f, paint)
+            val (lowR, highR) = percentileBounds(histR, samples, 0.02f, 0.98f)
+            val (lowG, highG) = percentileBounds(histG, samples, 0.02f, 0.98f)
+            val (lowB, highB) = percentileBounds(histB, samples, 0.02f, 0.98f)
+
+            val lutR = buildStretchLut(lowR, highR, s)
+            val lutG = buildStretchLut(lowG, highG, s)
+            val lutB = buildStretchLut(lowB, highB, s)
+
+            // Stage 2 & 3: Strip-based edge-preserving denoise + unsharp mask
+            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val prevRow = IntArray(w)
+            val currRow = IntArray(w)
+            val nextRow = IntArray(w)
+            val outRow = IntArray(w)
+            val sharpAmount = 0.55f * s
+            val rangeThreshold = (28 + (18 * s)).toInt()
+
+            for (y in 0 until h) {
+                val yPrev = (y - 1).coerceAtLeast(0)
+                val yNext = (y + 1).coerceAtMost(h - 1)
+                src.getPixels(prevRow, 0, w, 0, yPrev, w, 1)
+                src.getPixels(currRow, 0, w, 0, y, w, 1)
+                src.getPixels(nextRow, 0, w, 0, yNext, w, 1)
+
+                for (x in 0 until w) {
+                    val xm = (x - 1).coerceAtLeast(0)
+                    val xp = (x + 1).coerceAtMost(w - 1)
+
+                    val c = currRow[x]
+                    val cr = lutR[(c shr 16) and 0xFF]
+                    val cg = lutG[(c shr 8) and 0xFF]
+                    val cb = lutB[c and 0xFF]
+
+                    // 4-neighbor edge-preserving bilateral average + 4-neighbor blur for unsharp mask
+                    val n0 = prevRow[x]
+                    val n1 = nextRow[x]
+                    val n2 = currRow[xm]
+                    val n3 = currRow[xp]
+
+                    var sumR = cr * 2
+                    var sumG = cg * 2
+                    var sumB = cb * 2
+                    var weightSum = 2
+
+                    var blurR = cr
+                    var blurG = cg
+                    var blurB = cb
+
+                    val neighbors = intArrayOf(n0, n1, n2, n3)
+                    for (np in neighbors) {
+                        val nr = lutR[(np shr 16) and 0xFF]
+                        val ng = lutG[(np shr 8) and 0xFF]
+                        val nb = lutB[np and 0xFF]
+                        blurR += nr
+                        blurG += ng
+                        blurB += nb
+                        val diff = abs(nr - cr) + abs(ng - cg) + abs(nb - cb)
+                        if (diff < rangeThreshold * 3) {
+                            sumR += nr
+                            sumG += ng
+                            sumB += nb
+                            weightSum++
+                        }
+                    }
+
+                    val denR = sumR / weightSum
+                    val denG = sumG / weightSum
+                    val denB = sumB / weightSum
+
+                    val avgBlurR = blurR / 5
+                    val avgBlurG = blurG / 5
+                    val avgBlurB = blurB / 5
+
+                    val finalR = (denR + ((denR - avgBlurR) * sharpAmount).toInt()).coerceIn(0, 255)
+                    val finalG = (denG + ((denG - avgBlurG) * sharpAmount).toInt()).coerceIn(0, 255)
+                    val finalB = (denB + ((denB - avgBlurB) * sharpAmount).toInt()).coerceIn(0, 255)
+                    outRow[x] = (0xFF shl 24) or (finalR shl 16) or (finalG shl 8) or finalB
+                }
+                out.setPixels(outRow, 0, w, 0, y, w, 1)
+            }
+
             ImageProcessor.writeBitmapAtomically(out, targetFile, quality = 93)
         } catch (_: OutOfMemoryError) {
             false
@@ -232,6 +450,10 @@ class PageEditEngine @Inject constructor(
         }
     }
 
+    /**
+     * Splits a two-page book spread at the darkest spine valley near the horizontal midpoint
+     * and applies smooth spine-gutter shadow compensation along the inner crease of both pages.
+     */
     fun splitBookSpread(
         sourceFile: File,
         leftOutFile: File,
@@ -243,10 +465,12 @@ class PageEditEngine @Inject constructor(
         var rightBmp: Bitmap? = null
         return try {
             if (full.width < 2 || full.height < 1) return false
-            val halfW = full.width / 2
-            val rightW = full.width - halfW
-            leftBmp = Bitmap.createBitmap(full, 0, 0, halfW, full.height)
-            rightBmp = Bitmap.createBitmap(full, halfW, 0, rightW, full.height)
+            val splitX = findBookSpineSplitX(full)
+            val rightW = (full.width - splitX).coerceAtLeast(1)
+            leftBmp = Bitmap.createBitmap(full, 0, 0, splitX, full.height)
+            rightBmp = Bitmap.createBitmap(full, splitX, 0, rightW, full.height)
+            compensateSpineShadow(leftBmp, spineOnRight = true)
+            compensateSpineShadow(rightBmp, spineOnRight = false)
             val okLeft = ImageProcessor.writeBitmapAtomically(leftBmp, leftOutFile, quality = 92)
             val okRight = ImageProcessor.writeBitmapAtomically(rightBmp, rightOutFile, quality = 92)
             okLeft && okRight
@@ -341,25 +565,195 @@ class PageEditEngine @Inject constructor(
         }
     }
 
-    private fun sampleLocalPaperColor(bitmap: Bitmap, normPoint: Pair<Float, Float>): Int {
-        val cx = (normPoint.first * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-        val cy = (normPoint.second * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-        val offsets = listOf(-24, -12, 12, 24)
-        var bestLuma = -1.0
-        var bestColor = Color.WHITE
-        for (dx in offsets) {
-            for (dy in offsets) {
-                val x = (cx + dx).coerceIn(0, bitmap.width - 1)
-                val y = (cy + dy).coerceIn(0, bitmap.height - 1)
-                val px = bitmap.getPixel(x, y)
-                val luma = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
-                if (luma > bestLuma) {
-                    bestLuma = luma
-                    bestColor = px
-                }
+    /**
+     * Continuous local-ring background-blended erase stroke: samples surrounding paper pixels
+     * outside the brush radius at closely spaced intervals along the stroke and applies a
+     * two-pass feathered dab so erased marks/stains match gradients and shadows naturally.
+     */
+    private fun applyAdaptiveBackgroundEraseStroke(
+        bitmap: Bitmap,
+        canvas: Canvas,
+        points: List<Pair<Float, Float>>,
+        strokeWidthPx: Float
+    ) {
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val radius = (strokeWidthPx / 2f).coerceAtLeast(3f)
+        val stepPx = max(4f, radius * 0.45f)
+        val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        fun dabAt(px: Float, py: Float) {
+            val bg = sampleLocalRingPaperColor(bitmap, px.toInt(), py.toInt(), (radius * 1.45f).toInt().coerceAtLeast(10))
+            // Soft outer feather blends boundary seamlessly into paper texture
+            outerPaint.color = Color.argb(128, Color.red(bg), Color.green(bg), Color.blue(bg))
+            innerPaint.color = bg
+            canvas.drawCircle(px, py, radius * 1.15f, outerPaint)
+            canvas.drawCircle(px, py, radius * 0.88f, innerPaint)
+        }
+
+        if (points.size == 1) {
+            val (nx, ny) = points.first()
+            dabAt(nx * w, ny * h)
+            return
+        }
+
+        for (i in 0 until points.size - 1) {
+            val x0 = points[i].first * w
+            val y0 = points[i].second * h
+            val x1 = points[i + 1].first * w
+            val y1 = points[i + 1].second * h
+            val dist = hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
+            val steps = max(1, (dist / stepPx).toInt())
+            for (s in 0..steps) {
+                val t = s.toFloat() / steps.toFloat()
+                dabAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
             }
         }
-        return if (bestLuma > 135.0) bestColor else Color.WHITE
+    }
+
+    /**
+     * Samples 12 pixels in a ring outside [ringRadiusPx] around ([cx], [cy]) and averages the
+     * upper-quartile brightest samples (representing clean surrounding paper rather than ink).
+     */
+    private fun sampleLocalRingPaperColor(
+        bitmap: Bitmap,
+        cx: Int,
+        cy: Int,
+        ringRadiusPx: Int
+    ): Int {
+        val sampleCount = 12
+        val lumas = DoubleArray(sampleCount)
+        val colors = IntArray(sampleCount)
+        val maxW = bitmap.width - 1
+        val maxH = bitmap.height - 1
+
+        for (i in 0 until sampleCount) {
+            val angle = (2.0 * Math.PI * i) / sampleCount
+            val x = (cx + (cos(angle) * ringRadiusPx).toInt()).coerceIn(0, maxW)
+            val y = (cy + (sin(angle) * ringRadiusPx).toInt()).coerceIn(0, maxH)
+            val px = bitmap.getPixel(x, y)
+            colors[i] = px
+            lumas[i] = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+        }
+
+        // Average top 4 brightest samples to ignore dark text/marks next to the erase stroke
+        val topIndices = lumas.indices.sortedByDescending { lumas[it] }.take(4)
+        var rSum = 0
+        var gSum = 0
+        var bSum = 0
+        topIndices.forEach { idx ->
+            val c = colors[idx]
+            rSum += Color.red(c)
+            gSum += Color.green(c)
+            bSum += Color.blue(c)
+        }
+        val r = (rSum / topIndices.size).coerceIn(0, 255)
+        val g = (gSum / topIndices.size).coerceIn(0, 255)
+        val b = (bSum / topIndices.size).coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun findBookSpineSplitX(bitmap: Bitmap): Int {
+        val w = bitmap.width
+        val h = bitmap.height
+        val searchStart = (w * 0.44f).toInt().coerceAtLeast(1)
+        val searchEnd = (w * 0.56f).toInt().coerceAtMost(w - 1)
+        if (searchEnd <= searchStart) return w / 2
+
+        val stepY = max(1, h / 64)
+        var bestX = w / 2
+        var lowestLuma = Double.MAX_VALUE
+        for (x in searchStart..searchEnd) {
+            var sum = 0.0
+            var count = 0
+            var y = 0
+            while (y < h) {
+                val px = bitmap.getPixel(x, y)
+                sum += 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+                count++
+                y += stepY
+            }
+            val avg = if (count > 0) sum / count else 255.0
+            if (avg < lowestLuma) {
+                lowestLuma = avg
+                bestX = x
+            }
+        }
+        return bestX.coerceIn(1, w - 1)
+    }
+
+    private fun compensateSpineShadow(page: Bitmap, spineOnRight: Boolean) {
+        val w = page.width
+        val h = page.height
+        val gutterW = (w * 0.12f).toInt().coerceIn(4, w / 3)
+        val refX = if (spineOnRight) (w - gutterW - 8).coerceAtLeast(0) else (gutterW + 8).coerceAtMost(w - 1)
+
+        val stepY = max(1, h / 80)
+        var refSum = 0.0
+        var refCount = 0
+        var sy = 0
+        while (sy < h) {
+            val px = page.getPixel(refX, sy)
+            refSum += 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+            refCount++
+            sy += stepY
+        }
+        val refLuma = (if (refCount > 0) refSum / refCount else 220.0).coerceIn(120.0, 245.0)
+        val row = IntArray(gutterW)
+        val startX = if (spineOnRight) w - gutterW else 0
+
+        for (y in 0 until h) {
+            page.getPixels(row, 0, gutterW, startX, y, gutterW, 1)
+            for (i in 0 until gutterW) {
+                // t = 1.0 at the spine crease, 0.0 at the inner edge of the gutter band
+                val t = if (spineOnRight) i.toFloat() / gutterW else (gutterW - 1 - i).toFloat() / gutterW
+                val boost = 1f + (0.28f * t * t * (refLuma / 220.0).toFloat())
+                val px = row[i]
+                val r = (Color.red(px) * boost).toInt().coerceIn(0, 255)
+                val g = (Color.green(px) * boost).toInt().coerceIn(0, 255)
+                val b = (Color.blue(px) * boost).toInt().coerceIn(0, 255)
+                row[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            page.setPixels(row, 0, gutterW, startX, y, gutterW, 1)
+        }
+    }
+
+    private fun percentileBounds(hist: IntArray, total: Int, lowP: Float, highP: Float): Pair<Int, Int> {
+        if (total <= 0) return 0 to 255
+        val lowTarget = (total * lowP).toInt()
+        val highTarget = (total * highP).toInt()
+        var acc = 0
+        var low = 0
+        var high = 255
+        for (i in 0..255) {
+            acc += hist[i]
+            if (acc >= lowTarget) {
+                low = i
+                break
+            }
+        }
+        acc = 0
+        for (i in 0..255) {
+            acc += hist[i]
+            if (acc >= highTarget) {
+                high = i
+                break
+            }
+        }
+        if (high <= low + 12) return 0 to 255
+        return low to high
+    }
+
+    private fun buildStretchLut(low: Int, high: Int, strength: Float): IntArray {
+        val lut = IntArray(256)
+        val span = (high - low).coerceAtLeast(1).toFloat()
+        for (v in 0..255) {
+            val stretched = (((v - low) / span) * 255f).coerceIn(0f, 255f)
+            val blended = v + (stretched - v) * (0.75f * strength)
+            lut[v] = blended.toInt().coerceIn(0, 255)
+        }
+        return lut
     }
 
     private fun centerCropToAspect(src: Bitmap, targetAspect: Float): Bitmap {

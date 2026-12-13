@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Portrait
@@ -167,6 +168,7 @@ fun ToolsTabContent(
                     ToolGridItem(ScanKaroToolId.ADD_PAGE_NUMBERS, R.string.tool_page_numbers, Icons.Default.FormatListNumbered, ext.badgeBlueBg, ext.badgeBlueFg),
                     ToolGridItem(ScanKaroToolId.GRAYSCALE_PDF, R.string.tool_grayscale_pdf, Icons.Default.Contrast, ext.surfacePill, onSurfaceColor),
                     ToolGridItem(ScanKaroToolId.LOCK_DOC, R.string.tool_lock, Icons.Default.Lock, ext.badgeTealBg, ext.badgeTealFg),
+                    ToolGridItem(ScanKaroToolId.UNLOCK_PDF, R.string.tool_unlock_pdf, Icons.Default.LockOpen, ext.badgeAmberBg, ext.badgeAmberFg),
                     ToolGridItem(ScanKaroToolId.COMPRESS, R.string.tool_compress, Icons.Default.Compress, ext.badgeBlueBg, ext.badgeBlueFg)
                 )
             ),

@@ -13,12 +13,15 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import java.util.concurrent.Executors
+import kotlin.math.abs
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,7 +119,7 @@ private val BatchBadgeCoral = Color(0xFFF26457)
 fun ScanStudioScreen(
     initialModeName: String = ScanStudioMode.SINGLE.name,
     onNavigateBack: () -> Unit,
-    onOpenDocument: (Long) -> Unit,
+    onOpenDocument: (Long, Int) -> Unit,
     viewModel: ScanStudioViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -125,6 +128,7 @@ fun ScanStudioScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val reviewPages by viewModel.reviewPages.collectAsStateWithLifecycle()
     val idCardFrontFile by viewModel.idCardFrontFile.collectAsStateWithLifecycle()
     val stage by viewModel.stage.collectAsStateWithLifecycle()
@@ -133,6 +137,7 @@ fun ScanStudioScreen(
     val preferredReviewIndex by viewModel.preferredReviewIndex.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val barcodeResults by viewModel.barcodeResults.collectAsStateWithLifecycle()
+    var liveLightingHint by remember { mutableStateOf<String?>(null) }
 
     val startMode = remember(initialModeName) {
         ScanStudioMode.entries.firstOrNull { it.name == initialModeName } ?: ScanStudioMode.SINGLE
@@ -238,10 +243,11 @@ fun ScanStudioScreen(
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is ScanStudioEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is ScanStudioEvent.OpenDocument -> onOpenDocument(event.documentId, event.initialTab)
                 is ScanStudioEvent.ExportReady -> {
+                    viewModel.beginExternalIntentFlow()
                     ShareIntentHelper.openExportedFile(context, event.result.shareUri, event.result.mimeType)
-                    onOpenDocument(event.documentId)
+                    onOpenDocument(event.documentId, 0)
                 }
                 is ScanStudioEvent.ShowMessage -> {
                     val msg = when (event.key) {
@@ -252,6 +258,8 @@ fun ScanStudioScreen(
                         ScanStudioMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
                         ScanStudioMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
                         ScanStudioMessageKey.FILTER_APPLIED_ALL -> context.getString(R.string.review_filter_applied_all_msg)
+                        ScanStudioMessageKey.PAGE_LIMIT_REACHED -> context.getString(R.string.scan_page_limit_reached, event.detail)
+                        ScanStudioMessageKey.GALLERY_IMPORT_DISABLED -> context.getString(R.string.tool_gallery_import_disabled)
                     }
                     scope.launch { snackbarHostState.showSnackbar(msg) }
                 }
@@ -307,11 +315,12 @@ fun ScanStudioScreen(
         if (activity == null) return
         scope.launch {
             try {
+                viewModel.beginExternalIntentFlow()
                 val sender = viewModel.scannerManager.getStartScanIntentSender(
                     activity = activity,
-                    allowGalleryImport = true,
-                    pageLimit = if (activeMode == ScanStudioMode.BATCH) 30 else 10,
-                    cleanupMode = ScannerCleanupMode.FULL
+                    allowGalleryImport = appSettings.allowGalleryImport,
+                    pageLimit = appSettings.scanPageLimit,
+                    cleanupMode = appSettings.scannerCleanupMode
                 )
                 mlKitScannerLauncher.launch(IntentSenderRequest.Builder(sender).build())
             } catch (_: Exception) {
@@ -333,9 +342,10 @@ fun ScanStudioScreen(
             onRetakePage = { idx -> viewModel.startRetakePage(idx) },
             onDeletePage = { idx -> viewModel.deleteReviewPage(idx) },
             onRotatePageLeft = { idx -> viewModel.rotatePageLeft(idx) },
-            onUpdatePageFilter = { idx, filter, brightness, contrast ->
-                viewModel.updatePageFilter(idx, filter, brightness, contrast)
+            onUpdatePageFilter = { idx, filter, brightness, contrast, persist ->
+                viewModel.updatePageFilter(idx, filter, brightness, contrast, persist)
             },
+            onCommitFilterAdjustments = { viewModel.commitReviewSessionState() },
             onApplyFilterToAll = { filter, brightness, contrast ->
                 viewModel.applyFilterToAllPages(filter, brightness, contrast)
             },
@@ -456,6 +466,25 @@ fun ScanStudioScreen(
                         )
                     }
 
+                    // Prominent one-tap Auto-Scan (ML Kit live edge detection & perspective warp)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !isTakingPhoto && !isProcessing) { launchMlKitAutoCrop() }
+                            .testTag("scan_auto_edge_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.scan_auto_edge_short),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+
                     Box {
                         IconButton(
                             onClick = { showMoreMenu = true },
@@ -523,6 +552,13 @@ fun ScanStudioScreen(
                                 imageCaptureRef.value = capture
                                 hasFlashUnit = flashAvailable
                             },
+                            onLightingFeedback = { luma, steady ->
+                                liveLightingHint = when {
+                                    luma < 52 -> context.getString(R.string.scan_live_hint_low_light)
+                                    !steady -> context.getString(R.string.scan_live_hint_hold_steady)
+                                    else -> null
+                                }
+                            },
                             onBindFailed = {
                                 imageCaptureRef.value = null
                                 cameraBindError = true
@@ -534,7 +570,8 @@ fun ScanStudioScreen(
                             showGrid = showGrid,
                             idCardSubType = idCardSubType,
                             capturedIdSideCount = if (activeMode == ScanStudioMode.ID_CARDS && idCardFrontFile != null) 1 else 0,
-                            onSelectIdCardSubType = { idCardSubType = it }
+                            onSelectIdCardSubType = { idCardSubType = it },
+                            liveFeedbackText = liveLightingHint
                         )
 
                         if (retakePageIndex != null) {
@@ -573,10 +610,12 @@ fun ScanStudioScreen(
                         CameraPermissionOrUnavailableCard(
                             permissionMissing = !hasCameraPermission,
                             permanentlyDenied = isPermanentlyDenied,
+                            allowGalleryImport = appSettings.allowGalleryImport,
                             onRequestPermission = {
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             },
                             onOpenAppSettings = {
+                                viewModel.beginExternalIntentFlow()
                                 runCatching {
                                     val intent = Intent(
                                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -590,11 +629,15 @@ fun ScanStudioScreen(
                                 cameraRetryKey++
                             },
                             onImportImages = {
+                                viewModel.beginExternalIntentFlow()
                                 photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            onImportFiles = { pdfImportLauncher.launch(arrayOf("application/pdf")) }
+                            onImportFiles = {
+                                viewModel.beginExternalIntentFlow()
+                                pdfImportLauncher.launch(arrayOf("application/pdf"))
+                            }
                         )
                     }
 
@@ -810,20 +853,26 @@ fun ScanStudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CompactBottomAction(
-                                icon = Icons.Default.Image,
-                                label = stringResource(R.string.scan_import_images_short),
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                tag = "scan_import_images_btn"
-                            )
+                            if (appSettings.allowGalleryImport) {
+                                CompactBottomAction(
+                                    icon = Icons.Default.Image,
+                                    label = stringResource(R.string.scan_import_images_short),
+                                    onClick = {
+                                        viewModel.beginExternalIntentFlow()
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    tag = "scan_import_images_btn"
+                                )
+                            }
                             CompactBottomAction(
                                 icon = Icons.Default.FileOpen,
                                 label = stringResource(R.string.scan_import_files_short),
-                                onClick = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                                onClick = {
+                                    viewModel.beginExternalIntentFlow()
+                                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                                },
                                 tag = "scan_import_files_btn"
                             )
                         }
@@ -855,6 +904,7 @@ private fun CameraPreviewSurface(
     flashMode: Int,
     retryKey: Int,
     onImageCaptureReady: (ImageCapture, Boolean) -> Unit,
+    onLightingFeedback: (avgLuma: Int, isSteady: Boolean) -> Unit,
     onBindFailed: () -> Unit
 ) {
     val context = LocalContext.current
@@ -872,60 +922,111 @@ private fun CameraPreviewSurface(
     DisposableEffect(lifecycleOwner, hdEnabled, retryKey) {
         var disposed = false
         var boundProvider: ProcessCameraProvider? = null
+        val analysisExecutor = Executors.newSingleThreadExecutor()
+        val mainExecutor = ContextCompat.getMainExecutor(context)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
             {
                 if (disposed) return@addListener
-                try {
-                    val provider = cameraProviderFuture.get()
-                    if (disposed) return@addListener
-                    val selector = when {
-                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                        provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
-                        else -> {
-                            onBindFailed()
-                            return@addListener
+                // Defer binding via previewView.post so previewView.viewPort has laid-out dimensions
+                previewView.post {
+                    if (disposed) return@post
+                    try {
+                        val provider = cameraProviderFuture.get()
+                        if (disposed) return@post
+                        val selector = when {
+                            provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                            provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                            else -> {
+                                onBindFailed()
+                                return@post
+                            }
                         }
-                    }
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    val capture = ImageCapture.Builder()
-                        .setCaptureMode(
-                            if (hdEnabled) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                            else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                        )
-                        .setFlashMode(flashMode)
-                        .build()
-
-                    provider.unbindAll()
-                    val viewPort = previewView.viewPort
-                    val camera = if (viewPort != null) {
-                        val useCaseGroup = UseCaseGroup.Builder()
-                            .setViewPort(viewPort)
-                            .addUseCase(preview)
-                            .addUseCase(capture)
+                        val preview = Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                        val capture = ImageCapture.Builder()
+                            .setCaptureMode(
+                                if (hdEnabled) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                                else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                            )
+                            .setFlashMode(flashMode)
                             .build()
-                        provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
-                    } else {
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+
+                        var lastSampleMs = 0L
+                        var prevMeanLuma = -1
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                            .also { ia ->
+                                ia.setAnalyzer(analysisExecutor) { image ->
+                                    try {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSampleMs >= 450L) {
+                                            lastSampleMs = now
+                                            val plane = image.planes.firstOrNull()
+                                            if (plane != null) {
+                                                val buf = plane.buffer.duplicate()
+                                                buf.rewind()
+                                                val total = buf.remaining()
+                                                if (total > 0) {
+                                                    val step = (total / 512).coerceAtLeast(1)
+                                                    var sum = 0L
+                                                    var count = 0
+                                                    var idx = 0
+                                                    while (idx < total) {
+                                                        sum += (buf.get(idx).toInt() and 0xFF)
+                                                        count++
+                                                        idx += step
+                                                    }
+                                                    val mean = if (count > 0) (sum / count).toInt() else 128
+                                                    val steady = prevMeanLuma < 0 || abs(mean - prevMeanLuma) < 18
+                                                    prevMeanLuma = mean
+                                                    if (!disposed) {
+                                                        mainExecutor.execute {
+                                                            if (!disposed) onLightingFeedback(mean, steady)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        image.close()
+                                    }
+                                }
+                            }
+
+                        provider.unbindAll()
+                        val viewPort = previewView.viewPort
+                        val camera = if (viewPort != null) {
+                            val useCaseGroup = UseCaseGroup.Builder()
+                                .setViewPort(viewPort)
+                                .addUseCase(preview)
+                                .addUseCase(capture)
+                                .addUseCase(analysis)
+                                .build()
+                            provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+                        } else {
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
+                        }
+                        boundProvider = provider
+                        val hasFlash = camera.cameraInfo.hasFlashUnit()
+                        if (!hasFlash) {
+                            capture.flashMode = ImageCapture.FLASH_MODE_OFF
+                        }
+                        onImageCaptureReady(capture, hasFlash)
+                    } catch (_: Exception) {
+                        if (!disposed) onBindFailed()
                     }
-                    boundProvider = provider
-                    val hasFlash = camera.cameraInfo.hasFlashUnit()
-                    if (!hasFlash) {
-                        capture.flashMode = ImageCapture.FLASH_MODE_OFF
-                    }
-                    onImageCaptureReady(capture, hasFlash)
-                } catch (_: Exception) {
-                    if (!disposed) onBindFailed()
                 }
             },
-            ContextCompat.getMainExecutor(context)
+            mainExecutor
         )
 
         onDispose {
             disposed = true
             runCatching { boundProvider?.unbindAll() }
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
@@ -970,6 +1071,7 @@ private fun CompactBottomAction(
 private fun CameraPermissionOrUnavailableCard(
     permissionMissing: Boolean,
     permanentlyDenied: Boolean,
+    allowGalleryImport: Boolean,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRetryCamera: () -> Unit,
@@ -1050,11 +1152,13 @@ private fun CameraPermissionOrUnavailableCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
-                onClick = onImportImages,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.scan_import_images_short))
+            if (allowGalleryImport) {
+                OutlinedButton(
+                    onClick = onImportImages,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.scan_import_images_short))
+                }
             }
             OutlinedButton(
                 onClick = onImportFiles,

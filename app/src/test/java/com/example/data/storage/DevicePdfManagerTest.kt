@@ -44,4 +44,20 @@ class DevicePdfManagerTest {
         assertEquals(1, DevicePdfManager.filterDevicePdfs(items, "whatsapp").size)
         assertEquals(0, DevicePdfManager.filterDevicePdfs(items, "invoice").size)
     }
+
+    @Test
+    fun combineDisplayPath_doesNotDoubleAppendFileName() {
+        assertEquals(
+            "Download/invoice.pdf",
+            DevicePdfManager.combineDisplayPath("Download/", "invoice.pdf")
+        )
+        assertEquals(
+            "/storage/emulated/0/Download/invoice.pdf",
+            DevicePdfManager.combineDisplayPath("/storage/emulated/0/Download/invoice.pdf", "invoice.pdf")
+        )
+        assertEquals(
+            "invoice.pdf",
+            DevicePdfManager.combineDisplayPath("", "invoice.pdf")
+        )
+    }
 }

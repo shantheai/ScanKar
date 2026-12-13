@@ -35,8 +35,12 @@ class DevicePdfManager @Inject constructor(
 ) {
     /**
      * MediaStore + SAF are always available without requiring broad MANAGE_EXTERNAL_STORAGE.
+     * On Android 11+ (API 30+), MediaStore only lists PDFs owned by ScanKaro or public downloads;
+     * users can access WhatsApp, Telegram, or any device folder via Android's Storage Access Framework.
      */
     fun hasFileAccess(): Boolean = true
+
+    fun isScopedStorageRestricted(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
     suspend fun scanDevicePdfs(maxResults: Int = MAX_SCAN_RESULTS): List<DevicePdfItem> =
         withContext(Dispatchers.IO) {
@@ -96,14 +100,9 @@ class DevicePdfManager @Inject constructor(
 
                         if (!isCandidatePdfFile(name, size)) continue
                         val uri = ContentUris.withAppendedId(collection, id)
-                        val dedupKey = "${relOrFullPath.lowercase()}/$name/$size"
+                        val combinedPath = combineDisplayPath(relOrFullPath, name)
+                        val dedupKey = "${combinedPath.lowercase()}/$size"
                         if (!seenKeys.add(dedupKey)) continue
-
-                        val combinedPath = if (relOrFullPath.isNotBlank()) {
-                            "${relOrFullPath.trimEnd('/')}/$name"
-                        } else {
-                            name
-                        }
 
                         results.add(
                             DevicePdfItem(
@@ -129,7 +128,25 @@ class DevicePdfManager @Inject constructor(
     companion object {
         private const val MAX_SCAN_RESULTS = 250
 
-        fun hasAllFilesAccess(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = true
+        fun hasAllFilesAccess(@Suppress("UNUSED_PARAMETER") context: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+
+        fun combineDisplayPath(relOrFullPath: String, name: String): String {
+            val cleanedPath = relOrFullPath.trim().replace('\\', '/').trimEnd('/')
+            val cleanedName = name.trim()
+            if (cleanedPath.isEmpty()) return cleanedName
+            if (cleanedName.isEmpty()) return cleanedPath
+            // On API < 29, MediaStore.Files.FileColumns.DATA already includes the filename.
+            return if (cleanedPath.equals(cleanedName, ignoreCase = true) ||
+                cleanedPath.endsWith("/$cleanedName", ignoreCase = true)
+            ) {
+                cleanedPath
+            } else {
+                "$cleanedPath/$cleanedName"
+            }
+        }
+
+        fun isScopedStorageRestricted(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
         fun buildAllFilesAccessIntent(context: Context): Intent {
             return Intent(

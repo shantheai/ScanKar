@@ -105,6 +105,10 @@ import com.example.ui.tools.ToolMessageKey
 import com.example.ui.tools.ToolsEvent
 import com.example.ui.tools.ToolsTabContent
 import com.example.ui.tools.ToolsViewModel
+import android.net.Uri
+import com.example.data.security.BiometricHelper
+import com.example.ui.tools.ProtectPdfOptionsDialog
+import com.example.ui.tools.UnlockPdfPasswordDialog
 import kotlinx.coroutines.launch
 
 enum class MainTab {
@@ -118,7 +122,7 @@ enum class MainTab {
 @Composable
 fun MainShellScreen(
     loadedAppSettings: AppSettings,
-    onOpenDocument: (Long) -> Unit,
+    onOpenDocument: (Long, Int) -> Unit,
     onOpenMoreSettings: () -> Unit,
     onOpenPdfTools: () -> Unit,
     onOpenScanStudio: (ScanStudioMode) -> Unit,
@@ -131,6 +135,7 @@ fun MainShellScreen(
     val estimatedDocBytes by toolsViewModel.estimatedDocBytes.collectAsStateWithLifecycle()
     val devicePdfs by toolsViewModel.devicePdfs.collectAsStateWithLifecycle()
     val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
+    val savedSignatures by toolsViewModel.savedSignatures.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -169,6 +174,8 @@ fun MainShellScreen(
     var rotateTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var pageNumberTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var compressTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var protectTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
+    var unlockPdfUri by remember { mutableStateOf<Uri?>(null) }
     var canvasEditorState by remember { mutableStateOf<Pair<DocumentWithDetails, PageEditMode>?>(null) }
     var pendingPinAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var pinDialogError by remember { mutableStateOf<String?>(null) }
@@ -219,6 +226,14 @@ fun MainShellScreen(
         }
     }
 
+    val unlockPdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            unlockPdfUri = uri
+        }
+    }
+
     fun runWithPinGateIfLocked(
         items: List<DocumentWithDetails>,
         subtitle: String,
@@ -235,22 +250,34 @@ fun MainShellScreen(
 
     fun openDocumentWithLockCheck(item: DocumentWithDetails) {
         runWithPinGateIfLocked(listOf(item), item.document.title) {
-            onOpenDocument(item.document.id)
+            if (item.document.isLocked) {
+                toolsViewModel.markDocumentUnlocked(item.document.id)
+            }
+            onOpenDocument(item.document.id, 0)
         }
     }
 
     fun executeToolOnUnlockedDocument(tool: ScanKaroToolId, item: DocumentWithDetails) {
         val docId = item.document.id
         when (tool) {
-            ScanKaroToolId.EXTRACT_TEXT,
-            ScanKaroToolId.REORDER_PAGES -> onOpenDocument(docId)
+            ScanKaroToolId.EXTRACT_TEXT -> {
+                if (item.document.isLocked) toolsViewModel.markDocumentUnlocked(docId)
+                onOpenDocument(docId, 1)
+            }
+            ScanKaroToolId.REORDER_PAGES -> {
+                if (item.document.isLocked) toolsViewModel.markDocumentUnlocked(docId)
+                onOpenDocument(docId, 0)
+            }
             ScanKaroToolId.TO_WORD -> toolsViewModel.exportDirect(docId, ExportFormat.WORD)
             ScanKaroToolId.TO_EXCEL -> toolsViewModel.exportDirect(docId, ExportFormat.EXCEL)
             ScanKaroToolId.TO_PPT -> toolsViewModel.exportDirect(docId, ExportFormat.PPTX)
             ScanKaroToolId.PDF_TO_IMAGES -> toolsViewModel.exportPdfToImages(docId)
             ScanKaroToolId.PDF_TO_LONG_IMAGE -> toolsViewModel.exportPdfToLongImage(docId)
             ScanKaroToolId.PDF_TO_TEXT -> toolsViewModel.exportPdfToText(docId)
-            ScanKaroToolId.SIGN -> canvasEditorState = item to PageEditMode.SIGN
+            ScanKaroToolId.SIGN -> {
+                toolsViewModel.refreshSavedSignatures()
+                canvasEditorState = item to PageEditMode.SIGN
+            }
             ScanKaroToolId.ADD_WATERMARK -> canvasEditorState = item to PageEditMode.WATERMARK
             ScanKaroToolId.SMART_ERASE -> canvasEditorState = item to PageEditMode.SMART_ERASE
             ScanKaroToolId.ERASE_MARKS -> canvasEditorState = item to PageEditMode.ERASE_MARKS
@@ -267,11 +294,11 @@ fun MainShellScreen(
                 compressTargetDoc = item
             }
             ScanKaroToolId.LOCK_DOC -> {
-                if (!item.document.isLocked && !loadedAppSettings.hasPinConfigured) {
-                    showPinSetupForLockIds = listOf(docId)
-                } else {
-                    toolsViewModel.toggleDocumentLock(docId, item.document.isLocked)
-                }
+                protectTargetDoc = item
+            }
+            ScanKaroToolId.UNLOCK_PDF -> {
+                toolsViewModel.beginExternalIntentFlow()
+                unlockPdfPickerLauncher.launch(arrayOf("application/pdf"))
             }
             ScanKaroToolId.PRINT -> toolsViewModel.preparePrint(docId)
             // Capture/import tools are dispatched directly before picker
@@ -309,14 +336,47 @@ fun MainShellScreen(
             ScanKaroToolId.TIMESTAMP -> onOpenScanStudio(ScanStudioMode.TIMESTAMP)
             ScanKaroToolId.ID_CARDS -> onOpenScanStudio(ScanStudioMode.ID_CARDS)
             ScanKaroToolId.SCAN_CODE -> onOpenScanStudio(ScanStudioMode.SCAN_CODE)
-            ScanKaroToolId.IMPORT_IMAGES -> photoPickerLauncher.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
-            ScanKaroToolId.IMAGES_TO_PDF -> imagesToPdfPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-            )
-            ScanKaroToolId.IMPORT_FILES -> pdfImportLauncher.launch(arrayOf("application/pdf"))
-            ScanKaroToolId.ID_PHOTO_MAKER -> showIdPhotoSheet = true
+            ScanKaroToolId.IMPORT_IMAGES -> {
+                if (!loadedAppSettings.allowGalleryImport) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.tool_gallery_import_disabled))
+                    }
+                    return
+                }
+                toolsViewModel.beginExternalIntentFlow()
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+            ScanKaroToolId.IMAGES_TO_PDF -> {
+                if (!loadedAppSettings.allowGalleryImport) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.tool_gallery_import_disabled))
+                    }
+                    return
+                }
+                toolsViewModel.beginExternalIntentFlow()
+                imagesToPdfPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+            ScanKaroToolId.IMPORT_FILES -> {
+                toolsViewModel.beginExternalIntentFlow()
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            }
+            ScanKaroToolId.UNLOCK_PDF -> {
+                toolsViewModel.beginExternalIntentFlow()
+                unlockPdfPickerLauncher.launch(arrayOf("application/pdf"))
+            }
+            ScanKaroToolId.ID_PHOTO_MAKER -> {
+                if (!loadedAppSettings.allowGalleryImport) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.tool_gallery_import_disabled))
+                    }
+                    return
+                }
+                showIdPhotoSheet = true
+            }
             ScanKaroToolId.MERGE_FILES -> {
                 mergePreselectedIds = emptySet()
                 showMergeSheet = true
@@ -354,6 +414,13 @@ fun MainShellScreen(
             mergePreselectedIds = ids
             homeViewModel.clearSelection()
             showMergeSheet = true
+        }
+    }
+
+    fun handleMultiSelectMove() {
+        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
+        runWithPinGateIfLocked(selectedDocs, context.getString(R.string.action_move)) {
+            showMoveSheet = true
         }
     }
 
@@ -398,7 +465,7 @@ fun MainShellScreen(
     LaunchedEffect(Unit) {
         homeViewModel.events.collect { event ->
             when (event) {
-                is HomeEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is HomeEvent.OpenDocument -> onOpenDocument(event.documentId, 0)
                 is HomeEvent.ShowUndoDelete -> scope.launch {
                     val res = snackbarHostState.showSnackbar(
                         message = context.getString(R.string.library_deleted_undo_msg, event.title),
@@ -416,6 +483,7 @@ fun MainShellScreen(
                         duration = SnackbarDuration.Long
                     )
                     if (res == SnackbarResult.ActionPerformed) {
+                        toolsViewModel.beginExternalIntentFlow()
                         ShareIntentHelper.openExportedFile(context, event.result.shareUri, event.result.mimeType)
                     }
                 }
@@ -439,7 +507,7 @@ fun MainShellScreen(
     LaunchedEffect(Unit) {
         toolsViewModel.events.collect { event ->
             when (event) {
-                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId)
+                is ToolsEvent.OpenDocument -> onOpenDocument(event.documentId, 0)
                 is ToolsEvent.ImportedForTool -> {
                     executeToolOnUnlockedDocument(event.tool, event.document)
                 }
@@ -454,11 +522,35 @@ fun MainShellScreen(
                         duration = SnackbarDuration.Long
                     )
                     if (res == SnackbarResult.ActionPerformed) {
+                        toolsViewModel.beginExternalIntentFlow()
                         ShareIntentHelper.shareFileSystemChooser(
                             context = context,
                             uri = event.result.shareUri,
                             mimeType = event.result.mimeType,
                             title = event.result.fileName,
+                            chooserTitle = context.getString(R.string.action_share)
+                        )
+                    }
+                }
+                is ToolsEvent.TargetKbCompressionDone -> scope.launch {
+                    val comp = event.outcome.compressionResult
+                    val msg = context.getString(
+                        if (comp.metTarget) R.string.compress_target_done_msg else R.string.compress_target_best_effort_msg,
+                        formatReadableBytes(comp.finalBytes),
+                        comp.targetKb
+                    )
+                    val res = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = context.getString(R.string.action_share),
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        toolsViewModel.beginExternalIntentFlow()
+                        ShareIntentHelper.shareFileSystemChooser(
+                            context = context,
+                            uri = event.outcome.exportResult.shareUri,
+                            mimeType = event.outcome.exportResult.mimeType,
+                            title = event.outcome.exportResult.fileName,
                             chooserTitle = context.getString(R.string.action_share)
                         )
                     }
@@ -470,10 +562,12 @@ fun MainShellScreen(
                         duration = SnackbarDuration.Long
                     )
                     if (res == SnackbarResult.ActionPerformed) {
+                        toolsViewModel.beginExternalIntentFlow()
                         ShareIntentHelper.openExportedFile(context, event.result.primaryShareUri, "image/jpeg")
                     }
                 }
                 is ToolsEvent.PrintReady -> {
+                    toolsViewModel.beginExternalIntentFlow()
                     val started = DocumentPrintHelper.printPdfFile(context, event.pdfFile, event.title)
                     if (!started) {
                         scope.launch {
@@ -482,6 +576,7 @@ fun MainShellScreen(
                     }
                 }
                 is ToolsEvent.ShareReady -> {
+                    toolsViewModel.beginExternalIntentFlow()
                     ShareIntentHelper.shareFileSystemChooser(
                         context = context,
                         uri = event.uri,
@@ -522,6 +617,11 @@ fun MainShellScreen(
                         ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
                         ToolMessageKey.DOC_LOCKED -> context.getString(R.string.tool_doc_locked_msg)
                         ToolMessageKey.DOC_UNLOCKED -> context.getString(R.string.tool_doc_unlocked_msg)
+                        ToolMessageKey.PDF_UNLOCKED -> context.getString(R.string.unlock_pdf_success_msg)
+                        ToolMessageKey.PDF_WRONG_PASSWORD -> context.getString(R.string.unlock_pdf_wrong_password)
+                        ToolMessageKey.PDF_NOT_ENCRYPTED -> context.getString(R.string.unlock_pdf_not_encrypted)
+                        ToolMessageKey.SIGNATURE_SAVED -> context.getString(R.string.signature_saved_to_library_msg)
+                        ToolMessageKey.GALLERY_IMPORT_DISABLED -> context.getString(R.string.tool_gallery_import_disabled)
                         ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
                         ToolMessageKey.OPERATION_FAILED -> context.getString(R.string.tool_operation_failed)
                     }
@@ -651,7 +751,7 @@ fun MainShellScreen(
                             onToggleSelect = homeViewModel::toggleSelection,
                             onClearSelection = homeViewModel::clearSelection,
                             onRequestMergeSelected = ::handleMultiSelectMerge,
-                            onRequestMoveSelected = { showMoveSheet = true },
+                            onRequestMoveSelected = ::handleMultiSelectMove,
                             onToggleLockSelected = ::handleMultiSelectLock,
                             onExportSelected = ::handleMultiSelectExport,
                             onRequestDeleteSelected = ::handleMultiSelectDelete,
@@ -682,7 +782,7 @@ fun MainShellScreen(
                             onOpenDocument = ::openDocumentWithLockCheck,
                             onToggleSelect = homeViewModel::toggleSelection,
                             onClearSelection = homeViewModel::clearSelection,
-                            onRequestMoveSelected = { showMoveSheet = true },
+                            onRequestMoveSelected = ::handleMultiSelectMove,
                             onRequestDeleteSelected = ::handleMultiSelectDelete,
                             onRequestMergeSelected = ::handleMultiSelectMerge,
                             onExportSelected = ::handleMultiSelectExport,
@@ -726,6 +826,7 @@ fun MainShellScreen(
             onImportFromFiles = {
                 pendingPickerTool = null
                 pendingImportForTool = tool
+                toolsViewModel.beginExternalIntentFlow()
                 toolImportPdfLauncher.launch(arrayOf("application/pdf"))
             },
             onBrowseDevicePdfs = {
@@ -757,6 +858,7 @@ fun MainShellScreen(
             initialSelectedIds = mergePreselectedIds,
             onDismiss = { showMergeSheet = false },
             onImportFromFiles = {
+                toolsViewModel.beginExternalIntentFlow()
                 mergeImportPdfLauncher.launch(arrayOf("application/pdf"))
             },
             onConfirmMerge = { ids, title ->
@@ -841,6 +943,7 @@ fun MainShellScreen(
             },
             onFallbackSystemPicker = {
                 showDevicePdfSheet = false
+                toolsViewModel.beginExternalIntentFlow()
                 val targetTool = pendingImportForTool
                 if (targetTool != null) {
                     toolImportPdfLauncher.launch(arrayOf("application/pdf"))
@@ -859,7 +962,7 @@ fun MainShellScreen(
         PdfInfoDialog(
             info = info,
             onDismiss = { pdfInfoSummary = null },
-            onOpenDocument = onOpenDocument,
+            onOpenDocument = { docId -> onOpenDocument(docId, 0) },
             onPrintDocument = { toolsViewModel.preparePrint(it) }
         )
     }
@@ -872,6 +975,40 @@ fun MainShellScreen(
             onConfirmCompress = { level ->
                 compressTargetDoc = null
                 toolsViewModel.compressDocument(doc.document.id, level)
+            },
+            onConfirmTargetKb = { targetKb ->
+                compressTargetDoc = null
+                toolsViewModel.compressDocumentToTargetKb(doc.document.id, targetKb)
+            }
+        )
+    }
+
+    protectTargetDoc?.let { doc ->
+        ProtectPdfOptionsDialog(
+            documentTitle = doc.document.title,
+            isCurrentlyAppLocked = doc.document.isLocked,
+            onDismiss = { protectTargetDoc = null },
+            onToggleAppLock = {
+                protectTargetDoc = null
+                if (!doc.document.isLocked && !loadedAppSettings.hasPinConfigured) {
+                    showPinSetupForLockIds = listOf(doc.document.id)
+                } else {
+                    toolsViewModel.toggleDocumentLock(doc.document.id, doc.document.isLocked)
+                }
+            },
+            onExportEncryptedPdf = { password ->
+                protectTargetDoc = null
+                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password)
+            }
+        )
+    }
+
+    unlockPdfUri?.let { uri ->
+        UnlockPdfPasswordDialog(
+            onDismiss = { unlockPdfUri = null },
+            onUnlock = { password ->
+                unlockPdfUri = null
+                toolsViewModel.unlockEncryptedPdf(uri, password)
             }
         )
     }
@@ -885,6 +1022,10 @@ fun MainShellScreen(
                 canvasEditorState = null
                 toolsViewModel.applyStrokesToPage(doc.document.id, pageId, strokes)
             },
+            onSaveMultiPageStrokes = { strokesByPage ->
+                canvasEditorState = null
+                toolsViewModel.applyStrokesToPages(doc.document.id, strokesByPage)
+            },
             onSaveWatermark = { text, opacity, angle, tiled, allPages, pageId ->
                 canvasEditorState = null
                 toolsViewModel.applyWatermark(doc.document.id, text, opacity, angle, tiled, allPages, pageId)
@@ -892,16 +1033,46 @@ fun MainShellScreen(
             onSaveRestorePhoto = { pageId, strength ->
                 canvasEditorState = null
                 toolsViewModel.applyRestorePhoto(doc.document.id, pageId, strength)
-            }
+            },
+            savedSignatures = savedSignatures,
+            onSaveSignatureToLibrary = { strokes -> toolsViewModel.saveSignatureStrokes(strokes) },
+            onStampSavedSignature = { pageId, sigFile ->
+                canvasEditorState = null
+                toolsViewModel.stampSavedSignature(doc.document.id, pageId, sigFile)
+            },
+            onDeleteSavedSignature = { sigFile -> toolsViewModel.deleteSavedSignature(sigFile) }
         )
     }
 
     pendingPinAction?.let { (subtitle, action) ->
+        val biometricAllowed = loadedAppSettings.biometricUnlockEnabled && BiometricHelper.canAuthenticate(context)
+        val biometricClick: (() -> Unit)? = if (biometricAllowed) {
+            {
+                val activity = BiometricHelper.findFragmentActivity(context)
+                if (activity != null) {
+                    BiometricHelper.authenticate(
+                        activity = activity,
+                        title = context.getString(R.string.pin_unlock_doc_title),
+                        subtitle = subtitle,
+                        negativeButtonText = context.getString(R.string.biometric_use_pin),
+                        onSuccess = {
+                            pendingPinAction = null
+                            pinDialogError = null
+                            action()
+                        },
+                        onError = { err -> pinDialogError = err }
+                    )
+                }
+            }
+        } else {
+            null
+        }
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = subtitle,
             allowDismiss = true,
             errorMessage = pinDialogError,
+            onBiometricClick = biometricClick,
             onDismiss = {
                 pendingPinAction = null
                 pinDialogError = null

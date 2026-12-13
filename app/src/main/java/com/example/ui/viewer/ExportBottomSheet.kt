@@ -18,10 +18,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +72,8 @@ fun ExportBottomSheet(
         format: ExportFormat,
         searchablePdf: Boolean,
         quality: PdfQuality,
-        pageRange: IntRange?
+        pageRange: IntRange?,
+        pdfPassword: String?
     ) -> Unit,
     onShare: (
         fileName: String,
@@ -78,7 +81,8 @@ fun ExportBottomSheet(
         searchablePdf: Boolean,
         quality: PdfQuality,
         pageRange: IntRange?,
-        preferWhatsApp: Boolean
+        preferWhatsApp: Boolean,
+        pdfPassword: String?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -88,6 +92,9 @@ fun ExportBottomSheet(
     var searchablePdf by remember(defaultSearchablePdf) { mutableStateOf(defaultSearchablePdf) }
     var pdfQuality by remember(defaultPdfQuality) { mutableStateOf(defaultPdfQuality) }
     var showPdfOptions by remember { mutableStateOf(false) }
+    var protectWithPassword by remember { mutableStateOf(false) }
+    var pdfPassword by remember { mutableStateOf("") }
+    var pdfPasswordConfirm by remember { mutableStateOf("") }
     var fromPageText by remember(pageCount) { mutableStateOf("1") }
     var toPageText by remember(pageCount) { mutableStateOf(pageCount.coerceAtLeast(1).toString()) }
 
@@ -101,6 +108,8 @@ fun ExportBottomSheet(
             startPage in 1..pageCount &&
             endPage in startPage..pageCount
         )
+    val isPasswordValid = !protectWithPassword || (pdfPassword.length >= 4 && pdfPassword == pdfPasswordConfirm)
+    val effectivePdfPassword: String? = if (protectWithPassword && isPasswordValid) pdfPassword else null
 
     fun parsedPdfPageRange(): IntRange? {
         if (pageCount <= 1 || !isPageRangeValid) return null
@@ -151,7 +160,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null)
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -171,34 +180,34 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange())
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword)
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid,
+                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
                         .testTag("export_pdf_button")
                 ) {
-                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
+                    Icon(if (protectWithPassword) Icons.Default.Lock else Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.export_pdf_cta))
                 }
             } else {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange())
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword)
                         onDismiss()
                     },
-                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid,
+                    enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
                         .testTag("export_pdf_button")
                 ) {
-                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
+                    Icon(if (protectWithPassword) Icons.Default.Lock else Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.export_pdf_cta))
                 }
@@ -306,6 +315,70 @@ fun ExportBottomSheet(
                                 )
                             }
                         }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.export_pdf_password_title),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    text = stringResource(R.string.export_pdf_password_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = extended.textMuted
+                                )
+                            }
+                            Switch(
+                                checked = protectWithPassword,
+                                onCheckedChange = {
+                                    protectWithPassword = it
+                                    if (!it) {
+                                        pdfPassword = ""
+                                        pdfPasswordConfirm = ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_pdf_password_switch")
+                            )
+                        }
+                        if (protectWithPassword) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = pdfPassword,
+                                onValueChange = { pdfPassword = it },
+                                label = { Text(stringResource(R.string.protect_pdf_password_label)) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                isError = pdfPassword.isNotEmpty() && pdfPassword.length < 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_pdf_password_input")
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = pdfPasswordConfirm,
+                                onValueChange = { pdfPasswordConfirm = it },
+                                label = { Text(stringResource(R.string.protect_pdf_confirm_label)) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                isError = pdfPasswordConfirm.isNotEmpty() && pdfPasswordConfirm != pdfPassword,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_pdf_password_confirm_input")
+                            )
+                            if (!isPasswordValid && (pdfPassword.isNotEmpty() || pdfPasswordConfirm.isNotEmpty())) {
+                                Text(
+                                    text = stringResource(R.string.protect_pdf_password_error),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -314,7 +387,7 @@ fun ExportBottomSheet(
             if (!(organizationMode && hasTable)) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null)
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null)
                         onDismiss()
                     },
                     enabled = !isExporting && hasTable && fileName.isNotBlank(),
@@ -342,7 +415,7 @@ fun ExportBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null)
+                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -358,7 +431,7 @@ fun ExportBottomSheet(
                 }
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null)
+                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null, null)
                         onDismiss()
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
@@ -383,9 +456,10 @@ fun ExportBottomSheet(
                 color = extended.textMuted
             )
             val shareRange = if (primaryShareFormat == ExportFormat.PDF) parsedPdfPageRange() else null
+            val sharePassword = if (primaryShareFormat == ExportFormat.PDF) effectivePdfPassword else null
             val shareEnabled = !isExporting &&
                 fileName.isNotBlank() &&
-                (primaryShareFormat != ExportFormat.PDF || isPageRangeValid)
+                (primaryShareFormat != ExportFormat.PDF || (isPageRangeValid && isPasswordValid))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
@@ -398,7 +472,8 @@ fun ExportBottomSheet(
                             searchablePdf,
                             pdfQuality,
                             shareRange,
-                            true
+                            true,
+                            sharePassword
                         )
                         onDismiss()
                     },
@@ -426,7 +501,8 @@ fun ExportBottomSheet(
                             searchablePdf,
                             pdfQuality,
                             shareRange,
-                            false
+                            false,
+                            sharePassword
                         )
                         onDismiss()
                     },

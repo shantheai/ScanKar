@@ -12,6 +12,7 @@ import com.example.data.local.entity.PageEntity
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.DocumentType
 import com.example.data.model.ExportFormat
+import com.example.data.model.IdCardSubType
 import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
@@ -22,6 +23,7 @@ import com.example.scanner.ExportFileResult
 import com.example.scanner.IdCardComposer
 import com.example.scanner.ImageProcessor
 import com.example.scanner.OoxmlExporter
+import com.example.scanner.PdfBoxEngine
 import com.example.scanner.PdfBuildOptions
 import com.example.scanner.PdfGenerator
 import com.example.scanner.PdfPageInput
@@ -53,6 +55,7 @@ class DocumentRepository @Inject constructor(
     private val fileStorageManager: FileStorageManager,
     private val imageProcessor: ImageProcessor,
     private val pdfGenerator: PdfGenerator,
+    private val pdfBoxEngine: PdfBoxEngine,
     private val ooxmlExporter: OoxmlExporter,
     private val pptxExporter: PptxExporter,
     private val idCardComposer: IdCardComposer
@@ -93,6 +96,10 @@ class DocumentRepository @Inject constructor(
 
     suspend fun getDocumentCount(): Int = withContext(Dispatchers.IO) {
         documentDao.getDocumentCount()
+    }
+
+    suspend fun hasLockedDocuments(): Boolean = withContext(Dispatchers.IO) {
+        documentDao.getLockedDocumentCount() > 0
     }
 
     suspend fun ensurePresetFoldersSeeded() = withContext(Dispatchers.IO) {
@@ -207,7 +214,8 @@ class DocumentRepository @Inject constructor(
         frontUri: Uri,
         backUri: Uri,
         defaultOcrLanguage: OcrLanguage,
-        customTitle: String? = null
+        customTitle: String? = null,
+        subType: IdCardSubType = IdCardSubType.GENERAL
     ): Long? = withContext(Dispatchers.IO) {
         val docDir = fileStorageManager.createDocumentDirectory()
         val frontRaw = File(docDir, "id_front_raw.jpg")
@@ -225,7 +233,12 @@ class DocumentRepository @Inject constructor(
                 return@withContext null
             }
 
-            val composedOk = idCardComposer.composeTwoSideIdSheet(frontRaw, backRaw, composed)
+            val composedOk = idCardComposer.composeTwoSideIdSheet(
+                frontImageFile = frontRaw,
+                backImageFile = backRaw,
+                outputFile = composed,
+                aspectRatio = subType.aspectRatio
+            )
             frontRaw.delete()
             backRaw.delete()
 
@@ -817,15 +830,87 @@ class DocumentRepository @Inject constructor(
     }
 
     suspend fun setDocumentLocked(documentId: Long, locked: Boolean) = withContext(Dispatchers.IO) {
-        documentDao.setDocumentLocked(documentId, locked, System.currentTimeMillis())
+        database.withTransaction {
+            documentDao.setDocumentLocked(documentId, locked, System.currentTimeMillis())
+            // Refresh FTS index immediately so locked OCR text/tags are purged from search
+            // and restored when unlocked.
+            documentDao.refreshFtsIndex(documentId)
+        }
+    }
+
+    suspend fun suggestSmartNameFromOcr(documentId: Long): String? = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val combinedOcr = details.orderedPages
+            .map { it.extractedText.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        if (combinedOcr.isBlank()) return@withContext null
+        SmartNameGenerator.suggestNameFromOcr(
+            ocrText = combinedOcr,
+            docType = details.document.parsedDocType(),
+            timestampMillis = details.document.updatedAt
+        )
+    }
+
+    suspend fun exportEncryptedPdf(
+        documentId: Long,
+        fileNameBase: String,
+        password: String,
+        searchablePdf: Boolean = true,
+        pdfQuality: PdfQuality = PdfQuality.STANDARD,
+        pageRange: IntRange? = null
+    ): ExportFileResult? = withContext(Dispatchers.IO) {
+        if (password.isBlank()) return@withContext null
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val safeBase = SmartNameGenerator.sanitizeFileName(fileNameBase)
+        val orderedPages = details.orderedPages
+        val selectedPages = if (pageRange != null) {
+            orderedPages.filterIndexed { idx, _ -> (idx + 1) in pageRange }
+        } else {
+            orderedPages
+        }.ifEmpty { orderedPages }
+
+        val rawTemp = fileStorageManager.createExportTempFile("${safeBase}_raw_${System.nanoTime()}.pdf")
+        val encTemp = fileStorageManager.createExportTempFile("${safeBase}_protected.pdf")
+        try {
+            val inputs = selectedPages.map { page ->
+                PdfPageInput(
+                    imageFile = File(page.imagePath),
+                    ocrBlocks = decodeBlocks(page.ocrBlocksJson),
+                    sourceWidth = page.imageWidth,
+                    sourceHeight = page.imageHeight
+                )
+            }
+            val built = pdfGenerator.generatePdfFromPages(
+                pages = inputs,
+                outputPdfFile = rawTemp,
+                options = PdfBuildOptions(searchable = searchablePdf, quality = pdfQuality)
+            )
+            if (!built) return@withContext null
+            val encrypted = pdfBoxEngine.encryptPdfAes256(
+                inputFile = rawTemp,
+                outputFile = encTemp,
+                userPassword = password
+            )
+            if (!encrypted) return@withContext null
+            pdfGenerator.saveFileToDownloads(encTemp, "${safeBase}_protected.pdf", PdfGenerator.MIME_PDF)
+        } finally {
+            rawTemp.delete()
+            encTemp.delete()
+        }
     }
 
     suspend fun exportPdfToDownloads(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        val combinedOcr = details.orderedPages
+            .map { it.extractedText.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
         val suggested = SmartNameGenerator.suggestName(
             documentTitle = details.document.title,
             docType = details.document.parsedDocType(),
-            folderName = details.folder?.name
+            folderName = details.folder?.name,
+            ocrText = combinedOcr
         )
         exportDocument(
             documentId = documentId,

@@ -74,7 +74,12 @@ data class DocumentViewerUiState(
             documentTitle = documentDetails?.document?.title,
             docType = documentDetails?.document?.parsedDocType() ?: DocumentType.DOCUMENT,
             folderName = documentDetails?.folder?.name,
-            timestampMillis = documentDetails?.document?.updatedAt ?: System.currentTimeMillis()
+            timestampMillis = documentDetails?.document?.updatedAt ?: System.currentTimeMillis(),
+            ocrText = documentDetails?.orderedPages
+                ?.map { it.extractedText.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.joinToString("\n")
+                .orEmpty()
         )
 }
 
@@ -99,6 +104,8 @@ enum class ViewerMessageKey {
     SHARE_FAILED,
     NO_BARCODE_FOUND,
     DOCUMENT_RENAMED,
+    SMART_RENAMED,
+    SMART_RENAME_NO_OCR,
     TAGS_SAVED,
     DOCUMENT_MOVED
 }
@@ -118,7 +125,13 @@ class DocumentViewerViewModel @Inject constructor(
     val documentId: Long = route.documentId
 
     private val _hasLoadedDocument = MutableStateFlow(false)
-    private val _activeTab = MutableStateFlow(StudioTab.PAGES)
+    private val _activeTab = MutableStateFlow(
+        when (route.initialTab) {
+            1 -> StudioTab.TEXT
+            2 -> StudioTab.TABLE
+            else -> StudioTab.PAGES
+        }
+    )
     private val _isRunningOcr = MutableStateFlow(false)
     private val _isMutatingPage = MutableStateFlow(false)
     private val _isExporting = MutableStateFlow(false)
@@ -167,6 +180,20 @@ class DocumentViewerViewModel @Inject constructor(
 
     suspend fun verifyDocumentPin(pin: String): AppPinVerifyResult =
         appLockSessionManager.verifyPin(pin)
+
+    fun isInitiallyUnlocked(): Boolean = appLockSessionManager.isDocumentUnlocked(documentId)
+
+    fun markDocumentUnlocked() {
+        appLockSessionManager.markDocumentUnlocked(documentId)
+    }
+
+    fun setViewingLockedDocument(viewing: Boolean) {
+        appLockSessionManager.setViewingLockedDocument(viewing)
+    }
+
+    fun beginExternalIntentFlow() {
+        appLockSessionManager.beginExternalIntentFlow()
+    }
 
     private val busyFlow = combine(
         _activeTab,
@@ -299,10 +326,22 @@ class DocumentViewerViewModel @Inject constructor(
                             imageWidth = result.imageWidth.takeIf { it > 0 },
                             imageHeight = result.imageHeight.takeIf { it > 0 }
                         )
-                        val analysis = structureEngine.analyze(
-                            blocks = result.blocks,
-                            organizationMode = orgMode
-                        )
+                        val refreshed = documentRepository.getDocumentSnapshot(documentId)
+                        val multiPageBlocks = refreshed?.orderedPages
+                            ?.map { p -> documentRepository.decodeBlocks(p.ocrBlocksJson) }
+                            ?.filter { it.isNotEmpty() }
+                            .orEmpty()
+                        val analysis = if (multiPageBlocks.size > 1) {
+                            structureEngine.analyzeMultiPage(
+                                pagesBlocks = multiPageBlocks,
+                                organizationMode = orgMode
+                            )
+                        } else {
+                            structureEngine.analyze(
+                                blocks = result.blocks,
+                                organizationMode = orgMode
+                            )
+                        }
                         if (analysis.table != null) {
                             _tableDirty.value = false
                             _tableUndoStack.value = emptyList()
@@ -650,6 +689,17 @@ class DocumentViewerViewModel @Inject constructor(
         }
     }
 
+    fun applySmartRenameFromOcr() {
+        viewModelScope.launch {
+            val suggested = documentRepository.suggestSmartNameFromOcr(documentId)
+            if (suggested.isNullOrBlank()) {
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAME_NO_OCR))
+            } else if (documentRepository.renameDocument(documentId, suggested)) {
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAMED, suggested))
+            }
+        }
+    }
+
     fun updateTags(tags: List<String>) {
         viewModelScope.launch {
             documentRepository.updateDocumentTags(documentId, tags)
@@ -688,21 +738,33 @@ class DocumentViewerViewModel @Inject constructor(
         format: ExportFormat,
         searchablePdf: Boolean,
         pdfQuality: PdfQuality,
-        pageRange: IntRange?
+        pageRange: IntRange?,
+        pdfPassword: String? = null
     ) {
         viewModelScope.launch {
             _isExporting.value = true
             try {
                 // Save pending table and text edits first so export always reflects latest user changes
                 flushPendingEdits()
-                val result = documentRepository.exportDocument(
-                    documentId = documentId,
-                    fileNameBase = fileNameBase,
-                    format = format,
-                    searchablePdf = searchablePdf,
-                    pdfQuality = pdfQuality,
-                    pageRange = pageRange
-                )
+                val result = if (format == ExportFormat.PDF && !pdfPassword.isNullOrBlank()) {
+                    documentRepository.exportEncryptedPdf(
+                        documentId = documentId,
+                        fileNameBase = fileNameBase,
+                        password = pdfPassword,
+                        searchablePdf = searchablePdf,
+                        pdfQuality = pdfQuality,
+                        pageRange = pageRange
+                    )
+                } else {
+                    documentRepository.exportDocument(
+                        documentId = documentId,
+                        fileNameBase = fileNameBase,
+                        format = format,
+                        searchablePdf = searchablePdf,
+                        pdfQuality = pdfQuality,
+                        pageRange = pageRange
+                    )
+                }
                 if (result != null) {
                     _events.emit(ViewerEvent.ExportSaved(result))
                 } else {
@@ -722,21 +784,33 @@ class DocumentViewerViewModel @Inject constructor(
         searchablePdf: Boolean,
         pdfQuality: PdfQuality,
         pageRange: IntRange?,
-        preferWhatsApp: Boolean
+        preferWhatsApp: Boolean,
+        pdfPassword: String? = null
     ) {
         viewModelScope.launch {
             _isExporting.value = true
             try {
                 // Save pending table and text edits first so shared file always reflects latest user changes
                 flushPendingEdits()
-                val result = documentRepository.exportDocument(
-                    documentId = documentId,
-                    fileNameBase = fileNameBase,
-                    format = format,
-                    searchablePdf = searchablePdf,
-                    pdfQuality = pdfQuality,
-                    pageRange = pageRange
-                )
+                val result = if (format == ExportFormat.PDF && !pdfPassword.isNullOrBlank()) {
+                    documentRepository.exportEncryptedPdf(
+                        documentId = documentId,
+                        fileNameBase = fileNameBase,
+                        password = pdfPassword,
+                        searchablePdf = searchablePdf,
+                        pdfQuality = pdfQuality,
+                        pageRange = pageRange
+                    )
+                } else {
+                    documentRepository.exportDocument(
+                        documentId = documentId,
+                        fileNameBase = fileNameBase,
+                        format = format,
+                        searchablePdf = searchablePdf,
+                        pdfQuality = pdfQuality,
+                        pageRange = pageRange
+                    )
+                }
                 if (result != null) {
                     _events.emit(ViewerEvent.QuickShareReady(result, preferWhatsApp))
                 } else {

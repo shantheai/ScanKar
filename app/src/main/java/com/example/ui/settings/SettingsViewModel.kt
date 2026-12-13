@@ -1,10 +1,12 @@
 package com.example.ui.settings
 
+import android.net.Uri
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppLanguage
+import com.example.data.model.AppLockGracePeriod
 import com.example.data.model.AppThemeMode
 import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
@@ -15,10 +17,15 @@ import com.example.data.repository.DocumentRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BackupRestoreResult
+import com.example.data.security.EncryptedBackupManager
 import com.example.data.security.OrganizationUnlockManager
 import com.example.data.security.OrganizationUnlockResult
 import com.example.data.security.PinLockManager
+import com.example.data.storage.FileStorageManager
 import com.example.data.storage.StorageStats
+import com.example.scanner.ExportFileResult
+import com.example.scanner.PdfGenerator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,14 +36,19 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val storageStats: StorageStats = StorageStats(0L, 0L),
     val documentCount: Int = 0,
+    val hasLockedDocuments: Boolean = false,
     val deviceFingerprint: String = "",
-    val isClearingStorage: Boolean = false
+    val isClearingStorage: Boolean = false,
+    val isBackupBusy: Boolean = false
 )
 
 sealed interface SettingsEvent {
@@ -45,6 +57,10 @@ sealed interface SettingsEvent {
     data class OrganizationActivated(val orgLabel: String) : SettingsEvent
     data object OrganizationInvalidCode : SettingsEvent
     data object OrganizationDeactivated : SettingsEvent
+    data class BackupCreated(val result: ExportFileResult) : SettingsEvent
+    data class BackupRestored(val documentCount: Int, val folderCount: Int) : SettingsEvent
+    data object BackupWrongPassword : SettingsEvent
+    data object BackupFailed : SettingsEvent
 }
 
 @HiltViewModel
@@ -53,29 +69,42 @@ class SettingsViewModel @Inject constructor(
     private val documentRepository: DocumentRepository,
     private val organizationUnlockManager: OrganizationUnlockManager,
     private val pinLockManager: PinLockManager,
-    private val appLockSessionManager: AppLockSessionManager
+    private val appLockSessionManager: AppLockSessionManager,
+    private val encryptedBackupManager: EncryptedBackupManager,
+    private val fileStorageManager: FileStorageManager,
+    private val pdfGenerator: PdfGenerator
 ) : ViewModel() {
 
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L))
     private val _documentCount = MutableStateFlow(0)
+    private val _hasLockedDocuments = MutableStateFlow(false)
     private val _isClearingStorage = MutableStateFlow(false)
+    private val _isBackupBusy = MutableStateFlow(false)
     private val fingerprint = organizationUnlockManager.deviceFingerprint()
 
-    private val _events = MutableSharedFlow<SettingsEvent>()
+    private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
+
+    private val storageSummaryFlow = combine(
+        _storageStats,
+        _documentCount,
+        _hasLockedDocuments
+    ) { stats, count, hasLocked -> Triple(stats, count, hasLocked) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
-        _storageStats,
-        _documentCount,
-        _isClearingStorage
-    ) { settings, stats, count, clearing ->
+        storageSummaryFlow,
+        _isClearingStorage,
+        _isBackupBusy
+    ) { settings, (stats, count, hasLocked), clearing, backupBusy ->
         SettingsUiState(
             settings = settings,
             storageStats = stats,
             documentCount = count,
+            hasLockedDocuments = hasLocked,
             deviceFingerprint = fingerprint,
-            isClearingStorage = clearing
+            isClearingStorage = clearing,
+            isBackupBusy = backupBusy
         )
     }.stateIn(
         scope = viewModelScope,
@@ -88,10 +117,15 @@ class SettingsViewModel @Inject constructor(
         verifyDeviceBoundOrganization()
     }
 
+    fun beginExternalIntentFlow() {
+        appLockSessionManager.beginExternalIntentFlow()
+    }
+
     fun refreshStorageStats() {
         viewModelScope.launch {
             _storageStats.value = documentRepository.computeStorageStats()
             _documentCount.value = documentRepository.getDocumentCount()
+            _hasLockedDocuments.value = documentRepository.hasLockedDocuments()
         }
     }
 
@@ -167,14 +201,18 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setPin(pin: String): Boolean {
-        val creds = pinLockManager.createCredentials(pin) ?: return false
+    fun setPin(pin: String, onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
+            val creds = pinLockManager.createCredentialsAsync(pin)
+            if (creds == null) {
+                onComplete(false)
+                return@launch
+            }
             settingsRepository.savePinCredentials(creds.hash, creds.salt)
             settingsRepository.resetPinAttempts()
             appLockSessionManager.unlockSession()
+            onComplete(true)
         }
-        return true
     }
 
     suspend fun verifyCurrentPinWithLockout(pin: String): AppPinVerifyResult {
@@ -185,6 +223,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.clearPinCredentials()
             settingsRepository.resetPinAttempts()
+            appLockSessionManager.lockSession()
         }
     }
 
@@ -192,6 +231,19 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             if (enabled) appLockSessionManager.unlockSession()
             settingsRepository.setAppLockEnabled(enabled)
+        }
+    }
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setBiometricUnlockEnabled(enabled)
+        }
+    }
+
+    fun setAppLockGracePeriod(period: AppLockGracePeriod) {
+        viewModelScope.launch {
+            appLockSessionManager.updateGracePeriodMs(period.durationMs)
+            settingsRepository.setAppLockGracePeriod(period)
         }
     }
 
@@ -222,6 +274,68 @@ class SettingsViewModel @Inject constructor(
                 )
             } finally {
                 _isClearingStorage.value = false
+            }
+        }
+    }
+
+    fun createEncryptedBackup(password: String) {
+        if (password.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH) {
+            viewModelScope.launch { _events.emit(SettingsEvent.BackupFailed) }
+            return
+        }
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.ENGLISH).format(Date())
+            val displayName = "ScanKaro_Backup_$stamp.scankaro"
+            val tempFile = fileStorageManager.createExportTempFile(displayName)
+            try {
+                val ok = encryptedBackupManager.createEncryptedBackup(password, tempFile)
+                if (!ok) {
+                    _events.emit(SettingsEvent.BackupFailed)
+                    return@launch
+                }
+                val saved = pdfGenerator.saveFileToDownloads(
+                    sourceFile = tempFile,
+                    displayName = displayName,
+                    mimeType = "application/octet-stream"
+                )
+                if (saved != null) {
+                    _events.emit(SettingsEvent.BackupCreated(saved))
+                } else {
+                    _events.emit(SettingsEvent.BackupFailed)
+                }
+            } finally {
+                runCatching { tempFile.delete() }
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun restoreEncryptedBackup(sourceUri: Uri, password: String) {
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                when (val result = encryptedBackupManager.restoreEncryptedBackupFromUri(sourceUri, password)) {
+                    is BackupRestoreResult.Restored -> {
+                        refreshStorageStats()
+                        _events.emit(
+                            SettingsEvent.BackupRestored(
+                                documentCount = result.documentCount,
+                                folderCount = result.folderCount
+                            )
+                        )
+                    }
+
+                    BackupRestoreResult.WrongPasswordOrCorrupt -> {
+                        _events.emit(SettingsEvent.BackupWrongPassword)
+                    }
+
+                    BackupRestoreResult.Failed -> {
+                        _events.emit(SettingsEvent.BackupFailed)
+                    }
+                }
+            } finally {
+                _isBackupBusy.value = false
             }
         }
     }

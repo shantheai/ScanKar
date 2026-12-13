@@ -64,11 +64,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.CompressionLevel
 import com.example.data.model.IdPhotoFormat
+import com.example.data.model.TargetPdfSizePreset
 import com.example.ui.settings.formatReadableBytes
 import com.example.ui.theme.ScanKaroTheme
 import java.io.File
@@ -565,10 +571,14 @@ fun CompressDocumentSheet(
     document: DocumentWithDetails,
     currentSizeBytes: Long,
     onDismiss: () -> Unit,
-    onConfirmCompress: (CompressionLevel) -> Unit
+    onConfirmCompress: (CompressionLevel) -> Unit,
+    onConfirmTargetKb: ((Int) -> Unit)? = null
 ) {
     val ext = ScanKaroTheme.extendedColors
+    var useTargetKbMode by remember(document.document.id) { mutableStateOf(false) }
     var selectedLevel by remember(document.document.id) { mutableStateOf(CompressionLevel.BALANCED) }
+    var selectedPreset by remember(document.document.id) { mutableStateOf(TargetPdfSizePreset.KB_200) }
+    var customKbText by remember(document.document.id) { mutableStateOf("200") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -595,62 +605,294 @@ fun CompressDocumentSheet(
                 color = ext.textMuted
             )
 
-            CompressionLevel.entries.forEach { level ->
-                val labelRes = when (level) {
-                    CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high
-                    CompressionLevel.BALANCED -> R.string.compress_level_balanced
-                    CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light
-                }
-                val descRes = when (level) {
-                    CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high_desc
-                    CompressionLevel.BALANCED -> R.string.compress_level_balanced_desc
-                    CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light_desc
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = ext.surfaceAlt,
-                    border = if (selectedLevel == level) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { selectedLevel = level }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selectedLevel == level,
-                            onClick = { selectedLevel = level }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(labelRes),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(descRes),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.textMuted
-                            )
-                        }
-                    }
+            if (onConfirmTargetKb != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(
+                        selected = !useTargetKbMode,
+                        onClick = { useTargetKbMode = false },
+                        label = { Text(stringResource(R.string.compress_mode_quality)) },
+                        modifier = Modifier.testTag("compress_mode_quality_chip")
+                    )
+                    FilterChip(
+                        selected = useTargetKbMode,
+                        onClick = { useTargetKbMode = true },
+                        label = { Text(stringResource(R.string.compress_mode_target_kb)) },
+                        modifier = Modifier.testTag("compress_mode_target_kb_chip")
+                    )
                 }
             }
 
-            Button(
-                onClick = { onConfirmCompress(selectedLevel) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("compress_confirm_btn")
-            ) {
-                Text(stringResource(R.string.compress_now_action))
+            if (!useTargetKbMode || onConfirmTargetKb == null) {
+                CompressionLevel.entries.forEach { level ->
+                    val labelRes = when (level) {
+                        CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high
+                        CompressionLevel.BALANCED -> R.string.compress_level_balanced
+                        CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light
+                    }
+                    val descRes = when (level) {
+                        CompressionLevel.HIGH_COMPRESSION -> R.string.compress_level_high_desc
+                        CompressionLevel.BALANCED -> R.string.compress_level_balanced_desc
+                        CompressionLevel.LIGHT_COMPRESSION -> R.string.compress_level_light_desc
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.surfaceAlt,
+                        border = if (selectedLevel == level) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { selectedLevel = level }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedLevel == level,
+                                onClick = { selectedLevel = level }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(descRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { onConfirmCompress(selectedLevel) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("compress_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.compress_now_action))
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.compress_target_kb_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TargetPdfSizePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedPreset == preset && customKbText == preset.targetKb.toString(),
+                            onClick = {
+                                selectedPreset = preset
+                                customKbText = preset.targetKb.toString()
+                            },
+                            label = {
+                                Text(
+                                    if (preset.targetKb >= 1024) "1 MB" else "${preset.targetKb} KB"
+                                )
+                            },
+                            modifier = Modifier.testTag("compress_preset_${preset.targetKb}kb")
+                        )
+                    }
+                }
+                val parsedKb = customKbText.trim().toIntOrNull()
+                val validKb = parsedKb != null && parsedKb in 30..10_240
+                OutlinedTextField(
+                    value = customKbText,
+                    onValueChange = { input -> customKbText = input.filter { it.isDigit() }.take(5) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text(stringResource(R.string.compress_target_kb_input_label)) },
+                    supportingText = { Text(stringResource(R.string.compress_target_kb_input_hint)) },
+                    isError = !validKb,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("compress_target_kb_input")
+                )
+                Button(
+                    onClick = { parsedKb?.let { onConfirmTargetKb(it) } },
+                    enabled = validKb,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("compress_target_kb_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.compress_target_kb_cta, parsedKb ?: selectedPreset.targetKb))
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+fun ProtectPdfOptionsDialog(
+    documentTitle: String,
+    isCurrentlyAppLocked: Boolean,
+    onDismiss: () -> Unit,
+    onToggleAppLock: () -> Unit,
+    onExportEncryptedPdf: (password: String) -> Unit
+) {
+    val ext = ScanKaroTheme.extendedColors
+    var pdfPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    val passwordValid = pdfPassword.length >= 4 && pdfPassword == confirmPassword
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.protect_pdf_dialog_title),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = documentTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                // Option 1: App Vault PIN Lock
+                OutlinedButton(
+                    onClick = {
+                        onToggleAppLock()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("protect_toggle_app_lock_btn")
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        stringResource(
+                            if (isCurrentlyAppLocked) R.string.protect_remove_vault_lock
+                            else R.string.protect_add_vault_lock
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = ext.border.copy(alpha = 0.5f))
+
+                // Option 2: Real AES-256 PDF Encryption for Sharing/Export
+                Text(
+                    text = stringResource(R.string.protect_aes256_heading),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = stringResource(R.string.protect_aes256_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted
+                )
+                OutlinedTextField(
+                    value = pdfPassword,
+                    onValueChange = { pdfPassword = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text(stringResource(R.string.protect_pdf_password_hint)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("protect_pdf_password_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text(stringResource(R.string.protect_pdf_confirm_hint)) },
+                    isError = confirmPassword.isNotEmpty() && confirmPassword != pdfPassword,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("protect_pdf_confirm_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val pw = pdfPassword
+                    onDismiss()
+                    onExportEncryptedPdf(pw)
+                },
+                enabled = passwordValid,
+                modifier = Modifier.testTag("protect_pdf_encrypt_btn")
+            ) {
+                Text(stringResource(R.string.protect_pdf_encrypt_cta))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+fun UnlockPdfPasswordDialog(
+    onDismiss: () -> Unit,
+    onUnlock: (password: String) -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.tool_unlock_pdf),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.unlock_pdf_dialog_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ScanKaroTheme.extendedColors.textMuted
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text(stringResource(R.string.unlock_pdf_password_label)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unlock_pdf_password_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val pw = password
+                    onDismiss()
+                    onUnlock(pw)
+                },
+                enabled = password.isNotEmpty(),
+                modifier = Modifier.testTag("unlock_pdf_confirm_btn")
+            ) {
+                Text(stringResource(R.string.unlock_pdf_confirm_cta))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

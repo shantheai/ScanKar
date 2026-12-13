@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -27,12 +31,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,15 +60,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AppLanguage
+import com.example.data.model.AppLockGracePeriod
 import com.example.data.model.AppThemeMode
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BiometricHelper
+import com.example.data.security.EncryptedBackupManager
+import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.theme.ScanKaroTheme
@@ -68,7 +82,8 @@ import kotlinx.coroutines.launch
 private enum class PendingSecurityAction {
     DISABLE_APP_LOCK,
     CHANGE_PIN,
-    REMOVE_PIN
+    REMOVE_PIN,
+    CLEAR_ALL_HISTORY
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,11 +97,15 @@ fun MoreSettingsScreen(
     val scope = rememberCoroutineScope()
     val ext = ScanKaroTheme.extendedColors
     val snackbarHostState = remember { SnackbarHostState() }
+    val canUseBiometric = remember(context) { BiometricHelper.canAuthenticate(context) }
 
     BackHandler(onBack = onNavigateBack)
 
     var showShareExportSheet by remember { mutableStateOf(false) }
     var showSecuritySheet by remember { mutableStateOf(false) }
+    var showBackupSheet by remember { mutableStateOf(false) }
+    var showCreateBackupDialog by remember { mutableStateOf(false) }
+    var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var pendingSecurityAction by remember { mutableStateOf<PendingSecurityAction?>(null) }
     var securityPinError by remember { mutableStateOf<String?>(null) }
@@ -96,22 +115,72 @@ fun MoreSettingsScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showPermissionsSheet by remember { mutableStateOf(false) }
 
+    val restoreBackupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            restoreBackupUri = uri
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.refreshStorageStats()
         viewModel.events.collect { event ->
-            val msg = when (event) {
-                is SettingsEvent.CacheCleared ->
-                    context.getString(R.string.settings_cache_cleared_msg, formatReadableBytes(event.freedBytes))
-                is SettingsEvent.HistoryCleared ->
-                    context.getString(R.string.settings_history_cleared_msg, event.deletedCount, formatReadableBytes(event.freedBytes))
-                is SettingsEvent.OrganizationActivated ->
-                    context.getString(R.string.settings_org_activated_msg, event.orgLabel)
-                SettingsEvent.OrganizationInvalidCode ->
-                    context.getString(R.string.settings_org_invalid_code)
-                SettingsEvent.OrganizationDeactivated ->
-                    context.getString(R.string.settings_org_deactivated_msg)
+            when (event) {
+                is SettingsEvent.CacheCleared -> scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.settings_cache_cleared_msg, formatReadableBytes(event.freedBytes))
+                    )
+                }
+                is SettingsEvent.HistoryCleared -> scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(
+                            R.string.settings_history_cleared_msg,
+                            event.deletedCount,
+                            formatReadableBytes(event.freedBytes)
+                        )
+                    )
+                }
+                is SettingsEvent.OrganizationActivated -> scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.settings_org_activated_msg, event.orgLabel)
+                    )
+                }
+                SettingsEvent.OrganizationInvalidCode -> scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_org_invalid_code))
+                }
+                SettingsEvent.OrganizationDeactivated -> scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_org_deactivated_msg))
+                }
+                is SettingsEvent.BackupCreated -> scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.backup_created_msg, event.result.fileName),
+                        actionLabel = context.getString(R.string.action_share),
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.beginExternalIntentFlow()
+                        ShareIntentHelper.shareFileSystemChooser(
+                            context = context,
+                            uri = event.result.shareUri,
+                            mimeType = event.result.mimeType,
+                            title = event.result.fileName,
+                            chooserTitle = context.getString(R.string.action_share)
+                        )
+                    }
+                }
+                is SettingsEvent.BackupRestored -> scope.launch {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.backup_restored_msg, event.documentCount, event.folderCount)
+                    )
+                }
+                SettingsEvent.BackupWrongPassword -> scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.backup_wrong_password_msg))
+                }
+                SettingsEvent.BackupFailed -> scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.backup_failed_msg))
+                }
             }
-            snackbarHostState.showSnackbar(msg)
         }
     }
 
@@ -146,80 +215,95 @@ fun MoreSettingsScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            item(key = "ms_list") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                ) {
-                    MoreSettingsRow(
-                        title = stringResource(R.string.more_share_export),
-                        trailingText = if (uiState.settings.defaultPdfQuality == PdfQuality.HIGH) {
-                            stringResource(R.string.export_quality_high)
-                        } else {
-                            stringResource(R.string.export_quality_standard)
-                        },
-                        onClick = { showShareExportSheet = true },
-                        modifier = Modifier.testTag("more_row_share_export")
-                    )
-                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+            if (uiState.isBackupBusy || uiState.isClearingStorage) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "ms_list") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                    ) {
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_share_export),
+                            trailingText = if (uiState.settings.defaultPdfQuality == PdfQuality.HIGH) {
+                                stringResource(R.string.export_quality_high)
+                            } else {
+                                stringResource(R.string.export_quality_standard)
+                            },
+                            onClick = { showShareExportSheet = true },
+                            modifier = Modifier.testTag("more_row_share_export")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
 
-                    MoreSettingsRow(
-                        title = stringResource(R.string.more_security),
-                        trailingText = if (uiState.settings.hasPinConfigured) {
-                            stringResource(R.string.security_pin_on)
-                        } else {
-                            stringResource(R.string.security_pin_off)
-                        },
-                        onClick = { showSecuritySheet = true },
-                        modifier = Modifier.testTag("more_row_security")
-                    )
-                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_security),
+                            trailingText = if (uiState.settings.hasPinConfigured) {
+                                stringResource(R.string.security_pin_on)
+                            } else {
+                                stringResource(R.string.security_pin_off)
+                            },
+                            onClick = { showSecuritySheet = true },
+                            modifier = Modifier.testTag("more_row_security")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
 
-                    MoreSettingsRow(
-                        title = stringResource(R.string.more_free_up_space),
-                        trailingText = formatReadableBytes(uiState.storageStats.totalBytes),
-                        onClick = { showFreeUpSpaceSheet = true },
-                        modifier = Modifier.testTag("more_row_free_space")
-                    )
-                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_encrypted_backup),
+                            trailingText = ".scankaro",
+                            onClick = { showBackupSheet = true },
+                            modifier = Modifier.testTag("more_row_encrypted_backup")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
 
-                    MoreSettingsRow(
-                        title = stringResource(R.string.tool_extract_text),
-                        trailingText = when (uiState.settings.defaultOcrLanguage) {
-                            OcrLanguage.AUTO -> stringResource(R.string.ocr_lang_auto)
-                            OcrLanguage.ENGLISH -> stringResource(R.string.ocr_lang_english)
-                            OcrLanguage.HINDI -> stringResource(R.string.ocr_lang_hindi)
-                        },
-                        onClick = { showOcrSheet = true },
-                        modifier = Modifier.testTag("more_row_extract_text")
-                    )
-                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_free_up_space),
+                            trailingText = formatReadableBytes(uiState.storageStats.totalBytes),
+                            onClick = { showFreeUpSpaceSheet = true },
+                            modifier = Modifier.testTag("more_row_free_space")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
 
-                    MoreSettingsRow(
-                        title = stringResource(R.string.more_appearance_language),
-                        trailingText = when (uiState.settings.themeMode) {
-                            AppThemeMode.DARK -> stringResource(R.string.theme_dark)
-                            AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
-                            AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
-                        },
-                        onClick = { showAppearanceSheet = true },
-                        modifier = Modifier.testTag("more_row_appearance")
-                    )
-                    HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                        MoreSettingsRow(
+                            title = stringResource(R.string.tool_extract_text),
+                            trailingText = when (uiState.settings.defaultOcrLanguage) {
+                                OcrLanguage.AUTO -> stringResource(R.string.ocr_lang_auto)
+                                OcrLanguage.ENGLISH -> stringResource(R.string.ocr_lang_english)
+                                OcrLanguage.HINDI -> stringResource(R.string.ocr_lang_hindi)
+                            },
+                            onClick = { showOcrSheet = true },
+                            modifier = Modifier.testTag("more_row_extract_text")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
 
-                    MoreSettingsRow(
-                        title = stringResource(R.string.more_permission_manager),
-                        trailingText = null,
-                        onClick = { showPermissionsSheet = true },
-                        modifier = Modifier.testTag("more_row_permissions")
-                    )
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_appearance_language),
+                            trailingText = when (uiState.settings.themeMode) {
+                                AppThemeMode.DARK -> stringResource(R.string.theme_dark)
+                                AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
+                                AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
+                            },
+                            onClick = { showAppearanceSheet = true },
+                            modifier = Modifier.testTag("more_row_appearance")
+                        )
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+
+                        MoreSettingsRow(
+                            title = stringResource(R.string.more_permission_manager),
+                            trailingText = null,
+                            onClick = { showPermissionsSheet = true },
+                            modifier = Modifier.testTag("more_row_permissions")
+                        )
+                    }
                 }
             }
         }
@@ -303,6 +387,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -343,8 +428,68 @@ fun MoreSettingsScreen(
                                     securityPinError = null
                                     pendingSecurityAction = PendingSecurityAction.DISABLE_APP_LOCK
                                 }
-                            }
+                            },
+                            modifier = Modifier.testTag("security_app_lock_switch")
                         )
+                    }
+
+                    if (canUseBiometric) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.security_biometric_title),
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    text = stringResource(R.string.security_biometric_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.textMuted
+                                )
+                            }
+                            Switch(
+                                checked = uiState.settings.biometricUnlockEnabled,
+                                onCheckedChange = viewModel::setBiometricUnlockEnabled,
+                                modifier = Modifier.testTag("security_biometric_switch")
+                            )
+                        }
+                    }
+
+                    if (uiState.settings.appLockEnabled) {
+                        HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                        Text(
+                            text = stringResource(R.string.security_grace_period_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ext.textMuted
+                        )
+                        AppLockGracePeriod.entries.forEach { period ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.setAppLockGracePeriod(period) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = uiState.settings.appLockGracePeriod == period,
+                                    onClick = { viewModel.setAppLockGracePeriod(period) }
+                                )
+                                Text(
+                                    text = stringResource(
+                                        when (period) {
+                                            AppLockGracePeriod.IMMEDIATE -> R.string.grace_period_immediate
+                                            AppLockGracePeriod.SECONDS_30 -> R.string.grace_period_30s
+                                            AppLockGracePeriod.MINUTE_1 -> R.string.grace_period_1m
+                                            AppLockGracePeriod.MINUTES_5 -> R.string.grace_period_5m
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -393,12 +538,201 @@ fun MoreSettingsScreen(
         }
     }
 
+    if (showBackupSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBackupSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.more_encrypted_backup),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.backup_sheet_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted
+                )
+                Button(
+                    onClick = {
+                        showBackupSheet = false
+                        showCreateBackupDialog = true
+                    },
+                    enabled = !uiState.isBackupBusy && uiState.documentCount > 0,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backup_create_btn")
+                ) {
+                    Text(stringResource(R.string.backup_create_cta))
+                }
+                OutlinedButton(
+                    onClick = {
+                        showBackupSheet = false
+                        viewModel.beginExternalIntentFlow()
+                        restoreBackupPicker.launch(arrayOf("*/*"))
+                    },
+                    enabled = !uiState.isBackupBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backup_restore_btn")
+                ) {
+                    Text(stringResource(R.string.backup_restore_cta))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showCreateBackupDialog) {
+        var password by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf("") }
+        val valid = password.length >= EncryptedBackupManager.MIN_PASSWORD_LENGTH && password == confirm
+        AlertDialog(
+            onDismissRequest = { showCreateBackupDialog = false },
+            title = { Text(stringResource(R.string.backup_create_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.backup_create_dialog_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textMuted
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.backup_password_label)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = password.isNotEmpty() && password.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it },
+                        label = { Text(stringResource(R.string.backup_confirm_password_label)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = confirm.isNotEmpty() && confirm != password,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCreateBackupDialog = false
+                        viewModel.createEncryptedBackup(password)
+                    },
+                    enabled = valid
+                ) {
+                    Text(stringResource(R.string.backup_create_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateBackupDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    restoreBackupUri?.let { uri ->
+        var password by remember(uri) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { restoreBackupUri = null },
+            title = { Text(stringResource(R.string.backup_restore_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.backup_restore_dialog_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textMuted
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.backup_password_label)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        restoreBackupUri = null
+                        viewModel.restoreEncryptedBackup(uri, password)
+                    },
+                    enabled = password.isNotBlank()
+                ) {
+                    Text(stringResource(R.string.backup_restore_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { restoreBackupUri = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     pendingSecurityAction?.let { action ->
+        fun executeVerifiedAction() {
+            pendingSecurityAction = null
+            securityPinError = null
+            when (action) {
+                PendingSecurityAction.DISABLE_APP_LOCK -> {
+                    viewModel.setAppLockEnabled(false)
+                }
+                PendingSecurityAction.CHANGE_PIN -> {
+                    showPinSetupDialog = true
+                }
+                PendingSecurityAction.REMOVE_PIN -> {
+                    viewModel.removePin()
+                    showSecuritySheet = false
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            context.getString(R.string.security_pin_removed)
+                        )
+                    }
+                }
+                PendingSecurityAction.CLEAR_ALL_HISTORY -> {
+                    showClearHistoryConfirm = true
+                }
+            }
+        }
+
+        val biometricClick: (() -> Unit)? = if (uiState.settings.biometricUnlockEnabled && canUseBiometric) {
+            {
+                val activity = BiometricHelper.findFragmentActivity(context)
+                if (activity != null) {
+                    BiometricHelper.authenticate(
+                        activity = activity,
+                        title = context.getString(R.string.security_verify_pin_title),
+                        subtitle = context.getString(R.string.security_verify_pin_subtitle),
+                        negativeButtonText = context.getString(R.string.biometric_use_pin),
+                        onSuccess = { executeVerifiedAction() },
+                        onError = { err -> securityPinError = err }
+                    )
+                }
+            }
+        } else {
+            null
+        }
+
         PinEntryDialog(
             title = stringResource(R.string.security_verify_pin_title),
             subtitle = stringResource(R.string.security_verify_pin_subtitle),
             allowDismiss = true,
             errorMessage = securityPinError,
+            onBiometricClick = biometricClick,
             onDismiss = {
                 pendingSecurityAction = null
                 securityPinError = null
@@ -406,27 +740,7 @@ fun MoreSettingsScreen(
             onSubmitPin = { enteredPin ->
                 scope.launch {
                     when (val result = viewModel.verifyCurrentPinWithLockout(enteredPin)) {
-                        AppPinVerifyResult.Success -> {
-                            pendingSecurityAction = null
-                            securityPinError = null
-                            when (action) {
-                                PendingSecurityAction.DISABLE_APP_LOCK -> {
-                                    viewModel.setAppLockEnabled(false)
-                                }
-                                PendingSecurityAction.CHANGE_PIN -> {
-                                    showPinSetupDialog = true
-                                }
-                                PendingSecurityAction.REMOVE_PIN -> {
-                                    viewModel.removePin()
-                                    showSecuritySheet = false
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            context.getString(R.string.security_pin_removed)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        AppPinVerifyResult.Success -> executeVerifiedAction()
                         is AppPinVerifyResult.Incorrect -> {
                             securityPinError = context.getString(R.string.pin_wrong_error)
                         }
@@ -446,10 +760,12 @@ fun MoreSettingsScreen(
         PinSetupDialog(
             onDismiss = { showPinSetupDialog = false },
             onPinCreated = { pin ->
-                if (viewModel.setPin(pin)) {
-                    showPinSetupDialog = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(R.string.security_pin_saved))
+                viewModel.setPin(pin) { ok ->
+                    if (ok) {
+                        showPinSetupDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.security_pin_saved))
+                        }
                     }
                 }
             }
@@ -496,7 +812,12 @@ fun MoreSettingsScreen(
                 Button(
                     onClick = {
                         showFreeUpSpaceSheet = false
-                        showClearHistoryConfirm = true
+                        if (uiState.settings.hasPinConfigured && uiState.hasLockedDocuments) {
+                            securityPinError = null
+                            pendingSecurityAction = PendingSecurityAction.CLEAR_ALL_HISTORY
+                        } else {
+                            showClearHistoryConfirm = true
+                        }
                     },
                     enabled = !uiState.isClearingStorage && uiState.documentCount > 0,
                     colors = ButtonDefaults.buttonColors(
@@ -687,6 +1008,7 @@ fun MoreSettingsScreen(
                 Button(
                     onClick = {
                         showPermissionsSheet = false
+                        viewModel.beginExternalIntentFlow()
                         val intent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", context.packageName, null)

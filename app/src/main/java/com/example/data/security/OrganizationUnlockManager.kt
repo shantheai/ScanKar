@@ -86,10 +86,11 @@ class OrganizationUnlockManager @Inject constructor(
         private const val INSTALL_ID_PREFS = "scankaro_device_identity"
         private const val KEY_INSTALL_UUID = "install_uuid"
 
-        // Public ECDSA P-256 verification key (SPKI X.509 DER, Base64). No private key or plaintext code in APK.
+        // Genuine offline-generated 91-byte X.509 SPKI DER ECDSA P-256 public verification key.
+        // No private signing key or plaintext unlock code is shipped in the APK.
         private const val PUBLIC_KEY_SPKI_BASE64 =
-            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETwQ7xR3jV5z0L5h7eR4sQ3qV6K2p" +
-                "8Y2nV1z4mQ9xL7sP2wR5tN8vB6cF3hJ1kM4nQ7rT9uW2xZ5aB8cD1e=="
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKfI0pJxpxp/MTCMLmKDRqShKOBdD" +
+                "19UOqraFBNIdMRde7gUZRmdOvSEnatmVkFmGDkt7HgmEK522dz1RV7MqFA=="
 
         fun deviceFingerprintFor(deviceId: String): String {
             val digest = sha256Hex("SCANKARO_DEVICE_FP_V3:$deviceId")
@@ -150,9 +151,10 @@ class OrganizationUnlockManager @Inject constructor(
                 .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         }
 
-        private fun loadDefaultPublicKey(): PublicKey? {
+        internal fun loadDefaultPublicKey(): PublicKey? {
             return try {
                 val decoded = decodeBase64(PUBLIC_KEY_SPKI_BASE64) ?: return null
+                if (decoded.size != 91) return null
                 KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
             } catch (_: Exception) {
                 null

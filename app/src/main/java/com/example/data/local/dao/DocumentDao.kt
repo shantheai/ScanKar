@@ -67,12 +67,15 @@ interface DocumentDao {
     @Query("SELECT COUNT(*) FROM documents")
     suspend fun getDocumentCount(): Int
 
+    @Query("SELECT COUNT(*) FROM documents WHERE isLocked = 1")
+    suspend fun getLockedDocumentCount(): Int
+
     @Transaction
     @Query(
         """
         SELECT * FROM documents
         WHERE id IN (
-            SELECT documentId FROM document_fts WHERE document_fts MATCH :ftsQuery
+            SELECT rowid FROM document_fts WHERE document_fts MATCH :ftsQuery
         )
         AND (:folderId IS NULL OR folderId = :folderId)
         ORDER BY updatedAt DESC
@@ -88,7 +91,7 @@ interface DocumentDao {
         """
         SELECT * FROM documents
         WHERE id IN (
-            SELECT documentId FROM document_fts
+            SELECT rowid FROM document_fts
             WHERE title LIKE :likeQuery ESCAPE '\'
                OR tags LIKE :likeQuery ESCAPE '\'
                OR ocrText LIKE :likeQuery ESCAPE '\'
@@ -162,10 +165,10 @@ interface DocumentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFts(entry: DocumentFtsEntity)
 
-    @Query("DELETE FROM document_fts WHERE documentId = :documentId")
+    @Query("DELETE FROM document_fts WHERE rowid = :documentId")
     suspend fun deleteFtsForDocument(documentId: Long)
 
-    @Query("DELETE FROM document_fts WHERE documentId IN (:documentIds)")
+    @Query("DELETE FROM document_fts WHERE rowid IN (:documentIds)")
     suspend fun deleteFtsForDocuments(documentIds: List<Long>)
 
     @Query("DELETE FROM document_fts")
@@ -187,28 +190,33 @@ interface DocumentDao {
     @Transaction
     suspend fun refreshFtsIndex(documentId: Long) {
         val doc = getDocumentById(documentId) ?: return
-        val pages = getPagesForDocument(documentId)
-        val pageText = pages.map { it.extractedText.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString(separator = "\n")
-        val tableText = doc.tableJson?.let { raw ->
-            try {
-                SharedDaoJson.decodeFromString<TableData>(raw).toPlainSearchText()
-            } catch (_: Exception) {
-                ""
-            }
-        }.orEmpty()
-
-        val combinedText = listOf(pageText, tableText)
-            .filter { it.isNotBlank() }
-            .joinToString(separator = "\n")
+        // SEC-06: Locked documents remain searchable by title only; OCR & table text are excluded
+        // from FTS so sensitive keywords inside locked documents cannot be probed without the PIN.
+        val combinedText = if (doc.isLocked) {
+            ""
+        } else {
+            val pages = getPagesForDocument(documentId)
+            val pageText = pages.map { it.extractedText.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(separator = "\n")
+            val tableText = doc.tableJson?.let { raw ->
+                try {
+                    SharedDaoJson.decodeFromString<TableData>(raw).toPlainSearchText()
+                } catch (_: Exception) {
+                    ""
+                }
+            }.orEmpty()
+            listOf(pageText, tableText)
+                .filter { it.isNotBlank() }
+                .joinToString(separator = "\n")
+        }
 
         deleteFtsForDocument(documentId)
         insertFts(
             DocumentFtsEntity(
                 documentId = documentId,
                 title = doc.title,
-                tags = doc.tagsCsv,
+                tags = if (doc.isLocked) "" else doc.tagsCsv,
                 ocrText = combinedText
             )
         )

@@ -128,8 +128,8 @@ fun DevicePdfManagerSheet(
             // Prominent zero-permission SAF File Manager button for browsing any folder or app
             Button(
                 onClick = {
-                    onDismiss()
                     onFallbackSystemPicker()
+                    onDismiss()
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -143,6 +143,14 @@ fun DevicePdfManagerSheet(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.file_access_system_picker_cta))
+            }
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                Text(
+                    text = stringResource(R.string.device_files_scoped_storage_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textMuted
+                )
             }
 
             CompactSearchPill(
@@ -219,8 +227,8 @@ fun DevicePdfManagerSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    onDismiss()
                                     onImportDevicePdf(item)
+                                    onDismiss()
                                 }
                                 .testTag("device_pdf_item_${item.name.hashCode()}")
                         ) {

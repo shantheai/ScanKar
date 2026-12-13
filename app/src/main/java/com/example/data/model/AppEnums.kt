@@ -103,6 +103,25 @@ enum class CompressionLevel(val jpegQuality: Int, val maxDimensionPx: Int) {
     LIGHT_COMPRESSION(jpegQuality = 86, maxDimensionPx = 2200)
 }
 
+enum class TargetPdfSizePreset(val targetKb: Int) {
+    KB_100(100),
+    KB_200(200),
+    KB_500(500),
+    MB_1(1024)
+}
+
+enum class AppLockGracePeriod(val storageKey: String, val durationMs: Long) {
+    IMMEDIATE("immediate", 0L),
+    SECONDS_30("30s", 30_000L),
+    MINUTE_1("1m", 60_000L),
+    MINUTES_5("5m", 300_000L);
+
+    companion object {
+        fun fromKey(key: String?): AppLockGracePeriod =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: IMMEDIATE
+    }
+}
+
 enum class IdPhotoFormat(val aspectWidth: Float, val aspectHeight: Float, val columns: Int, val rows: Int) {
     PASSPORT_35X45(aspectWidth = 35f, aspectHeight = 45f, columns = 4, rows = 2),
     STAMP_25X30(aspectWidth = 25f, aspectHeight = 30f, columns = 5, rows = 3)
@@ -136,10 +155,10 @@ enum class PageNumberStyle {
     OF_TOTAL
 }
 
-enum class IdCardSubType {
-    GENERAL,
-    DRIVER_LICENSE,
-    PASSPORT
+enum class IdCardSubType(val aspectRatio: Float) {
+    GENERAL(1.586f),       // ISO/IEC 7810 ID-1 (Aadhaar / PAN / Voter Card)
+    DRIVER_LICENSE(1.586f), // Smart DL card
+    PASSPORT(1.42f)        // ICAO TD3 passport page / spread
 }
 
 enum class ScanStudioMode {
@@ -196,6 +215,7 @@ enum class ScanKaroToolId {
     ADD_PAGE_NUMBERS,
     GRAYSCALE_PDF,
     LOCK_DOC,
+    UNLOCK_PDF,
     COMPRESS,
     PDF_INFO,
     // Utilities

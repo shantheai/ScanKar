@@ -21,7 +21,8 @@ class IdCardComposer @Inject constructor(
     fun composeTwoSideIdSheet(
         frontImageFile: File,
         backImageFile: File,
-        outputFile: File
+        outputFile: File,
+        aspectRatio: Float = ID_CARD_ASPECT_RATIO
     ): Boolean {
         val frontBitmap = imageProcessor.decodeSampledBitmap(frontImageFile, MAX_SIDE_PX, MAX_SIDE_PX)
             ?: return false
@@ -37,12 +38,17 @@ class IdCardComposer @Inject constructor(
             val canvas = Canvas(sheet)
             canvas.drawColor(Color.WHITE)
 
-            // Standard ID card aspect ratio: 85.6 / 54.0 = 1.585
-            val cardWidth = (A4_WIDTH_PX * 0.72f).toInt()
-            val cardHeight = (cardWidth / ID_CARD_ASPECT_RATIO).toInt()
+            // ISO ID-1 (1.586) or ICAO Passport booklet spread (1.42)
+            val safeAspect = aspectRatio.coerceIn(1.1f, 2.0f)
+            val maxCardHeight = (A4_HEIGHT_PX * 0.36f).toInt()
+            val targetWidth = (A4_WIDTH_PX * 0.74f).toInt()
+            val rawHeight = (targetWidth / safeAspect).toInt()
+            val cardHeight = rawHeight.coerceAtMost(maxCardHeight)
+            val cardWidth = (cardHeight * safeAspect).toInt().coerceAtMost(targetWidth)
             val left = (A4_WIDTH_PX - cardWidth) / 2
-            val topFront = (A4_HEIGHT_PX * 0.14f).toInt()
-            val verticalGap = (A4_HEIGHT_PX * 0.08f).toInt()
+            val verticalGap = (A4_HEIGHT_PX * 0.06f).toInt()
+            val totalBlockHeight = cardHeight * 2 + verticalGap
+            val topFront = ((A4_HEIGHT_PX - totalBlockHeight) / 2).coerceAtLeast(80)
             val topBack = topFront + cardHeight + verticalGap
 
             val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)

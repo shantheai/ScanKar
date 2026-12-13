@@ -118,6 +118,33 @@ jobs:
           case "$APK_PATH" in *.apk) ;; *) echo "ERROR: not .apk"; exit 1 ;; esac
           echo "APK verified at $APK_PATH ($(wc -c < "$APK_PATH") bytes)"
 
+      - name: Verify R8 release build
+        id: verify_release
+        run: |
+          set -euo pipefail
+          TMP_KS="$(mktemp /tmp/ci-release-check-XXXXXX.jks)"
+          rm -f "$TMP_KS"
+          trap 'rm -f "$TMP_KS"' EXIT
+          "$JAVA_HOME/bin/keytool" -genkeypair -noprompt \
+            -keystore "$TMP_KS" \
+            -storepass ci-release-check \
+            -alias upload \
+            -keypass ci-release-check \
+            -dname "CN=ScanKaro CI,O=ScanKaro,C=IN" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 30
+          KEYSTORE_PATH="$TMP_KS" \
+          STORE_PASSWORD="ci-release-check" \
+          KEY_PASSWORD="ci-release-check" \
+            gradle :app:assembleRelease --stacktrace --no-daemon
+          REL_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$REL_APK" ] || [ ! -s "$REL_APK" ]; then
+            echo "ERROR: R8 release APK verification failed; missing $REL_APK"
+            exit 1
+          fi
+          echo "R8 release APK verified at $REL_APK ($(wc -c < "$REL_APK") bytes)"
+
       - name: Prepare APK release asset
         id: prepare_asset
         run: |

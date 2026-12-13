@@ -13,6 +13,10 @@ import com.example.data.model.ScanKaroToolId
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
+import com.example.data.repository.TargetKbExportOutcome
+import com.example.data.repository.UnlockPdfOutcome
+import com.example.data.security.AppLockSessionManager
+import com.example.data.security.AppPinVerifyResult
 import com.example.data.security.PinLockManager
 import com.example.data.storage.DevicePdfItem
 import com.example.data.storage.DevicePdfManager
@@ -48,6 +52,7 @@ sealed interface ToolsEvent {
     data class ImportedForTool(val document: DocumentWithDetails, val tool: ScanKaroToolId) : ToolsEvent
     data class ImportedForMerge(val documentId: Long) : ToolsEvent
     data class ExportReady(val result: ExportFileResult) : ToolsEvent
+    data class TargetKbCompressionDone(val outcome: TargetKbExportOutcome) : ToolsEvent
     data class ImagesExported(val result: ImageBatchExportResult) : ToolsEvent
     data class PrintReady(val pdfFile: File, val title: String) : ToolsEvent
     data class ShareReady(val uri: Uri, val mimeType: String, val title: String) : ToolsEvent
@@ -74,6 +79,11 @@ enum class ToolMessageKey {
     WATERMARK_APPLIED,
     DOC_LOCKED,
     DOC_UNLOCKED,
+    PDF_UNLOCKED,
+    PDF_WRONG_PASSWORD,
+    PDF_NOT_ENCRYPTED,
+    SIGNATURE_SAVED,
+    GALLERY_IMPORT_DISABLED,
     PIN_REQUIRED_FIRST,
     OPERATION_FAILED
 }
@@ -84,6 +94,7 @@ class ToolsViewModel @Inject constructor(
     private val toolsRepository: DocumentToolsRepository,
     private val settingsRepository: SettingsRepository,
     private val pinLockManager: PinLockManager,
+    private val appLockSessionManager: AppLockSessionManager,
     private val devicePdfManager: DevicePdfManager
 ) : ViewModel() {
 
@@ -101,6 +112,9 @@ class ToolsViewModel @Inject constructor(
     private val _estimatedDocBytes = MutableStateFlow(0L)
     val estimatedDocBytes: StateFlow<Long> = _estimatedDocBytes.asStateFlow()
 
+    private val _savedSignatures = MutableStateFlow<List<File>>(emptyList())
+    val savedSignatures: StateFlow<List<File>> = _savedSignatures.asStateFlow()
+
     private val _events = MutableSharedFlow<ToolsEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<ToolsEvent> = _events.asSharedFlow()
 
@@ -111,6 +125,52 @@ class ToolsViewModel @Inject constructor(
                 started = SharingStarted.WhileSubscribed(5_000),
                 initialValue = emptyList()
             )
+
+    fun beginExternalIntentFlow() {
+        appLockSessionManager.beginExternalIntentFlow()
+    }
+
+    fun markDocumentUnlocked(documentId: Long) {
+        appLockSessionManager.markDocumentUnlocked(documentId)
+    }
+
+    fun refreshSavedSignatures() {
+        viewModelScope.launch {
+            _savedSignatures.value = toolsRepository.listSavedSignatures()
+        }
+    }
+
+    fun saveSignatureStrokes(strokes: List<NormalizedStroke>) {
+        viewModelScope.launch {
+            val saved = toolsRepository.saveSignatureStrokes(strokes)
+            if (saved != null) {
+                _savedSignatures.value = toolsRepository.listSavedSignatures()
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.SIGNATURE_SAVED))
+            } else {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun deleteSavedSignature(file: File) {
+        viewModelScope.launch {
+            if (toolsRepository.deleteSavedSignature(file)) {
+                _savedSignatures.value = toolsRepository.listSavedSignatures()
+            }
+        }
+    }
+
+    fun stampSavedSignature(documentId: Long, pageId: Long, signatureFile: File) {
+        runSerializedBusy {
+            val ok = toolsRepository.stampSavedSignatureOnPage(documentId, pageId, signatureFile)
+            if (ok) {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
+                _events.emit(ToolsEvent.OpenDocument(documentId))
+            } else {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
+            }
+        }
+    }
 
     private inline fun runSerializedBusy(crossinline block: suspend () -> Unit) {
         viewModelScope.launch {
@@ -235,40 +295,17 @@ class ToolsViewModel @Inject constructor(
         _events.emit(ToolsEvent.OpenDocument(docId))
     }
 
-    fun verifyPin(pin: String, storedHash: String, storedSalt: String): Boolean =
-        pinLockManager.verifyPin(pin, storedHash, storedSalt)
-
     suspend fun verifyPinWithLockout(pin: String): PinVerifyOutcome {
-        val settings = settingsRepository.settingsFlow.first()
-        val now = System.currentTimeMillis()
-        val remaining = PinLockManager.remainingLockoutSeconds(settings.pinLockoutUntilMs, now)
-        if (remaining > 0L) {
-            return PinVerifyOutcome.LockedOut(remaining)
-        }
-        val ok = pinLockManager.verifyPin(pin, settings.pinHash, settings.pinSalt)
-        return if (ok) {
-            settingsRepository.resetPinAttempts()
-            if (pinLockManager.needsHashUpgrade(settings.pinHash)) {
-                pinLockManager.createCredentials(pin)?.let { upgraded ->
-                    settingsRepository.savePinCredentials(upgraded.hash, upgraded.salt)
-                }
-            }
-            PinVerifyOutcome.Success
-        } else {
-            val nextAttempts = settings.failedPinAttempts + 1
-            val lockoutUntil = settingsRepository.recordFailedPinAttempt(now)
-            val lockoutRemaining = PinLockManager.remainingLockoutSeconds(lockoutUntil, now)
-            if (lockoutRemaining > 0L) {
-                PinVerifyOutcome.LockedOut(lockoutRemaining)
-            } else {
-                PinVerifyOutcome.Incorrect(nextAttempts)
-            }
+        return when (val result = appLockSessionManager.verifyPin(pin)) {
+            is AppPinVerifyResult.Success -> PinVerifyOutcome.Success
+            is AppPinVerifyResult.Incorrect -> PinVerifyOutcome.Incorrect(result.failedAttempts)
+            is AppPinVerifyResult.LockedOut -> PinVerifyOutcome.LockedOut(result.remainingSeconds)
         }
     }
 
     fun saveNewPin(pin: String, enableAppLock: Boolean = false, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val creds = pinLockManager.createCredentials(pin)
+            val creds = pinLockManager.createCredentialsAsync(pin)
             if (creds != null) {
                 settingsRepository.savePinCredentials(creds.hash, creds.salt)
                 if (enableAppLock) settingsRepository.setAppLockEnabled(true)
@@ -369,6 +406,63 @@ class ToolsViewModel @Inject constructor(
             val stats = toolsRepository.compressDocument(documentId, level)
             if (stats != null) {
                 _events.emit(ToolsEvent.CompressionDone(stats))
+            } else {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun compressDocumentToTargetKb(documentId: Long, targetKb: Int) {
+        runSerializedBusy {
+            val outcome = toolsRepository.compressDocumentToTargetKb(documentId, targetKb)
+            if (outcome != null) {
+                _events.emit(ToolsEvent.TargetKbCompressionDone(outcome))
+            } else {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun protectDocumentAsEncryptedPdf(documentId: Long, password: String) {
+        runSerializedBusy {
+            val exported = toolsRepository.protectDocumentAsEncryptedPdf(documentId, password)
+            if (exported != null) {
+                _events.emit(ToolsEvent.ExportReady(exported))
+            } else {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun unlockEncryptedPdf(pdfUri: Uri, password: String) {
+        runSerializedBusy {
+            val settings = settingsRepository.settingsFlow.first()
+            when (val res = toolsRepository.unlockEncryptedPdfUri(pdfUri, password, settings.defaultOcrLanguage)) {
+                is UnlockPdfOutcome.Success -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_UNLOCKED))
+                    res.exportedFile?.let { _events.emit(ToolsEvent.ExportReady(it)) }
+                    _events.emit(ToolsEvent.OpenDocument(res.documentId))
+                }
+                is UnlockPdfOutcome.WrongPassword -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_WRONG_PASSWORD))
+                }
+                is UnlockPdfOutcome.NotEncrypted -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_NOT_ENCRYPTED))
+                }
+                is UnlockPdfOutcome.Failed -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
+            }
+        }
+    }
+
+    fun mergeExternalPdfsLossless(pdfUris: List<Uri>, mergedTitle: String) {
+        if (pdfUris.size < 2) return
+        runSerializedBusy {
+            val exported = toolsRepository.mergeExternalPdfsLossless(pdfUris, mergedTitle)
+            if (exported != null) {
+                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.MERGED_SUCCESS))
+                _events.emit(ToolsEvent.ExportReady(exported))
             } else {
                 _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
@@ -500,8 +594,12 @@ class ToolsViewModel @Inject constructor(
     }
 
     fun applyStrokesToPage(documentId: Long, pageId: Long, strokes: List<NormalizedStroke>) {
+        applyStrokesToPages(documentId, mapOf(pageId to strokes))
+    }
+
+    fun applyStrokesToPages(documentId: Long, strokesByPageId: Map<Long, List<NormalizedStroke>>) {
         runSerializedBusy {
-            val ok = toolsRepository.applyStrokesToPage(documentId, pageId, strokes)
+            val ok = toolsRepository.applyStrokesToPages(documentId, strokesByPageId)
             if (ok) {
                 _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
                 _events.emit(ToolsEvent.OpenDocument(documentId))

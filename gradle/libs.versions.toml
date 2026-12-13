@@ -49,6 +49,10 @@ mlkitDocumentScanner = "16.0.0"
 mlkitTextRecognition = "16.0.1"
 mlkitTextRecognitionDevanagari = "16.0.1"
 mlkitBarcodeScanning = "17.3.0"
+lifecycleProcess = "2.8.7"
+biometric = "1.1.0"
+pdfboxAndroid = "2.0.27.0"
+roomTesting = "2.7.0"
 
 
 [libraries]
@@ -113,6 +117,10 @@ mlkit-document-scanner = { group = "com.google.android.gms", name = "play-servic
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 mlkit-text-recognition-devanagari = { group = "com.google.mlkit", name = "text-recognition-devanagari", version.ref = "mlkitTextRecognitionDevanagari" }
 mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcodeScanning" }
+androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycleProcess" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
+androidx-room-testing = { group = "androidx.room", name = "room-testing", version.ref = "roomTesting" }
 
 
 [plugins]

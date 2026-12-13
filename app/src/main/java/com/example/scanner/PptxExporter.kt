@@ -1,5 +1,8 @@
 package com.example.scanner
 
+import android.graphics.Bitmap
+import android.media.ExifInterface
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -17,11 +20,13 @@ data class PptxSlideInput(
 
 /**
  * Pure Kotlin OOXML PowerPoint (.pptx) writer creating valid widescreen 16:9 presentations
- * with one scanned page per slide, streaming slide media directly without loading full files
- * into RAM.
+ * with EXIF-normalized slide images and optional speaker notes populated from [PptxSlideInput.caption].
  */
 @Singleton
-class PptxExporter @Inject constructor() {
+class PptxExporter @Inject constructor(
+    private val imageProcessor: ImageProcessor
+) {
+    constructor() : this(ImageProcessor())
 
     fun writePptx(
         documentTitle: String,
@@ -31,11 +36,13 @@ class PptxExporter @Inject constructor() {
         val validSlides = slides.filter { it.imageFile.exists() && it.imageFile.length() > 0L }
         if (validSlides.isEmpty()) return false
 
+        val slideNotesFlags = validSlides.map { it.caption.isNotBlank() }
+
         outputFile.parentFile?.mkdirs()
         val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
             ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
-                writeTextEntry(zip, "[Content_Types].xml", buildContentTypesXml(validSlides.size))
+                writeTextEntry(zip, "[Content_Types].xml", buildContentTypesXml(validSlides.size, slideNotesFlags))
                 writeTextEntry(zip, "_rels/.rels", ROOT_RELS)
                 writeTextEntry(zip, "ppt/presentation.xml", buildPresentationXml(validSlides.size))
                 writeTextEntry(zip, "ppt/_rels/presentation.xml.rels", buildPresentationRelsXml(validSlides.size))
@@ -47,8 +54,12 @@ class PptxExporter @Inject constructor() {
 
                 validSlides.forEachIndexed { idx, slide ->
                     val n = idx + 1
-                    writeFileEntry(zip, "ppt/media/image$n.jpg", slide.imageFile)
-                    val (offX, offY, extX, extY) = fitImageToSlideEmu(slide.widthPx, slide.heightPx)
+                    val (actualW, actualH) = writeExifNormalizedSlideImage(
+                        zip = zip,
+                        entryName = "ppt/media/image$n.jpg",
+                        slide = slide
+                    )
+                    val (offX, offY, extX, extY) = fitImageToSlideEmu(actualW, actualH)
                     writeTextEntry(
                         zip,
                         "ppt/slides/slide$n.xml",
@@ -61,11 +72,24 @@ class PptxExporter @Inject constructor() {
                             extY = extY
                         )
                     )
+                    val hasNotes = slideNotesFlags[idx]
                     writeTextEntry(
                         zip,
                         "ppt/slides/_rels/slide$n.xml.rels",
-                        buildSlideRelsXml(n)
+                        buildSlideRelsXml(n, hasNotes)
                     )
+                    if (hasNotes) {
+                        writeTextEntry(
+                            zip,
+                            "ppt/notesSlides/notesSlide$n.xml",
+                            buildNotesSlideXml(slide.caption.trim())
+                        )
+                        writeTextEntry(
+                            zip,
+                            "ppt/notesSlides/_rels/notesSlide$n.xml.rels",
+                            buildNotesSlideRelsXml(n)
+                        )
+                    }
                 }
             }
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
@@ -76,6 +100,55 @@ class PptxExporter @Inject constructor() {
             tempFile.delete()
             false
         }
+    }
+
+    /**
+     * BUG-04: Normalizes non-normal EXIF orientation before writing into the PPTX archive so
+     * PowerPoint / Google Slides never display rotated or stretched slides. Streams raw bytes
+     * directly when EXIF orientation is already upright.
+     */
+    private fun writeExifNormalizedSlideImage(
+        zip: ZipOutputStream,
+        entryName: String,
+        slide: PptxSlideInput
+    ): Pair<Int, Int> {
+        val orientation = runCatching { imageProcessor.readExifOrientation(slide.imageFile) }
+            .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val needsRotation = orientation != ExifInterface.ORIENTATION_NORMAL &&
+            orientation != ExifInterface.ORIENTATION_UNDEFINED
+
+        if (needsRotation) {
+            val normalized = runCatching {
+                imageProcessor.decodeSampledBitmap(
+                    file = slide.imageFile,
+                    reqWidth = MAX_SLIDE_IMAGE_PX,
+                    reqHeight = MAX_SLIDE_IMAGE_PX,
+                    preferredConfig = Bitmap.Config.RGB_565
+                )
+            }.getOrNull()
+            if (normalized != null) {
+                try {
+                    val outW = normalized.width
+                    val outH = normalized.height
+                    val baos = ByteArrayOutputStream()
+                    if (normalized.compress(Bitmap.CompressFormat.JPEG, 90, baos)) {
+                        zip.putNextEntry(ZipEntry(entryName))
+                        zip.write(baos.toByteArray())
+                        zip.closeEntry()
+                        return outW to outH
+                    }
+                } finally {
+                    normalized.recycle()
+                }
+            }
+        }
+
+        writeFileEntry(zip, entryName, slide.imageFile)
+        val measured = runCatching { imageProcessor.readImageDimensions(slide.imageFile) }
+            .getOrDefault(0 to 0)
+        val finalW = if (measured.first > 0) measured.first else slide.widthPx
+        val finalH = if (measured.second > 0) measured.second else slide.heightPx
+        return finalW to finalH
     }
 
     internal fun fitImageToSlideEmu(widthPx: Int, heightPx: Int): SlidePlacementEmu {
@@ -91,7 +164,7 @@ class PptxExporter @Inject constructor() {
         return SlidePlacementEmu(offX = offX, offY = offY, extX = extX, extY = extY)
     }
 
-    private fun buildContentTypesXml(slideCount: Int): String = buildString {
+    private fun buildContentTypesXml(slideCount: Int, notesFlags: List<Boolean>): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
@@ -103,6 +176,9 @@ class PptxExporter @Inject constructor() {
         append("""<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>""")
         for (i in 1..slideCount) {
             append("""<Override PartName="/ppt/slides/slide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>""")
+            if (notesFlags.getOrElse(i - 1) { false }) {
+                append("""<Override PartName="/ppt/notesSlides/notesSlide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>""")
+            }
         }
         append("</Types>")
     }
@@ -169,11 +245,48 @@ class PptxExporter @Inject constructor() {
 </p:sld>"""
     }
 
-    private fun buildSlideRelsXml(slideNumber: Int): String =
+    private fun buildSlideRelsXml(slideNumber: Int, hasNotes: Boolean): String = buildString {
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+        append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>""")
+        append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image$slideNumber.jpg"/>""")
+        if (hasNotes) {
+            append("""<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide$slideNumber.xml"/>""")
+        }
+        append("</Relationships>")
+    }
+
+    private fun buildNotesSlideXml(captionText: String): String {
+        val paragraphs = captionText.lines()
+            .filter { it.isNotBlank() }
+            .joinToString("") { line ->
+                "<a:p><a:r><a:t>${OoxmlExporter.escapeXml(line.trim())}</a:t></a:r></a:p>"
+            }
+            .ifBlank { "<a:p/>" }
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr/>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="2" name="Notes Placeholder"/>
+          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
+          <p:nvPr><p:ph type="body" idx="1"/></p:nvPr>
+        </p:nvSpPr>
+        <p:spPr/>
+        <p:txBody><a:bodyPr/><a:lstStyle/>$paragraphs</p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:notes>"""
+    }
+
+    private fun buildNotesSlideRelsXml(slideNumber: Int): String =
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image$slideNumber.jpg"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide$slideNumber.xml"/>
 </Relationships>"""
 
     private fun writeTextEntry(zip: ZipOutputStream, name: String, content: String) {
@@ -202,6 +315,7 @@ class PptxExporter @Inject constructor() {
         const val SLIDE_WIDTH_EMU = 12192000L  // 13.333 in (16:9 widescreen)
         const val SLIDE_HEIGHT_EMU = 6858000L  // 7.5 in
         const val MARGIN_EMU = 228600L         // 0.25 in
+        private const val MAX_SLIDE_IMAGE_PX = 2048
 
         private const val ROOT_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">

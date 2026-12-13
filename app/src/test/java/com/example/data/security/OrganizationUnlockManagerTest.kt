@@ -80,4 +80,20 @@ class OrganizationUnlockManagerTest {
                 is OrganizationUnlockResult.InvalidCode
         )
     }
+
+    @Test
+    fun `default embedded P-256 public key decodes cleanly and rejects forged tokens`() {
+        val defaultKey = OrganizationUnlockManager.loadDefaultPublicKey()!!
+        assertEquals("EC", defaultKey.algorithm)
+        assertEquals(91, defaultKey.encoded.size)
+
+        val attackerKey = generateEcP256KeyPair()
+        val deviceId = "android-device-default-check"
+        val fp = OrganizationUnlockManager.deviceFingerprintFor(deviceId)
+        val forgedToken = signToken("$fp|Fake Org|fake@evil.example", attackerKey)
+
+        // Verify using default embedded key (publicKeyOverride = null) must reject attacker's signature
+        val result = OrganizationUnlockManager.verifySignedToken(forgedToken, deviceId)
+        assertTrue(result is OrganizationUnlockResult.InvalidCode)
+    }
 }

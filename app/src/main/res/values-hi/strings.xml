@@ -626,5 +626,91 @@
     <string name="viewer_doc_not_found_title">दस्तावेज़ नहीं मिला</string>
     <string name="viewer_doc_not_found_subtitle">यह दस्तावेज़ हटाया या स्थानांतरित किया जा चुका है।</string>
     <string name="export_page_range_invalid">1 और %1$d के बीच मान्य पृष्ठ सीमा दर्ज करें</string>
+
+    <!-- v0.0.7 Security, Biometrics, PdfBox, Target-KB, Signatures & Encrypted Backup -->
+    <string name="biometric_use_pin">पिन का उपयोग करें</string>
+    <string name="pin_use_biometric">बायोमेट्रिक से अनलॉक करें</string>
+    <string name="pin_biometric_subtitle">ScanKaro अनलॉक करने के लिए फिंगरप्रिंट या चेहरा सत्यापित करें</string>
+    <string name="pin_use_pin_instead">इसके बजाय पिन उपयोग करें</string>
+    <string name="security_biometric_title">बायोमेट्रिक अनलॉक</string>
+    <string name="security_biometric_subtitle">अपने 4-अंकीय पिन के साथ फिंगरप्रिंट या फेस अनलॉक उपयोग करें</string>
+    <string name="security_grace_period_title">ऑटो-लॉक अवधि</string>
+    <string name="grace_period_immediate">तुरंत</string>
+    <string name="grace_period_30s">30 सेकंड बाद</string>
+    <string name="grace_period_1m">1 मिनट बाद</string>
+    <string name="grace_period_5m">5 मिनट बाद</string>
+    <string name="settings_org_support_label">संगठन सहायता: %1$s</string>
+    <string name="file_access_status_scoped_storage">केवल सिस्टम पिकर</string>
+    <string name="device_files_scoped_storage_hint">Android स्कोप्ड स्टोरेज अन्य ऐप्स के फ़ोल्डर छिपाता है। किसी भी PDF को चुनने के लिए आयात दबाएं।</string>
+
+    <string name="more_encrypted_backup">एन्क्रिप्टेड ऑफ़लाइन बैकअप</string>
+    <string name="backup_sheet_description">सभी दस्तावेज़, फ़ोल्डर और OCR टेक्स्ट को एक AES-256 एन्क्रिप्टेड .scankaro फ़ाइल में 100% ऑफ़लाइन सहेजें।</string>
+    <string name="backup_create_cta">बैकअप बनाएं</string>
+    <string name="backup_restore_cta">बैकअप पुनर्स्थापित करें</string>
+    <string name="backup_create_dialog_title">ऑफ़लाइन बैकअप एन्क्रिप्ट करें</string>
+    <string name="backup_create_dialog_sub">कम से कम 6 अक्षरों का पासवर्ड सेट करें। बाद में बैकअप पुनर्स्थापित करने के लिए यही पासवर्ड आवश्यक होगा।</string>
+    <string name="backup_restore_dialog_title">एन्क्रिप्टेड बैकअप पुनर्स्थापित करें</string>
+    <string name="backup_restore_dialog_sub">इस .scankaro बैकअप को बनाते समय उपयोग किया गया पासवर्ड दर्ज करें।</string>
+    <string name="backup_password_label">बैकअप पासवर्ड</string>
+    <string name="backup_confirm_password_label">पासवर्ड की पुष्टि करें</string>
+    <string name="backup_created_msg">एन्क्रिप्टेड बैकअप सहेजा गया: %1$s</string>
+    <string name="backup_restored_msg">%1$d दस्तावेज़ और %2$d फ़ोल्डर पुनर्स्थापित किए गए</string>
+    <string name="backup_wrong_password_msg">गलत बैकअप पासवर्ड या फ़ाइल क्षतिग्रस्त है</string>
+    <string name="backup_failed_msg">एन्क्रिप्टेड बैकअप प्रक्रिया पूरी नहीं हो सकी</string>
+
+    <string name="compress_mode_quality">गुणवत्ता प्रीसेट</string>
+    <string name="compress_mode_target_kb">लक्ष्य आकार (KB)</string>
+    <string name="compress_target_kb_desc">सरकारी पोर्टल अपलोड सीमा (100 KB, 200 KB, 500 KB, 1 MB या कस्टम) के भीतर PDF स्वचालित रूप से संपीड़ित करें।</string>
+    <string name="compress_target_kb_input_label">KB में लक्ष्य आकार</string>
+    <string name="compress_target_kb_input_hint">30 KB से 25,000 KB के बीच दर्ज करें</string>
+    <string name="compress_target_kb_cta">%1$d KB तक कम्प्रेस करें</string>
+    <string name="compress_target_done_msg">कम्प्रेस PDF सहेजी गई (%1$s, %2$d KB लक्ष्य के भीतर)</string>
+    <string name="compress_target_best_effort_msg">सर्वोत्तम प्रयास PDF सहेजी गई (%1$s; %2$d KB लक्ष्य के निकटतम)</string>
+    <string name="compress_target_kb_done_msg">कम्प्रेस PDF सहेजी गई (%2$d KB लक्ष्य के लिए %1$d KB)</string>
+
+    <string name="protect_pdf_dialog_title">PDF सुरक्षित करें</string>
+    <string name="protect_add_vault_lock">ScanKaro पिन लॉक जोड़ें</string>
+    <string name="protect_remove_vault_lock">ScanKaro पिन लॉक हटाएं</string>
+    <string name="protect_aes256_heading">AES-256 पासवर्ड-सुरक्षित PDF</string>
+    <string name="protect_aes256_desc">एक वास्तविक एन्क्रिप्टेड PDF निर्यात करें जो किसी भी PDF व्यूअर में पासवर्ड मांगे।</string>
+    <string name="protect_pdf_password_hint">PDF पासवर्ड दर्ज करें (न्यूनतम 4 अक्षर)</string>
+    <string name="protect_pdf_confirm_hint">PDF पासवर्ड की पुष्टि करें</string>
+    <string name="protect_pdf_encrypt_cta">सुरक्षित PDF निर्यात करें</string>
+    <string name="export_pdf_password_title">पासवर्ड-सुरक्षित PDF (AES-256)</string>
+    <string name="export_pdf_password_sub">निर्यातित PDF को एन्क्रिप्ट करें ताकि खोलने के लिए पासवर्ड आवश्यक हो</string>
+    <string name="protect_pdf_password_label">PDF पासवर्ड</string>
+    <string name="protect_pdf_confirm_label">PDF पासवर्ड की पुष्टि करें</string>
+    <string name="protect_pdf_password_error">पासवर्ड मेल खाने चाहिए और कम से कम 4 अक्षर के होने चाहिए</string>
+
+    <string name="tool_unlock_pdf">PDF अनलॉक करें</string>
+    <string name="unlock_pdf_dialog_desc">ScanKaro में अनलॉक प्रति सहेजने के लिए इस एन्क्रिप्टेड PDF का पासवर्ड दर्ज करें।</string>
+    <string name="unlock_pdf_password_label">PDF पासवर्ड</string>
+    <string name="unlock_pdf_confirm_cta">PDF अनलॉक करें</string>
+    <string name="unlock_pdf_success_msg">PDF अनलॉक होकर आपकी लाइब्रेरी में सहेजी गई</string>
+    <string name="unlock_pdf_wrong_password">गलत PDF पासवर्ड</string>
+    <string name="unlock_pdf_not_encrypted">यह PDF पासवर्ड-सुरक्षित नहीं है</string>
+
+    <string name="editor_mode_zoom">ज़ूम</string>
+    <string name="editor_mode_draw">ड्रॉ</string>
+    <string name="editor_reset_zoom">रीसेट</string>
+    <string name="editor_zoom_pan_hint">ज़ूम करने के लिए पिंच करें • पैन करने के लिए ड्रैग करें</string>
+    <string name="editor_save_signature_cta">लाइब्रेरी में सहेजें</string>
+    <string name="editor_saved_signatures_title">सहेजे गए हस्ताक्षर</string>
+    <string name="editor_signature_saved_msg">हस्ताक्षर आपकी लाइब्रेरी में सहेजा गया</string>
+    <string name="signature_saved_to_library_msg">हस्ताक्षर आपकी लाइब्रेरी में सहेजा गया</string>
+
+    <string name="scan_auto_edge_short">ऑटो-स्कैन</string>
+    <string name="scan_live_hint_low_light">कम रोशनी — फ़्लैश चालू करें या उजाले में जाएं</string>
+    <string name="scan_live_hint_hold_steady">स्पष्ट टेक्स्ट के लिए फ़ोन स्थिर रखें</string>
+    <string name="scan_page_limit_reached">पेज सीमा पूरी हुई (प्रति स्कैन अधिकतम %1$s पेज)</string>
+    <string name="tool_gallery_import_disabled">संगठन नीति द्वारा गैलरी आयात अक्षम है</string>
+    <string name="gallery_import_disabled_msg">संगठन नीति द्वारा गैलरी आयात अक्षम है</string>
+
+    <string name="viewer_ocr_overwrite_title">संपादित टेक्स्ट बदलें?</string>
+    <string name="viewer_ocr_overwrite_msg">OCR दोबारा चलाने से इस पेज पर आपके बिना सहेजे संपादन बदल जाएंगे।</string>
+    <string name="viewer_smart_rename_action">OCR से स्मार्ट नामकरण</string>
+    <string name="viewer_smart_renamed">नया नाम: %1$s</string>
+    <string name="viewer_smart_rename_no_ocr">स्मार्ट शीर्षक सुझाव के लिए पहले OCR चलाएं</string>
 </resources>
+
 

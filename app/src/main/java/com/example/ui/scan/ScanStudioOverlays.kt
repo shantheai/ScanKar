@@ -80,6 +80,7 @@ fun ModeGuidanceOverlay(
     idCardSubType: IdCardSubType,
     capturedIdSideCount: Int,
     onSelectIdCardSubType: (IdCardSubType) -> Unit,
+    liveFeedbackText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val teal = MaterialTheme.colorScheme.primary
@@ -137,11 +138,11 @@ fun ModeGuidanceOverlay(
                         }
                     )
 
-                    // Crisp ID card framing box
+                    // Crisp ID card framing box sized to selected sub-type (ID-1 1.586 vs Passport 1.42)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1.58f)
+                            .aspectRatio(idCardSubType.aspectRatio)
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawRoundRect(
@@ -279,6 +280,7 @@ fun ModeGuidanceOverlay(
             }
 
             ScanStudioMode.BATCH -> {
+                CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
                 GuidanceHintPill(
                     text = stringResource(R.string.scan_hint_batch),
                     modifier = Modifier
@@ -287,7 +289,18 @@ fun ModeGuidanceOverlay(
                 )
             }
 
-            ScanStudioMode.SINGLE -> Unit
+            ScanStudioMode.SINGLE -> {
+                CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
+            }
+        }
+
+        if (!liveFeedbackText.isNullOrBlank()) {
+            GuidanceHintPill(
+                text = liveFeedbackText,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp)
+            )
         }
     }
 }

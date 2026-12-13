@@ -290,7 +290,10 @@ class ImageProcessor @Inject constructor() {
                 }
             } catch (_: Exception) {
                 tempFile.delete()
-                if (backup != null && backup.exists() && !targetFile.exists()) {
+                if (backup != null && backup.exists()) {
+                    if (targetFile.exists()) {
+                        targetFile.delete()
+                    }
                     backup.renameTo(targetFile)
                 }
                 false

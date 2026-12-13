@@ -2,6 +2,7 @@ package com.example
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +43,23 @@ class MainActivity : AppCompatActivity() {
             val loadedSettings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
                 initialValue = null
             )
+            val isViewingLockedDoc by appLockSessionManager.isViewingLockedDocument
+                .collectAsStateWithLifecycle()
+
+            val shouldSecureWindow = (loadedSettings?.appLockEnabled == true) || isViewingLockedDoc
+            LaunchedEffect(shouldSecureWindow) {
+                if (shouldSecureWindow) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            val graceMs = loadedSettings?.appLockGracePeriod?.durationMs ?: 0L
+            LaunchedEffect(graceMs) {
+                appLockSessionManager.updateGracePeriodMs(graceMs)
+            }
+
             val resolvedThemeMode = loadedSettings?.themeMode ?: AppThemeMode.SYSTEM
             val isDark = when (resolvedThemeMode) {
                 AppThemeMode.DARK -> true

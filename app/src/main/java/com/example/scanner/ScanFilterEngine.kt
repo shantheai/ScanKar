@@ -297,7 +297,9 @@ class ScanFilterEngine @Inject constructor() {
                         contrast = ScanReviewMath.DEFAULT_CONTRAST
                     )
                 }
-                result[preset] = rendered
+                if (rendered != null) {
+                    result[preset] = rendered
+                }
             }
             result
         } catch (ce: CancellationException) {
@@ -469,6 +471,9 @@ class ScanFilterEngine @Inject constructor() {
             kotlin.math.abs(contrast - 1f) < 0.005f
         if (isNoOp) {
             return source.copy(Bitmap.Config.ARGB_8888, false)
+                ?: Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also { copy ->
+                    Canvas(copy).drawBitmap(source, 0f, 0f, null)
+                }
         }
 
         val working = if (filter == ScanPageFilter.NO_SHADOW) {
@@ -506,9 +511,9 @@ class ScanFilterEngine @Inject constructor() {
     }
 
     /**
-     * Strip-based local illumination flattener: processes horizontal bands of [STRIP_HEIGHT] rows
-     * reusing two small IntArrays instead of allocating three full-frame pixel arrays (>100 MB on
-     * 2400x3200 scans).
+     * BUG-05: Memory-efficient strip-based local illumination flattener.
+     * Keeps only the 1/24-scale tiny background grid (~40 KB) in memory and bilinearly samples
+     * it directly inside each [STRIP_HEIGHT] strip loop, avoiding the 30+ MB full-frame bg bitmap.
      */
     private suspend fun flattenShadowsStriped(source: Bitmap): Bitmap {
         val w = source.width
@@ -516,41 +521,96 @@ class ScanFilterEngine @Inject constructor() {
         val bgW = max(12, w / 24)
         val bgH = max(12, h / 24)
         var tiny: Bitmap? = null
-        var bg: Bitmap? = null
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
-            bg = Bitmap.createScaledBitmap(tiny, w, h, true)
+            val tinyPixels = IntArray(bgW * bgH)
+            tiny.getPixels(tinyPixels, 0, bgW, 0, 0, bgW, bgH)
             tiny.recycle()
             tiny = null
 
             val bandMaxH = min(STRIP_HEIGHT, h)
             val srcStrip = IntArray(w * bandMaxH)
-            val bgStrip = IntArray(w * bandMaxH)
+            val scaleX = if (w > 1) (bgW - 1).toFloat() / (w - 1).toFloat() else 0f
+            val scaleY = if (h > 1) (bgH - 1).toFloat() / (h - 1).toFloat() else 0f
+
+            // Precompute horizontal bilinear weights once for all rows
+            val x0Arr = IntArray(w)
+            val x1Arr = IntArray(w)
+            val fxArr = FloatArray(w)
+            for (x in 0 until w) {
+                val gx = x * scaleX
+                val x0 = gx.toInt().coerceIn(0, bgW - 1)
+                x0Arr[x] = x0
+                x1Arr[x] = min(x0 + 1, bgW - 1)
+                fxArr[x] = gx - x0
+            }
 
             var y = 0
             while (y < h) {
                 currentCoroutineContext().ensureActive()
                 val stripH = min(STRIP_HEIGHT, h - y)
-                val count = w * stripH
                 source.getPixels(srcStrip, 0, w, 0, y, w, stripH)
-                bg.getPixels(bgStrip, 0, w, 0, y, w, stripH)
 
-                for (i in 0 until count) {
-                    val sp = srcStrip[i]
-                    val bp = bgStrip[i]
-                    val sr = (sp shr 16) and 0xFF
-                    val sg = (sp shr 8) and 0xFF
-                    val sb = sp and 0xFF
+                for (row in 0 until stripH) {
+                    val gy = (y + row) * scaleY
+                    val y0 = gy.toInt().coerceIn(0, bgH - 1)
+                    val y1 = min(y0 + 1, bgH - 1)
+                    val fy = gy - y0
+                    val invFy = 1f - fy
+                    val rowOff0 = y0 * bgW
+                    val rowOff1 = y1 * bgW
+                    val stripRowOff = row * w
 
-                    val br = max(48, (bp shr 16) and 0xFF)
-                    val bgC = max(48, (bp shr 8) and 0xFF)
-                    val bb = max(48, bp and 0xFF)
+                    for (x in 0 until w) {
+                        val idx = stripRowOff + x
+                        val sp = srcStrip[idx]
+                        val sr = (sp shr 16) and 0xFF
+                        val sg = (sp shr 8) and 0xFF
+                        val sb = sp and 0xFF
 
-                    val nr = min(255, (sr * 246) / br)
-                    val ng = min(255, (sg * 246) / bgC)
-                    val nb = min(255, (sb * 246) / bb)
-                    srcStrip[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        val x0 = x0Arr[x]
+                        val x1 = x1Arr[x]
+                        val fx = fxArr[x]
+                        val invFx = 1f - fx
+
+                        val w00 = invFx * invFy
+                        val w10 = fx * invFy
+                        val w01 = invFx * fy
+                        val w11 = fx * fy
+
+                        val c00 = tinyPixels[rowOff0 + x0]
+                        val c10 = tinyPixels[rowOff0 + x1]
+                        val c01 = tinyPixels[rowOff1 + x0]
+                        val c11 = tinyPixels[rowOff1 + x1]
+
+                        val br = max(
+                            48,
+                            (((c00 shr 16) and 0xFF) * w00 +
+                                ((c10 shr 16) and 0xFF) * w10 +
+                                ((c01 shr 16) and 0xFF) * w01 +
+                                ((c11 shr 16) and 0xFF) * w11).toInt()
+                        )
+                        val bgC = max(
+                            48,
+                            (((c00 shr 8) and 0xFF) * w00 +
+                                ((c10 shr 8) and 0xFF) * w10 +
+                                ((c01 shr 8) and 0xFF) * w01 +
+                                ((c11 shr 8) and 0xFF) * w11).toInt()
+                        )
+                        val bb = max(
+                            48,
+                            ((c00 and 0xFF) * w00 +
+                                (c10 and 0xFF) * w10 +
+                                (c01 and 0xFF) * w01 +
+                                (c11 and 0xFF) * w11).toInt()
+                        )
+
+                        val nr = min(255, (sr * 246) / br)
+                        val ng = min(255, (sg * 246) / bgC)
+                        val nb = min(255, (sb * 246) / bb)
+                        srcStrip[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    }
                 }
                 out.setPixels(srcStrip, 0, w, 0, y, w, stripH)
                 y += stripH
@@ -561,7 +621,6 @@ class ScanFilterEngine @Inject constructor() {
             throw t
         } finally {
             tiny?.let { if (!it.isRecycled) it.recycle() }
-            bg?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 

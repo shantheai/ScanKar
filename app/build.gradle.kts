@@ -18,8 +18,8 @@ android {
     applicationId = "in.scankaro.app"
     minSdk = 23
     targetSdk = 36
-    versionCode = 6
-    versionName = "0.0.6"
+    versionCode = 7
+    versionName = "0.0.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -135,6 +135,9 @@ dependencies {
   implementation(libs.mlkit.document.scanner)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.mlkit.text.recognition.devanagari)
+  implementation(libs.androidx.lifecycle.process)
+  implementation(libs.androidx.biometric)
+  implementation(libs.pdfbox.android)
   implementation(libs.mlkit.barcode.scanning)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
@@ -144,6 +147,7 @@ dependencies {
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
+  testImplementation(libs.androidx.room.testing)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)

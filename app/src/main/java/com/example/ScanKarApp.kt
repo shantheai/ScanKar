@@ -1,11 +1,13 @@
 package com.example
 
-import android.app.Activity
 import android.app.Application
-import android.os.Bundle
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.example.data.security.AppLockSessionManager
 import com.example.ocr.OcrEngine
 import com.example.scanner.BarcodeScannerEngine
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -21,31 +23,18 @@ class ScanKarApp : Application() {
     @Inject
     lateinit var barcodeScannerEngine: BarcodeScannerEngine
 
-    private var startedActivities = 0
-
     override fun onCreate() {
         super.onCreate()
-        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-            override fun onActivityStarted(activity: Activity) {
-                if (!activity.isChangingConfigurations) {
-                    startedActivities++
-                }
+        runCatching { PDFBoxResourceLoader.init(applicationContext) }
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                appLockSessionManager.onAppForegrounded()
             }
 
-            override fun onActivityResumed(activity: Activity) = Unit
-            override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) {
-                if (!activity.isChangingConfigurations) {
-                    startedActivities = (startedActivities - 1).coerceAtLeast(0)
-                    if (startedActivities == 0) {
-                        appLockSessionManager.lockSession()
-                    }
-                }
+            override fun onStop(owner: LifecycleOwner) {
+                appLockSessionManager.onAppBackgrounded()
             }
-
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
         })
     }
 

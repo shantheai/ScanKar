@@ -96,13 +96,17 @@ class DocumentScannerManager @Inject constructor(
         return GmsDocumentScanning.getClient(options)
     }
 
-    suspend fun warmUpScannerModuleIfNeeded() {
+    suspend fun warmUpScannerModuleIfNeeded(
+        allowGalleryImport: Boolean = true,
+        pageLimit: Int = 20,
+        cleanupMode: ScannerCleanupMode = ScannerCleanupMode.FULL
+    ) {
         if (checkPlayServicesAvailability() !is PlayServicesStatus.Available) return
         try {
             val client = buildClient(
-                allowGalleryImport = true,
-                pageLimit = 10,
-                cleanupMode = ScannerCleanupMode.FULL
+                allowGalleryImport = allowGalleryImport,
+                pageLimit = pageLimit,
+                cleanupMode = cleanupMode
             )
             val moduleInstall = ModuleInstall.getClient(context)
             val availability = moduleInstall.areModulesAvailable(client).await()

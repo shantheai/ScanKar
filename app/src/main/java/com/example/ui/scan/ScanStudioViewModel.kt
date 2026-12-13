@@ -10,9 +10,15 @@ import com.example.data.model.BarcodeDetection
 import com.example.data.model.ExportFormat
 import com.example.data.model.IdCardSubType
 import com.example.data.model.ScanStudioMode
+import com.example.data.model.DocumentType
+import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
+import com.example.data.security.AppLockSessionManager
+import com.example.ocr.OcrEngine
+import com.example.ocr.OcrResult
+import com.example.ocr.StructureEngine
 import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.DocumentScannerManager
 import com.example.scanner.ExportFileResult
@@ -27,10 +33,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -69,9 +77,9 @@ private data class PersistedReviewPage(
 )
 
 sealed interface ScanStudioEvent {
-    data class OpenDocument(val documentId: Long) : ScanStudioEvent
+    data class OpenDocument(val documentId: Long, val initialTab: Int = 0) : ScanStudioEvent
     data class ExportReady(val result: ExportFileResult, val documentId: Long) : ScanStudioEvent
-    data class ShowMessage(val key: ScanStudioMessageKey) : ScanStudioEvent
+    data class ShowMessage(val key: ScanStudioMessageKey, val detail: String = "") : ScanStudioEvent
 }
 
 enum class ScanStudioMessageKey {
@@ -81,7 +89,9 @@ enum class ScanStudioMessageKey {
     SAVE_FAILED,
     PDF_IMPORTED,
     PDF_IMPORT_FAILED,
-    FILTER_APPLIED_ALL
+    FILTER_APPLIED_ALL,
+    PAGE_LIMIT_REACHED,
+    GALLERY_IMPORT_DISABLED
 }
 
 @HiltViewModel
@@ -91,6 +101,9 @@ class ScanStudioViewModel @Inject constructor(
     private val documentRepository: DocumentRepository,
     private val toolsRepository: DocumentToolsRepository,
     private val settingsRepository: SettingsRepository,
+    private val appLockSessionManager: AppLockSessionManager,
+    private val ocrEngine: OcrEngine,
+    private val structureEngine: StructureEngine,
     private val barcodeScannerEngine: BarcodeScannerEngine,
     val scannerManager: DocumentScannerManager,
     val filterEngine: ScanFilterEngine
@@ -99,6 +112,16 @@ class ScanStudioViewModel @Inject constructor(
     private val sessionJson = Json { ignoreUnknownKeys = true }
     private val pageIdCounter = AtomicLong(1L)
     private var returningFromAddPage = false
+
+    val appSettings: StateFlow<AppSettings> = settingsRepository.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AppSettings()
+    )
+
+    fun beginExternalIntentFlow() {
+        appLockSessionManager.beginExternalIntentFlow()
+    }
 
     private val _reviewPages = MutableStateFlow<List<CapturedReviewPage>>(emptyList())
     val reviewPages: StateFlow<List<CapturedReviewPage>> = _reviewPages.asStateFlow()
@@ -307,7 +330,8 @@ class ScanStudioViewModel @Inject constructor(
         index: Int,
         filter: ScanPageFilter,
         brightness: Float,
-        contrast: Float
+        contrast: Float,
+        persist: Boolean = true
     ) {
         val current = _reviewPages.value
         if (index !in current.indices) return
@@ -320,6 +344,12 @@ class ScanStudioViewModel @Inject constructor(
                 page
             }
         }
+        if (persist) {
+            persistSessionState()
+        }
+    }
+
+    fun commitReviewSessionState() {
         persistSessionState()
     }
 
@@ -387,9 +417,17 @@ class ScanStudioViewModel @Inject constructor(
         }
 
         val initialFilter = if (autoEnhance) ScanPageFilter.ENHANCE else ScanPageFilter.ORIGINAL
+        val maxPages = appSettings.value.scanPageLimit
 
         when (mode) {
             ScanStudioMode.BATCH -> {
+                if (_reviewPages.value.size >= maxPages) {
+                    runCatching { capturedFile.delete() }
+                    viewModelScope.launch {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
+                    }
+                    return
+                }
                 if (_reviewPages.value.isEmpty()) {
                     _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
                 }
@@ -403,6 +441,13 @@ class ScanStudioViewModel @Inject constructor(
                 persistSessionState()
             }
             ScanStudioMode.SINGLE -> {
+                if (_reviewPages.value.size >= maxPages) {
+                    runCatching { capturedFile.delete() }
+                    viewModelScope.launch {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
+                    }
+                    return
+                }
                 if (_reviewPages.value.isEmpty()) {
                     _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
                 }
@@ -546,7 +591,8 @@ class ScanStudioViewModel @Inject constructor(
                     frontUri = Uri.fromFile(front),
                     backUri = Uri.fromFile(back),
                     defaultOcrLanguage = settings.defaultOcrLanguage,
-                    customTitle = label
+                    customTitle = label,
+                    subType = subType
                 )
                 if (docId != null) {
                     _events.emit(ScanStudioEvent.OpenDocument(docId))
@@ -654,17 +700,40 @@ class ScanStudioViewModel @Inject constructor(
                         }
                     }
                     ScanStudioMode.EXTRACT_TEXT -> {
-                        // Runs OCR on all pages, persists extracted text in Room, and opens document
+                        // Run OCR directly on pages and persist in Room without writing an orphan .txt export
                         runCatching {
-                            toolsRepository.exportPdfToText(
-                                documentId = docId,
-                                ocrLanguage = settings.defaultOcrLanguage
-                            )
+                            val details = documentRepository.getDocumentSnapshot(docId)
+                            val pagesBlocks = mutableListOf<List<com.example.data.model.OcrBlockData>>()
+                            details?.orderedPages?.forEach { page ->
+                                val res = ocrEngine.recognize(page.imagePath, settings.defaultOcrLanguage)
+                                if (res is OcrResult.Success) {
+                                    documentRepository.savePageOcrText(
+                                        documentId = docId,
+                                        pageId = page.id,
+                                        extractedText = res.text,
+                                        blocks = res.blocks,
+                                        imageWidth = res.imageWidth.takeIf { it > 0 },
+                                        imageHeight = res.imageHeight.takeIf { it > 0 }
+                                    )
+                                    if (res.blocks.isNotEmpty()) pagesBlocks.add(res.blocks)
+                                }
+                            }
+                            if (pagesBlocks.isNotEmpty()) {
+                                val analysis = structureEngine.analyzeMultiPage(
+                                    pagesBlocks = pagesBlocks,
+                                    organizationMode = settings.organizationModeEnabled
+                                )
+                                documentRepository.saveDocumentStructure(
+                                    documentId = docId,
+                                    docType = if (analysis.table != null) analysis.documentType else DocumentType.TEXT,
+                                    table = analysis.table
+                                )
+                            }
                         }
-                        _events.emit(ScanStudioEvent.OpenDocument(docId))
+                        _events.emit(ScanStudioEvent.OpenDocument(docId, initialTab = 1))
                     }
                     else -> {
-                        _events.emit(ScanStudioEvent.OpenDocument(docId))
+                        _events.emit(ScanStudioEvent.OpenDocument(docId, initialTab = 0))
                     }
                 }
             } catch (e: CancellationException) {

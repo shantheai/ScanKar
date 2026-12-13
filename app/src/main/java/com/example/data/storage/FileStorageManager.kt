@@ -40,6 +40,36 @@ class FileStorageManager @Inject constructor(
         return File(context.cacheDir, "exports").apply { mkdirs() }
     }
 
+    fun savedSignaturesDir(): File {
+        return File(context.filesDir, "signatures").apply { mkdirs() }
+    }
+
+    private fun allowedStorageRoots(): List<String> = buildList {
+        add(documentsRoot())
+        add(exportsCacheDir())
+        add(savedSignaturesDir())
+        add(context.cacheDir)
+        context.externalCacheDir?.let { add(it) }
+        legacyExternalDocumentsRoot()?.let { add(it) }
+    }.mapNotNull { root ->
+        try {
+            root.canonicalPath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun isConfinedToAppStorage(file: File): Boolean {
+        return try {
+            val targetCanonical = file.canonicalPath
+            allowedStorageRoots().any { rootCanonical ->
+                targetCanonical.startsWith(rootCanonical + File.separator)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun createDocumentDirectory(): File {
         val dir = File(documentsRoot(), "doc_${UUID.randomUUID()}")
         dir.mkdirs()
@@ -108,7 +138,10 @@ class FileStorageManager @Inject constructor(
     fun deleteFileQuietly(path: String?) {
         if (path.isNullOrBlank()) return
         try {
-            File(path).delete()
+            val file = File(path)
+            if (isConfinedToAppStorage(file)) {
+                file.delete()
+            }
         } catch (_: Exception) {
             // Ignore cleanup failure
         }
@@ -118,6 +151,7 @@ class FileStorageManager @Inject constructor(
         val parentDirs = mutableSetOf<File>()
         paths.filterNotNull().filter { it.isNotBlank() }.forEach { path ->
             val file = File(path)
+            if (!isConfinedToAppStorage(file)) return@forEach
             file.parentFile?.let { parentDirs.add(it) }
             try {
                 file.delete()

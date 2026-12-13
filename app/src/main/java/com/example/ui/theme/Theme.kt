@@ -202,14 +202,22 @@ fun ScanKaroTheme(
     val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
 
     val context = LocalContext.current
-    val isLowRam = remember(context) {
+    val reducedMotion = remember(context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        am?.isLowRamDevice == true
+        val isLowRam = am?.isLowRamDevice == true
+        val animScale = runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+        isLowRam || animScale == 0f
     }
 
     CompositionLocalProvider(
         LocalScanKaroColors provides extendedColors,
-        LocalReducedMotion provides isLowRam,
+        LocalReducedMotion provides reducedMotion,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

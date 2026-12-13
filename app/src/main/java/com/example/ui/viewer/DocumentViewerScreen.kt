@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
@@ -64,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +88,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.OcrLanguage
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BiometricHelper
 import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.BarcodeResultsBottomSheet
 import com.example.ui.common.ConfirmDeleteDialog
@@ -123,7 +126,10 @@ fun DocumentViewerScreen(
     var showDeletePageConfirm by remember { mutableStateOf<Long?>(null) }
     var showDeleteDocConfirm by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
-    var isLockedDocUnlocked by remember(viewModel.documentId) { mutableStateOf(false) }
+    var showOverwriteOcrConfirm by remember { mutableStateOf(false) }
+    var isLockedDocUnlocked by remember(viewModel.documentId) {
+        mutableStateOf(viewModel.isInitiallyUnlocked())
+    }
     var pinError by remember(viewModel.documentId) { mutableStateOf<String?>(null) }
 
     val appendPhotoPicker = rememberLauncherForActivityResult(
@@ -142,6 +148,21 @@ fun DocumentViewerScreen(
         uiState.settings.hasPinConfigured &&
         !isLockedDocUnlocked
     val hasUnsavedEdits = (uiState.tableDirty || uiState.textDirty) && !requiresLockGate
+
+    DisposableEffect(details?.document?.isLocked) {
+        viewModel.setViewingLockedDocument(details?.document?.isLocked == true)
+        onDispose {
+            viewModel.setViewingLockedDocument(false)
+        }
+    }
+
+    val triggerOcrOnCurrentPage: () -> Unit = {
+        if (uiState.textDirty) {
+            showOverwriteOcrConfirm = true
+        } else {
+            viewModel.runOcrOnPage(currentPageIndex)
+        }
+    }
 
     val handleBackNavigation: () -> Unit = {
         if (hasUnsavedEdits) {
@@ -176,6 +197,7 @@ fun DocumentViewerScreen(
                             duration = SnackbarDuration.Long
                         )
                         if (action == SnackbarResult.ActionPerformed) {
+                            viewModel.beginExternalIntentFlow()
                             val opened = ShareIntentHelper.openExportedFile(
                                 context = context,
                                 uri = event.result.shareUri,
@@ -195,6 +217,7 @@ fun DocumentViewerScreen(
                 }
 
                 is ViewerEvent.QuickShareReady -> {
+                    viewModel.beginExternalIntentFlow()
                     val chooserTitle = context.getString(R.string.action_share)
                     if (event.preferWhatsApp) {
                         ShareIntentHelper.shareFileToWhatsAppOrChooser(
@@ -230,6 +253,8 @@ fun DocumentViewerScreen(
                         ViewerMessageKey.SHARE_FAILED -> context.getString(R.string.viewer_share_failed)
                         ViewerMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
                         ViewerMessageKey.DOCUMENT_RENAMED -> context.getString(R.string.viewer_renamed)
+                        ViewerMessageKey.SMART_RENAMED -> context.getString(R.string.viewer_smart_renamed, event.detail)
+                        ViewerMessageKey.SMART_RENAME_NO_OCR -> context.getString(R.string.viewer_smart_rename_no_ocr)
                         ViewerMessageKey.TAGS_SAVED -> context.getString(R.string.viewer_tags_saved)
                         ViewerMessageKey.DOCUMENT_MOVED -> context.getString(R.string.home_moved_message)
                     }
@@ -259,7 +284,11 @@ fun DocumentViewerScreen(
                     }
                 },
                 title = {
-                    val titleText = details?.document?.title ?: stringResource(R.string.app_name)
+                    val titleText = if (requiresLockGate) {
+                        stringResource(R.string.badge_locked)
+                    } else {
+                        details?.document?.title ?: stringResource(R.string.app_name)
+                    }
                     Text(
                         text = titleText,
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -315,6 +344,14 @@ fun DocumentViewerScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.viewer_smart_rename_action)) },
+                                leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.applySmartRenameFromOcr()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_tags)) },
                                 leadingIcon = { Icon(Icons.Default.Label, null) },
                                 onClick = {
@@ -330,16 +367,19 @@ fun DocumentViewerScreen(
                                     showMoveSheet = true
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.viewer_add_pages)) },
-                                leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    appendPhotoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
-                            )
+                            if (uiState.settings.allowGalleryImport) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.viewer_add_pages)) },
+                                    leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.beginExternalIntentFlow()
+                                        appendPhotoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -559,7 +599,7 @@ fun DocumentViewerScreen(
                         ) {
                             item {
                                 AssistChip(
-                                    onClick = { viewModel.runOcrOnPage(currentPageIndex) },
+                                    onClick = triggerOcrOnCurrentPage,
                                     enabled = !uiState.isRunningOcr && currentPage != null,
                                     label = { Text(stringResource(R.string.viewer_run_ocr)) },
                                     leadingIcon = { Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)) },
@@ -625,7 +665,7 @@ fun DocumentViewerScreen(
                         canRedo = uiState.canRedoTable,
                         highlightedColumn = uiState.highlightedColumn,
                         isRunningOcr = uiState.isRunningOcr,
-                        onRunOcr = { viewModel.runOcrOnPage(currentPageIndex) },
+                        onRunOcr = triggerOcrOnCurrentPage,
                         onConvertTextToTable = { viewModel.convertCurrentTextToTable() },
                         onHighlightColumn = { viewModel.highlightColumn(it) },
                         onUpdateHeader = { col, value -> viewModel.updateHeaderCell(col, value) },
@@ -651,7 +691,7 @@ fun DocumentViewerScreen(
                         findQuery = uiState.findInDocumentQuery,
                         isRunningOcr = uiState.isRunningOcr,
                         documentTitle = details.document.title,
-                        onRunOcr = { viewModel.runOcrOnPage(currentPageIndex) },
+                        onRunOcr = triggerOcrOnCurrentPage,
                         onFindQueryChange = { viewModel.updateFindQuery(it) },
                         onUpdateBlock = { id, value -> viewModel.updateBlockText(id, value) },
                         onAddBlock = { viewModel.addTextBlock(pageIndex = currentPageIndex) },
@@ -665,16 +705,40 @@ fun DocumentViewerScreen(
     }
 
     if (requiresLockGate) {
+        val biometricAllowed = uiState.settings.biometricUnlockEnabled && BiometricHelper.canAuthenticate(context)
+        val biometricClick: (() -> Unit)? = if (biometricAllowed) {
+            {
+                val activity = BiometricHelper.findFragmentActivity(context)
+                if (activity != null) {
+                    BiometricHelper.authenticate(
+                        activity = activity,
+                        title = context.getString(R.string.pin_unlock_doc_title),
+                        subtitle = context.getString(R.string.pin_unlock_doc_subtitle),
+                        negativeButtonText = context.getString(R.string.biometric_use_pin),
+                        onSuccess = {
+                            pinError = null
+                            viewModel.markDocumentUnlocked()
+                            isLockedDocUnlocked = true
+                        },
+                        onError = { err -> pinError = err }
+                    )
+                }
+            }
+        } else {
+            null
+        }
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
             errorMessage = pinError,
+            onBiometricClick = biometricClick,
             onDismiss = onNavigateBack,
             onSubmitPin = { pin ->
                 scope.launch {
                     when (val result = viewModel.verifyDocumentPin(pin)) {
                         AppPinVerifyResult.Success -> {
                             pinError = null
+                            viewModel.markDocumentUnlocked()
                             isLockedDocUnlocked = true
                         }
 
@@ -686,6 +750,29 @@ fun DocumentViewerScreen(
                             pinError = context.getString(R.string.pin_lockout_error, result.remainingSeconds)
                         }
                     }
+                }
+            }
+        )
+    }
+
+    if (showOverwriteOcrConfirm) {
+        AlertDialog(
+            onDismissRequest = { showOverwriteOcrConfirm = false },
+            title = { Text(stringResource(R.string.viewer_ocr_overwrite_title)) },
+            text = { Text(stringResource(R.string.viewer_ocr_overwrite_msg)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOverwriteOcrConfirm = false
+                        viewModel.runOcrOnPage(currentPageIndex)
+                    }
+                ) {
+                    Text(stringResource(R.string.viewer_run_ocr))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverwriteOcrConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -738,11 +825,11 @@ fun DocumentViewerScreen(
             defaultPdfQuality = uiState.settings.defaultPdfQuality,
             isExporting = uiState.isExporting,
             onDismiss = { showExportSheet = false },
-            onExport = { fileName, format, searchable, quality, range ->
-                viewModel.exportDocument(fileName, format, searchable, quality, range)
+            onExport = { fileName, format, searchable, quality, range, password ->
+                viewModel.exportDocument(fileName, format, searchable, quality, range, password)
             },
-            onShare = { fileName, format, searchable, quality, range, preferWhatsApp ->
-                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp)
+            onShare = { fileName, format, searchable, quality, range, preferWhatsApp, password ->
+                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp, password)
             }
         )
     }

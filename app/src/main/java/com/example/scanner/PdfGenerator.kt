@@ -3,7 +3,6 @@ package com.example.scanner
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
@@ -16,7 +15,6 @@ import androidx.core.content.FileProvider
 import com.example.data.model.OcrBlockData
 import com.example.data.model.PdfQuality
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -50,9 +48,9 @@ typealias PdfExportResult = ExportFileResult
 
 /**
  * Generates watermark-free multi-page PDFs locally via [android.graphics.pdf.PdfDocument],
- * optionally drawing a near-transparent searchable OCR text layer (alpha=1 so Skia preserves
- * glyphs in the PDF stream) underneath the page bitmap, and saves exported files directly to
- * Downloads/ScanKaro without requiring storage permissions.
+ * drawing a near-transparent searchable OCR text layer (alpha=1 so Skia preserves glyphs in
+ * the PDF stream) underneath the page bitmap, and controlling PDF size purely via RGB_565
+ * decode resolution scaling (zero double-JPEG compression or ARGB_8888 RAM doubling).
  */
 @Singleton
 class PdfGenerator @Inject constructor(
@@ -90,21 +88,22 @@ class PdfGenerator @Inject constructor(
         val searchableTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(1, 0, 0, 0)
         }
-        val maxPx = (PDF_RENDER_MAX_PX * options.quality.scaleFactor).toInt().coerceAtLeast(600)
+        // BUG-03: Control PDF size directly via RGB_565 decode resolution scaling without
+        // double-JPEG re-encoding or ARGB_8888 bitmap RAM doubling.
+        val maxPx = when (options.quality) {
+            PdfQuality.STANDARD -> STANDARD_RENDER_MAX_PX
+            PdfQuality.HIGH -> HIGH_RENDER_MAX_PX
+        }
         var addedPages = 0
 
         try {
             validPages.forEachIndexed { index, pageInput ->
-                val rawBitmap = imageProcessor.decodeSampledBitmap(
+                val bitmap = imageProcessor.decodeSampledBitmap(
                     file = pageInput.imageFile,
                     reqWidth = maxPx,
-                    reqHeight = maxPx
+                    reqHeight = maxPx,
+                    preferredConfig = Bitmap.Config.RGB_565
                 ) ?: return@forEachIndexed
-
-                val bitmap = preparePageBitmapForQuality(rawBitmap, options.quality)
-                if (bitmap !== rawBitmap) {
-                    rawBitmap.recycle()
-                }
 
                 try {
                     val isLandscape = bitmap.width > bitmap.height
@@ -184,26 +183,6 @@ class PdfGenerator @Inject constructor(
         }
     }
 
-    /**
-     * Re-encodes lower quality tiers through JPEG before PDF embedding so Small/Standard PDFs
-     * honor [PdfQuality.jpegQuality] while keeping High quality crisp.
-     */
-    private fun preparePageBitmapForQuality(source: Bitmap, quality: PdfQuality): Bitmap {
-        if (quality == PdfQuality.HIGH) return source
-        return try {
-            val baos = ByteArrayOutputStream()
-            if (!source.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, baos)) {
-                return source
-            }
-            val bytes = baos.toByteArray()
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: source
-        } catch (_: OutOfMemoryError) {
-            source
-        } catch (_: Exception) {
-            source
-        }
-    }
-
     fun exportPdfToDownloads(
         sourcePdfFile: File,
         documentTitle: String
@@ -218,9 +197,9 @@ class PdfGenerator @Inject constructor(
     }
 
     /**
-     * Saves any exported file (PDF, XLSX, DOCX, TXT, PPTX) into public Downloads/ScanKaro on
-     * Android 10+ via zero-permission [MediaStore.Downloads], or app-private cache/exports with
-     * FileProvider on API 23-28.
+     * Saves any exported file (PDF, XLSX, DOCX, TXT, PPTX, SCANKARO) into public
+     * Downloads/ScanKaro on Android 10+ via zero-permission [MediaStore.Downloads], or
+     * app-private cache/exports with FileProvider on API 23-28.
      */
     fun saveFileToDownloads(
         sourceFile: File,
@@ -290,10 +269,12 @@ class PdfGenerator @Inject constructor(
         const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         const val MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         const val MIME_TXT = "text/plain"
+        const val MIME_BACKUP = "application/octet-stream"
 
         private const val A4_WIDTH_PT = 595
         private const val A4_HEIGHT_PT = 842
-        private const val PDF_RENDER_MAX_PX = 1800
+        private const val STANDARD_RENDER_MAX_PX = 1480
+        private const val HIGH_RENDER_MAX_PX = 2200
 
         fun sanitizeFileName(raw: String): String = SmartNameGenerator.sanitizeFileName(raw)
     }

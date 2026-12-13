@@ -154,6 +154,77 @@ class StructureEngine @Inject constructor() {
     }
 
     /**
+     * Analyzes each page in its own coordinate space (preventing Page 2 Y-coordinates from
+     * colliding with Page 1 rows), then merges detected tables in page order while deduplicating
+     * repeated page headers.
+     */
+    fun analyzeMultiPage(
+        pagesBlocks: List<List<OcrBlockData>>,
+        organizationMode: Boolean = false
+    ): StructureAnalysisResult {
+        val nonEmptyPages = pagesBlocks.filter { it.isNotEmpty() }
+        if (nonEmptyPages.isEmpty()) {
+            return StructureAnalysisResult(DocumentType.DOCUMENT, null, emptyList())
+        }
+        if (nonEmptyPages.size == 1) {
+            return analyze(nonEmptyPages.first(), organizationMode)
+        }
+
+        val perPageResults = nonEmptyPages.map { analyze(it, organizationMode) }
+        val pageTables = perPageResults.mapNotNull { it.table }
+        val allCleanBlocks = perPageResults.flatMap { it.blocks }
+
+        if (pageTables.isEmpty()) {
+            val docType = if (allCleanBlocks.isNotEmpty()) DocumentType.TEXT else DocumentType.DOCUMENT
+            return StructureAnalysisResult(docType, null, allCleanBlocks)
+        }
+
+        val primary = pageTables.first()
+        val maxCols = pageTables.maxOf { it.headers.size }.coerceAtLeast(primary.headers.size)
+        val mergedHeaders = (0 until maxCols).map { idx ->
+            primary.headers.getOrElse(idx) { "Col ${idx + 1}" }
+        }
+        val normalizedPrimaryHeaderKey = mergedHeaders.map { it.trim().lowercase() }
+
+        val mergedRows = mutableListOf<List<String>>()
+        pageTables.forEachIndexed { pageIdx, table ->
+            if (pageIdx > 0) {
+                val pageHeaderKey = (0 until maxCols).map { idx ->
+                    table.headers.getOrElse(idx) { "" }.trim().lowercase()
+                }
+                val isGenericColHeader = table.headers.all { it.startsWith("Col ") }
+                val matchesPrimaryHeader = pageHeaderKey == normalizedPrimaryHeaderKey
+                // If page 2+ has real non-matching data that was classified as a header row, keep it as a data row
+                if (!matchesPrimaryHeader && !isGenericColHeader &&
+                    !isLikelyHeaderRow(table.headers, table.rows)
+                ) {
+                    mergedRows.add((0 until maxCols).map { idx -> table.headers.getOrElse(idx) { "" } })
+                }
+            }
+            table.rows.forEach { row ->
+                val padded = (0 until maxCols).map { idx -> row.getOrElse(idx) { "" } }
+                val rowKey = padded.map { it.trim().lowercase() }
+                // Skip repeated header row in body
+                if (pageIdx > 0 && rowKey == normalizedPrimaryHeaderKey) return@forEach
+                mergedRows.add(padded)
+            }
+        }
+
+        val mergedTable = TableData(
+            headers = mergedHeaders,
+            rows = mergedRows,
+            titleHint = pageTables.firstNotNullOfOrNull { it.titleHint },
+            templateUsed = pageTables.firstNotNullOfOrNull { it.templateUsed }
+        ).normalized()
+
+        return StructureAnalysisResult(
+            documentType = DocumentType.TABLE,
+            table = mergedTable,
+            blocks = allCleanBlocks
+        )
+    }
+
+    /**
      * Converts existing plain text lines (e.g. tab/pipe/multi-space separated) into an editable table
      * when the user explicitly taps "Convert to Table".
      */

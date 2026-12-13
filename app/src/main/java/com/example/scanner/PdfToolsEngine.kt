@@ -138,6 +138,11 @@ class PdfToolsEngine @Inject constructor(
         }
     }
 
+    /**
+     * Suppresses whiteboard/projector glare hotspots using highlight roll-off (pulling blown-out
+     * low-saturation reflections down instead of boosting brightness) while deepening marker and
+     * slide text contrast in horizontal strips.
+     */
     fun applyWhiteboardGlareFilter(
         sourceFile: File,
         targetFile: File,
@@ -145,34 +150,60 @@ class PdfToolsEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists()) return false
         val src = decodeMutableBitmap(sourceFile) ?: return false
-        var out: Bitmap? = null
         return try {
-            out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-            val contrast = if (isSlides) 1.22f else 1.32f
-            val brightness = if (isSlides) 10f else 18f
-            val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
-            val matrix = ColorMatrix(
-                floatArrayOf(
-                    contrast, 0f, 0f, 0f, translate,
-                    0f, contrast, 0f, 0f, translate,
-                    0f, 0f, contrast, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            val sat = ColorMatrix().apply { setSaturation(if (isSlides) 1.18f else 1.25f) }
-            matrix.postConcat(sat)
+            val w = src.width
+            val h = src.height
+            val stripH = 64
+            val buf = IntArray(w * minOf(stripH, h))
+            val glareKnee = if (isSlides) 212 else 206
+            val contrast = if (isSlides) 1.24f else 1.34f
+            val satBoost = if (isSlides) 1.22f else 1.32f
 
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(matrix)
+            var y = 0
+            while (y < h) {
+                val rows = minOf(stripH, h - y)
+                val count = w * rows
+                src.getPixels(buf, 0, w, 0, y, w, rows)
+                for (i in 0 until count) {
+                    val px = buf[i]
+                    var r = (px shr 16) and 0xFF
+                    var g = (px shr 8) and 0xFF
+                    var b = px and 0xFF
+
+                    val maxC = maxOf(r, maxOf(g, b))
+                    val minC = minOf(r, minOf(g, b))
+                    val chroma = maxC - minC
+                    val luma = (0.299f * r + 0.587f * g + 0.114f * b)
+
+                    // Highlight glare roll-off: compress blown reflections (> glareKnee)
+                    if (luma > glareKnee && chroma < 38) {
+                        val excess = luma - glareKnee
+                        val compressed = glareKnee + excess * 0.42f
+                        val scale = compressed / luma.coerceAtLeast(1f)
+                        r = (r * scale).toInt().coerceIn(0, 255)
+                        g = (g * scale).toInt().coerceIn(0, 255)
+                        b = (b * scale).toInt().coerceIn(0, 255)
+                    }
+
+                    // Local contrast & ink vibrancy boost around mid-point
+                    val cr = ((r - 128f) * contrast + 122f).coerceIn(0f, 255f)
+                    val cg = ((g - 128f) * contrast + 122f).coerceIn(0f, 255f)
+                    val cb = ((b - 128f) * contrast + 122f).coerceIn(0f, 255f)
+
+                    val gray = 0.299f * cr + 0.587f * cg + 0.114f * cb
+                    val nr = (gray + (cr - gray) * satBoost).toInt().coerceIn(0, 255)
+                    val ng = (gray + (cg - gray) * satBoost).toInt().coerceIn(0, 255)
+                    val nb = (gray + (cb - gray) * satBoost).toInt().coerceIn(0, 255)
+                    buf[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                }
+                src.setPixels(buf, 0, w, 0, y, w, rows)
+                y += rows
             }
-            canvas.drawBitmap(src, 0f, 0f, paint)
-            ImageProcessor.writeBitmapAtomically(out, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(src, targetFile, quality = 92)
         } catch (_: OutOfMemoryError) {
             false
         } finally {
             src.recycle()
-            out?.recycle()
         }
     }
 

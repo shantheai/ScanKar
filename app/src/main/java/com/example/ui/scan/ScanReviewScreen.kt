@@ -3,6 +3,7 @@ package com.example.ui.scan
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -101,7 +102,8 @@ fun ScanReviewScreen(
     onRetakePage: (Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onRotatePageLeft: (Int) -> Unit,
-    onUpdatePageFilter: (Int, ScanPageFilter, Float, Float) -> Unit,
+    onUpdatePageFilter: (Int, ScanPageFilter, Float, Float, Boolean) -> Unit,
+    onCommitFilterAdjustments: () -> Unit = {},
     onApplyFilterToAll: (ScanPageFilter, Float, Float) -> Unit,
     onUpdatePageCrop: (Int, NormalizedCropRect) -> Unit,
     onUpdateTitle: (String) -> Unit,
@@ -381,8 +383,16 @@ fun ScanReviewScreen(
                         .background(ReviewToolbarBg)
                         .navigationBarsPadding()
                 ) {
+                    val reducedMotion = com.example.ui.theme.ScanKaroTheme.reducedMotion
                     AnimatedContent(
                         targetState = bottomMode,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                            } else {
+                                androidx.compose.animation.fadeIn() togetherWith androidx.compose.animation.fadeOut()
+                            }
+                        },
                         label = "review_bottom_panel"
                     ) { panel ->
                         when (panel) {
@@ -426,7 +436,8 @@ fun ScanReviewScreen(
                                                 currentPagerIndex,
                                                 preset,
                                                 page.brightness,
-                                                page.contrast
+                                                page.contrast,
+                                                true
                                             )
                                         },
                                         onToggleAdjustSliders = { showAdjustSliders = !showAdjustSliders },
@@ -435,7 +446,8 @@ fun ScanReviewScreen(
                                                 currentPagerIndex,
                                                 page.filter,
                                                 newB,
-                                                page.contrast
+                                                page.contrast,
+                                                false
                                             )
                                         },
                                         onContrastChange = { newC ->
@@ -443,21 +455,26 @@ fun ScanReviewScreen(
                                                 currentPagerIndex,
                                                 page.filter,
                                                 page.brightness,
-                                                newC
+                                                newC,
+                                                false
                                             )
                                         },
+                                        onAdjustmentFinished = onCommitFilterAdjustments,
                                         onResetAdjustments = {
                                             onUpdatePageFilter(
                                                 currentPagerIndex,
                                                 page.filter,
                                                 ScanReviewMath.DEFAULT_BRIGHTNESS,
-                                                ScanReviewMath.DEFAULT_CONTRAST
+                                                ScanReviewMath.DEFAULT_CONTRAST,
+                                                true
                                             )
                                         },
                                         onToggleApplyToAll = { applyFilterToAll = !applyFilterToAll },
                                         onConfirmFilter = {
                                             if (applyFilterToAll) {
                                                 onApplyFilterToAll(page.filter, page.brightness, page.contrast)
+                                            } else {
+                                                onCommitFilterAdjustments()
                                             }
                                             showAdjustSliders = false
                                             bottomMode = ReviewBottomPanelMode.PRIMARY

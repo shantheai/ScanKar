@@ -38,4 +38,23 @@ class SmartNameGeneratorTest {
         val safe = SmartNameGenerator.sanitizeFileNameWithExtension("Tax:2026/Report?.pdf")
         assertEquals("Tax_2026_Report.pdf", safe)
     }
+
+    @Test
+    fun `suggestNameFromOcr detects Indian ID and bill keywords with vendor and date`() {
+        val aadhaar = SmartNameGenerator.suggestNameFromOcr(
+            "Unique Identification Authority of India\nGovernment of India\nAadhaar\n1234 5678 9012"
+        )
+        assertTrue(aadhaar != null && aadhaar.contains("Aadhaar", ignoreCase = true))
+
+        val bill = SmartNameGenerator.suggestNameFromOcr(
+            "BESCOM Electricity Bill\nDate: 14/03/2026\nTotal Amount Rs 1450"
+        )
+        assertTrue(bill != null && bill.contains("Bill", ignoreCase = true))
+        assertTrue(bill != null && bill.contains("2026"))
+
+        val pan = SmartNameGenerator.suggestNameFromOcr(
+            "INCOME TAX DEPARTMENT\nPermanent Account Number Card\nABCDE1234F"
+        )
+        assertTrue(pan != null && pan.contains("PAN", ignoreCase = true))
+    }
 }

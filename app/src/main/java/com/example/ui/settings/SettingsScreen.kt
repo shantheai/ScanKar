@@ -73,6 +73,9 @@ import com.example.ui.theme.ScanKaroTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTabContent(
@@ -83,7 +86,9 @@ fun SettingsTabContent(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = ScanKaroTheme.extendedColors
+    val scopedStorageRestricted = remember { DevicePdfManager.isScopedStorageRestricted() }
     var hasFileAccess by remember { mutableStateOf(DevicePdfManager.hasAllFilesAccess(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasFileAccess = DevicePdfManager.hasAllFilesAccess(context)
@@ -110,8 +115,16 @@ fun SettingsTabContent(
                     context.getString(R.string.settings_org_invalid_code)
                 SettingsEvent.OrganizationDeactivated ->
                     context.getString(R.string.settings_org_deactivated_msg)
+                is SettingsEvent.BackupCreated ->
+                    context.getString(R.string.backup_created_msg, event.result.fileName)
+                is SettingsEvent.BackupRestored ->
+                    context.getString(R.string.backup_restored_msg, event.documentCount, event.folderCount)
+                SettingsEvent.BackupWrongPassword ->
+                    context.getString(R.string.backup_wrong_password_msg)
+                SettingsEvent.BackupFailed ->
+                    context.getString(R.string.backup_failed_msg)
             }
-            snackbarHostState.showSnackbar(msg)
+            scope.launch { snackbarHostState.showSnackbar(msg) }
         }
     }
 
@@ -229,8 +242,11 @@ fun SettingsTabContent(
                         icon = Icons.Default.Security,
                         title = stringResource(R.string.settings_file_access_row),
                         subtitle = stringResource(
-                            if (hasFileAccess) R.string.file_access_status_granted
-                            else R.string.file_access_status_not_granted
+                            when {
+                                scopedStorageRestricted -> R.string.file_access_status_scoped_storage
+                                hasFileAccess -> R.string.file_access_status_granted
+                                else -> R.string.file_access_status_not_granted
+                            }
                         ),
                         onClick = onOpenDevicePdfs,
                         modifier = Modifier.testTag("me_row_file_access")
@@ -263,6 +279,7 @@ fun SettingsTabContent(
                         title = stringResource(R.string.me_row_recommend),
                         subtitle = null,
                         onClick = {
+                            viewModel.beginExternalIntentFlow()
                             val shareText = context.getString(R.string.me_recommend_share_text)
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -334,6 +351,19 @@ fun SettingsTabContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ext.textMuted
                             )
+                            if (uiState.settings.organizationSupportContact.isNotBlank()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_org_support_label,
+                                        uiState.settings.organizationSupportContact
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.badgeTealFg,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .testTag("settings_org_support_contact")
+                                )
+                            }
                         }
                         TextButton(onClick = { viewModel.deactivateOrganizationMode() }) {
                             Text(stringResource(R.string.action_disable))

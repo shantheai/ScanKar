@@ -38,7 +38,25 @@
 -keep class androidx.camera.** { *; }
 -dontwarn androidx.camera.**
 
+# Generic @kotlinx.serialization.Serializable keep rules (covers BackupManifest, PersistedReviewPage, nav routes, etc.)
+-keep,includedescriptorclasses @kotlinx.serialization.Serializable class ** { *; }
+-keep,includedescriptorclasses class **$$serializer { *; }
+-keepclassmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# PdfBox-Android & BouncyCastle (AES-256 PDF encryption/unlock & vector PDF tools)
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.tom_roush.fontbox.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn com.tom_roush.fontbox.**
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**
+-dontwarn java.awt.**
+
 # Room entities and generated implementations
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
+

@@ -1,10 +1,13 @@
 package com.example.data.security
 
+import android.os.SystemClock
 import com.example.data.repository.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,52 +18,186 @@ sealed interface AppPinVerifyResult {
 }
 
 /**
- * Process-scoped app lock session holder and centralized PIN verifier.
+ * Monotonic time and boot-count provider for tamper-resistant lockouts and grace periods.
+ */
+interface MonotonicClockProvider {
+    fun elapsedRealtimeMs(): Long
+    fun bootCount(): Int
+}
+
+/**
+ * Process-scoped app lock session holder, document unlock tracker, and centralized PIN verifier.
  *
- * Intentionally held in memory (NOT persisted via rememberSaveable/SavedStateHandle) so
- * backgrounding or process death always re-engages the lock screen when App Lock is enabled.
+ * Security & UX guarantees:
+ * - Driven by ProcessLifecycleOwner so screen rotation never leaks or disables App Lock.
+ * - Uses monotonic elapsedRealtime() + BOOT_COUNT so advancing device wall clock cannot bypass lockout.
+ * - Executes PBKDF2 off the Main thread under a Mutex to eliminate UI ANRs and failure-count races.
+ * - Supports configurable lock grace periods and transient exemptions for system pickers/share/print.
+ * - Tracks per-session unlocked document IDs to prevent double PIN prompts and drive FLAG_SECURE.
  */
 @Singleton
-class AppLockSessionManager @Inject constructor(
+class AppLockSessionManager(
     private val settingsRepository: SettingsRepository,
-    private val pinLockManager: PinLockManager
+    private val pinLockManager: PinLockManager,
+    private val clockProvider: MonotonicClockProvider
 ) {
+    @Inject
+    constructor(
+        settingsRepository: SettingsRepository,
+        pinLockManager: PinLockManager
+    ) : this(
+        settingsRepository = settingsRepository,
+        pinLockManager = pinLockManager,
+        clockProvider = object : MonotonicClockProvider {
+            override fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+            override fun bootCount(): Int = settingsRepository.readDeviceBootCount()
+        }
+    )
+
+    private val verifyMutex = Mutex()
+
     private val _isSessionUnlocked = MutableStateFlow(false)
     val isSessionUnlocked: StateFlow<Boolean> = _isSessionUnlocked.asStateFlow()
 
+    private val _unlockedDocumentIds = MutableStateFlow<Set<Long>>(emptySet())
+    val unlockedDocumentIds: StateFlow<Set<Long>> = _unlockedDocumentIds.asStateFlow()
+
+    private val _isViewingLockedDocument = MutableStateFlow(false)
+    val isViewingLockedDocument: StateFlow<Boolean> = _isViewingLockedDocument.asStateFlow()
+
+    @Volatile
+    private var lastBackgroundedElapsedMs: Long = -1L
+
+    @Volatile
+    private var externalIntentExemptUntilElapsedMs: Long = 0L
+
+    @Volatile
+    private var cachedGracePeriodMs: Long = 0L
+
+    fun updateGracePeriodMs(gracePeriodMs: Long) {
+        cachedGracePeriodMs = gracePeriodMs.coerceAtLeast(0L)
+    }
+
     fun unlockSession() {
+        lastBackgroundedElapsedMs = -1L
         _isSessionUnlocked.value = true
     }
 
     fun lockSession() {
+        lastBackgroundedElapsedMs = -1L
+        externalIntentExemptUntilElapsedMs = 0L
         _isSessionUnlocked.value = false
+        _unlockedDocumentIds.value = emptySet()
     }
 
-    suspend fun verifyPin(pin: String): AppPinVerifyResult {
-        val settings = settingsRepository.settingsFlow.first()
-        val now = System.currentTimeMillis()
-        val remaining = PinLockManager.remainingLockoutSeconds(settings.pinLockoutUntilMs, now)
-        if (remaining > 0L) {
-            return AppPinVerifyResult.LockedOut(remaining)
+    /**
+     * Grants a short transient exemption when launching Android system pickers (Photo Picker, SAF),
+     * share sheets, or print dialogs so returning immediately does not force a redundant PIN prompt.
+     */
+    fun beginExternalIntentFlow(maxWindowMs: Long = EXTERNAL_INTENT_EXEMPT_WINDOW_MS) {
+        externalIntentExemptUntilElapsedMs = clockProvider.elapsedRealtimeMs() + maxWindowMs
+    }
+
+    /**
+     * Invoked by ProcessLifecycleOwner.onStop() when the whole app moves to background
+     * (never invoked on activity rotation / configuration changes).
+     */
+    fun onAppBackgrounded() {
+        val now = clockProvider.elapsedRealtimeMs()
+        if (now <= externalIntentExemptUntilElapsedMs) {
+            return
         }
-        val ok = pinLockManager.verifyPin(pin, settings.pinHash, settings.pinSalt)
-        return if (ok) {
+        lastBackgroundedElapsedMs = now
+        if (cachedGracePeriodMs <= 0L) {
+            lockSession()
+        }
+    }
+
+    /**
+     * Invoked by ProcessLifecycleOwner.onStart() when the app returns to the foreground.
+     */
+    fun onAppForegrounded() {
+        val now = clockProvider.elapsedRealtimeMs()
+        if (externalIntentExemptUntilElapsedMs > 0L) {
+            val stillExempt = now <= externalIntentExemptUntilElapsedMs
+            externalIntentExemptUntilElapsedMs = 0L
+            if (stillExempt) {
+                lastBackgroundedElapsedMs = -1L
+                return
+            }
+        }
+        val bgAt = lastBackgroundedElapsedMs
+        lastBackgroundedElapsedMs = -1L
+        if (bgAt >= 0L && _isSessionUnlocked.value) {
+            val elapsedAway = (now - bgAt).coerceAtLeast(0L)
+            if (elapsedAway >= cachedGracePeriodMs) {
+                lockSession()
+            }
+        }
+    }
+
+    fun markDocumentUnlocked(documentId: Long) {
+        if (documentId > 0L) {
+            _unlockedDocumentIds.value = _unlockedDocumentIds.value + documentId
+        }
+    }
+
+    fun revokeDocumentUnlock(documentId: Long) {
+        _unlockedDocumentIds.value = _unlockedDocumentIds.value - documentId
+    }
+
+    fun isDocumentUnlocked(documentId: Long): Boolean =
+        documentId in _unlockedDocumentIds.value
+
+    fun setViewingLockedDocument(viewing: Boolean) {
+        _isViewingLockedDocument.value = viewing
+    }
+
+    suspend fun verifyPin(pin: String): AppPinVerifyResult = verifyMutex.withLock {
+        val settings = settingsRepository.settingsFlow.first()
+        val nowElapsed = clockProvider.elapsedRealtimeMs()
+        val bootCount = clockProvider.bootCount()
+        val remaining = PinLockManager.remainingMonotonicLockoutSeconds(
+            lockoutUntilElapsedMs = settings.pinLockoutUntilElapsedMs,
+            lockoutBootCount = settings.pinLockoutBootCount,
+            lockoutDurationMs = settings.pinLockoutDurationMs,
+            elapsedRealtimeNowMs = nowElapsed,
+            currentBootCount = bootCount
+        )
+        if (remaining > 0L) {
+            return@withLock AppPinVerifyResult.LockedOut(remaining)
+        }
+
+        val ok = pinLockManager.verifyPinAsync(pin, settings.pinHash, settings.pinSalt)
+        if (ok) {
             settingsRepository.resetPinAttempts()
             if (pinLockManager.needsHashUpgrade(settings.pinHash)) {
-                pinLockManager.createCredentials(pin)?.let { upgraded ->
+                pinLockManager.createCredentialsAsync(pin)?.let { upgraded ->
                     settingsRepository.savePinCredentials(upgraded.hash, upgraded.salt)
                 }
             }
             AppPinVerifyResult.Success
         } else {
-            val nextAttempts = settings.failedPinAttempts + 1
-            val lockoutUntil = settingsRepository.recordFailedPinAttempt(now)
-            val lockoutRemaining = PinLockManager.remainingLockoutSeconds(lockoutUntil, now)
+            val nextLockout = settingsRepository.recordFailedPinAttempt(
+                elapsedRealtimeNowMs = nowElapsed,
+                currentBootCount = bootCount
+            )
+            val lockoutRemaining = PinLockManager.remainingMonotonicLockoutSeconds(
+                lockoutUntilElapsedMs = nextLockout.lockoutUntilElapsedMs,
+                lockoutBootCount = nextLockout.lockoutBootCount,
+                lockoutDurationMs = nextLockout.lockoutDurationMs,
+                elapsedRealtimeNowMs = nowElapsed,
+                currentBootCount = bootCount
+            )
             if (lockoutRemaining > 0L) {
                 AppPinVerifyResult.LockedOut(lockoutRemaining)
             } else {
-                AppPinVerifyResult.Incorrect(nextAttempts)
+                AppPinVerifyResult.Incorrect(nextLockout.failedAttempts)
             }
         }
+    }
+
+    companion object {
+        const val EXTERNAL_INTENT_EXEMPT_WINDOW_MS = 120_000L
     }
 }

@@ -3,6 +3,7 @@ package com.example.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import com.example.data.model.ScanStudioMode
 import com.example.data.repository.AppSettings
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BiometricHelper
 import com.example.ui.common.PinEntryDialog
 import com.example.ui.main.MainShellScreen
 import com.example.ui.scan.ScanStudioScreen
@@ -35,7 +37,10 @@ import kotlinx.serialization.Serializable
 data object MainRoute
 
 @Serializable
-data class DocumentViewerRoute(val documentId: Long)
+data class DocumentViewerRoute(
+    val documentId: Long,
+    val initialTab: Int = 0
+)
 
 @Serializable
 data object MoreSettingsRoute
@@ -62,74 +67,46 @@ fun ScanKarNavGraph(
         appSettings.hasPinConfigured &&
         !isSessionUnlocked
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(
-            navController = navController,
-            startDestination = MainRoute
-        ) {
-            composable<MainRoute> {
-                MainShellScreen(
-                    loadedAppSettings = appSettings,
-                    onOpenDocument = { docId ->
-                        navController.navigate(DocumentViewerRoute(docId))
-                    },
-                    onOpenMoreSettings = {
-                        navController.navigate(MoreSettingsRoute)
-                    },
-                    onOpenPdfTools = {
-                        navController.navigate(PdfToolsRoute)
-                    },
-                    onOpenScanStudio = { mode ->
-                        navController.navigate(ScanStudioRoute(mode.name))
-                    }
-                )
-            }
+    val biometricAvailable = remember(context, appSettings.biometricUnlockEnabled) {
+        appSettings.biometricUnlockEnabled && BiometricHelper.canAuthenticate(context)
+    }
 
-            composable<PdfToolsRoute> {
-                PdfToolsScreen(
-                    onNavigateBack = { navController.popBackStack() },
-                    onOpenDocument = { docId ->
-                        navController.navigate(DocumentViewerRoute(docId))
+    val launchBiometric: () -> Unit = remember(context, biometricAvailable) {
+        {
+            val activity = BiometricHelper.findFragmentActivity(context)
+            if (biometricAvailable && activity != null) {
+                BiometricHelper.authenticate(
+                    activity = activity,
+                    title = context.getString(R.string.pin_unlock_app_title),
+                    subtitle = context.getString(R.string.pin_biometric_subtitle),
+                    negativeButtonText = context.getString(R.string.pin_use_pin_instead),
+                    onSuccess = {
+                        appLockError = null
+                        appLockSessionManager.unlockSession()
                     },
-                    onOpenScanStudio = {
-                        navController.navigate(ScanStudioRoute(ScanStudioMode.SINGLE.name))
-                    }
-                )
-            }
-
-            composable<ScanStudioRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<ScanStudioRoute>()
-                ScanStudioScreen(
-                    initialModeName = route.initialMode,
-                    onNavigateBack = { navController.popBackStack() },
-                    onOpenDocument = { docId ->
-                        navController.navigate(DocumentViewerRoute(docId)) {
-                            popUpTo<ScanStudioRoute> { inclusive = true }
-                        }
-                    }
-                )
-            }
-
-            composable<DocumentViewerRoute> {
-                DocumentViewerScreen(
-                    onNavigateBack = { navController.popBackStack() }
-                )
-            }
-
-            composable<MoreSettingsRoute> {
-                MoreSettingsScreen(
-                    onNavigateBack = { navController.popBackStack() }
+                    onError = { err -> appLockError = err }
                 )
             }
         }
+    }
 
-        // Hoisted App-Wide PIN Lock overlay above ALL navigation routes
+    LaunchedEffect(requiresAppLock, biometricAvailable) {
+        if (requiresAppLock && biometricAvailable) {
+            launchBiometric()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // SEC-02: Do NOT compose NavHost (or any ModalBottomSheet / AlertDialog / CameraX)
+        // while the app is locked. Unmounting NavHost eliminates popup window Z-order bypasses
+        // and prevents background camera capture behind the lock screen.
         if (requiresAppLock) {
             PinEntryDialog(
                 title = stringResource(R.string.pin_unlock_app_title),
                 subtitle = stringResource(R.string.pin_unlock_app_subtitle),
                 allowDismiss = false,
                 errorMessage = appLockError,
+                onBiometricClick = if (biometricAvailable) launchBiometric else null,
                 onSubmitPin = { enteredPin ->
                     scope.launch {
                         when (val result = appLockSessionManager.verifyPin(enteredPin)) {
@@ -150,6 +127,66 @@ fun ScanKarNavGraph(
                     }
                 }
             )
+        } else {
+            NavHost(
+                navController = navController,
+                startDestination = MainRoute
+            ) {
+                composable<MainRoute> {
+                    MainShellScreen(
+                        loadedAppSettings = appSettings,
+                        onOpenDocument = { docId, initialTab ->
+                            navController.navigate(DocumentViewerRoute(docId, initialTab))
+                        },
+                        onOpenMoreSettings = {
+                            navController.navigate(MoreSettingsRoute)
+                        },
+                        onOpenPdfTools = {
+                            navController.navigate(PdfToolsRoute)
+                        },
+                        onOpenScanStudio = { mode ->
+                            navController.navigate(ScanStudioRoute(mode.name))
+                        }
+                    )
+                }
+
+                composable<PdfToolsRoute> {
+                    PdfToolsScreen(
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenDocument = { docId, initialTab ->
+                            navController.navigate(DocumentViewerRoute(docId, initialTab))
+                        },
+                        onOpenScanStudio = {
+                            navController.navigate(ScanStudioRoute(ScanStudioMode.SINGLE.name))
+                        }
+                    )
+                }
+
+                composable<ScanStudioRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<ScanStudioRoute>()
+                    ScanStudioScreen(
+                        initialModeName = route.initialMode,
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenDocument = { docId, initialTab ->
+                            navController.navigate(DocumentViewerRoute(docId, initialTab)) {
+                                popUpTo<ScanStudioRoute> { inclusive = true }
+                            }
+                        }
+                    )
+                }
+
+                composable<DocumentViewerRoute> {
+                    DocumentViewerScreen(
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<MoreSettingsRoute> {
+                    MoreSettingsScreen(
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+            }
         }
     }
 }

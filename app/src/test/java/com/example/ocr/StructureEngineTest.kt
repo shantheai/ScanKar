@@ -83,4 +83,32 @@ class StructureEngineTest {
         assertEquals("Feeder Log Sheet", result.table?.templateUsed)
         assertEquals(listOf("Time", "Feeder", "Voltage (kV)", "Load (MW)"), result.table?.headers)
     }
+
+    @Test
+    fun `analyzeMultiPage merges rows across multiple pages without dropping page 2 rows`() {
+        val page1 = listOf(
+            OcrBlockData("h1", "Item", OcrBox(50, 95, 160, 125)),
+            OcrBlockData("h2", "Qty", OcrBox(320, 95, 390, 125)),
+            OcrBlockData("h3", "Amount", OcrBox(540, 95, 670, 125)),
+            OcrBlockData("r1c1", "Wheat 10kg", OcrBox(52, 155, 200, 185)),
+            OcrBlockData("r1c2", "1", OcrBox(325, 155, 360, 185)),
+            OcrBlockData("r1c3", "420", OcrBox(545, 155, 620, 185))
+        )
+        val page2 = listOf(
+            OcrBlockData("p2h1", "Item", OcrBox(50, 95, 160, 125)),
+            OcrBlockData("p2h2", "Qty", OcrBox(320, 95, 390, 125)),
+            OcrBlockData("p2h3", "Amount", OcrBox(540, 95, 670, 125)),
+            OcrBlockData("r2c1", "Sugar 2kg", OcrBox(48, 155, 220, 185)),
+            OcrBlockData("r2c2", "2", OcrBox(322, 155, 355, 185)),
+            OcrBlockData("r2c3", "96", OcrBox(542, 155, 615, 185))
+        )
+
+        val result = engine.analyzeMultiPage(listOf(page1, page2))
+        assertEquals(DocumentType.TABLE, result.documentType)
+        val table = result.table
+        assertNotNull(table)
+        assertEquals(2, table!!.rowCount)
+        assertEquals("Wheat 10kg", table.rows[0][0])
+        assertEquals("Sugar 2kg", table.rows[1][0])
+    }
 }

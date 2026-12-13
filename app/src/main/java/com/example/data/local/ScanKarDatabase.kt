@@ -18,7 +18,7 @@ import com.example.data.local.entity.PageEntity
         PageEntity::class,
         DocumentFtsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class ScanKarDatabase : RoomDatabase() {
@@ -32,7 +32,7 @@ abstract class ScanKarDatabase : RoomDatabase() {
             CREATE TRIGGER IF NOT EXISTS trg_documents_after_delete_fts
             AFTER DELETE ON documents
             BEGIN
-                DELETE FROM document_fts WHERE documentId = OLD.id;
+                DELETE FROM document_fts WHERE rowid = OLD.id;
             END
         """
 
@@ -44,6 +44,7 @@ abstract class ScanKarDatabase : RoomDatabase() {
 
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
+                db.execSQL("DROP TRIGGER IF EXISTS trg_documents_after_delete_fts")
                 db.execSQL(SQL_CREATE_FTS_DELETE_TRIGGER)
             }
         }
@@ -71,8 +72,40 @@ abstract class ScanKarDatabase : RoomDatabase() {
 
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Clean any orphaned FTS entries whose parent document was already deleted
                 db.execSQL("DELETE FROM document_fts WHERE documentId NOT IN (SELECT id FROM documents)")
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_documents_after_delete_fts
+                    AFTER DELETE ON documents
+                    BEGIN
+                        DELETE FROM document_fts WHERE documentId = OLD.id;
+                    END
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TRIGGER IF EXISTS trg_documents_after_delete_fts")
+                db.execSQL("DROP TABLE IF EXISTS document_fts")
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `document_fts` USING FTS4(`title` TEXT NOT NULL, `tags` TEXT NOT NULL, `ocrText` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO document_fts(rowid, title, tags, ocrText)
+                    SELECT
+                        d.id,
+                        d.title,
+                        CASE WHEN d.isLocked = 1 THEN '' ELSE d.tagsCsv END,
+                        CASE WHEN d.isLocked = 1 THEN '' ELSE COALESCE(
+                            (SELECT GROUP_CONCAT(p.extractedText, char(10)) FROM pages p WHERE p.documentId = d.id),
+                            ''
+                        ) END
+                    FROM documents d
+                    """.trimIndent()
+                )
                 db.execSQL(SQL_CREATE_FTS_DELETE_TRIGGER)
             }
         }

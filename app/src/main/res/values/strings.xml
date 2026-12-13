@@ -626,5 +626,91 @@
     <string name="viewer_doc_not_found_title">Document Not Found</string>
     <string name="viewer_doc_not_found_subtitle">This document may have been deleted or moved.</string>
     <string name="export_page_range_invalid">Enter a valid page range between 1 and %1$d</string>
+
+    <!-- v0.0.7 Security, Biometrics, PdfBox, Target-KB, Signatures & Encrypted Backup -->
+    <string name="biometric_use_pin">Use PIN</string>
+    <string name="pin_use_biometric">Unlock with Biometrics</string>
+    <string name="pin_biometric_subtitle">Verify your fingerprint or face to unlock ScanKaro</string>
+    <string name="pin_use_pin_instead">Use PIN Instead</string>
+    <string name="security_biometric_title">Biometric Unlock</string>
+    <string name="security_biometric_subtitle">Use fingerprint or face unlock alongside your 4-digit PIN</string>
+    <string name="security_grace_period_title">Auto-Lock Grace Period</string>
+    <string name="grace_period_immediate">Immediately</string>
+    <string name="grace_period_30s">After 30 seconds</string>
+    <string name="grace_period_1m">After 1 minute</string>
+    <string name="grace_period_5m">After 5 minutes</string>
+    <string name="settings_org_support_label">Organization support: %1$s</string>
+    <string name="file_access_status_scoped_storage">System Picker Only</string>
+    <string name="device_files_scoped_storage_hint">Android scoped storage hides third-party app folders. Tap Import to pick any PDF via the system file picker.</string>
+
+    <string name="more_encrypted_backup">Encrypted Offline Backup</string>
+    <string name="backup_sheet_description">Export all documents, folders, and OCR text into a single AES-256 encrypted .scankaro archive — 100% offline.</string>
+    <string name="backup_create_cta">Create Backup</string>
+    <string name="backup_restore_cta">Restore Backup</string>
+    <string name="backup_create_dialog_title">Encrypt Offline Backup</string>
+    <string name="backup_create_dialog_sub">Set a password (at least 6 characters). You will need this exact password to restore your backup later.</string>
+    <string name="backup_restore_dialog_title">Restore Encrypted Backup</string>
+    <string name="backup_restore_dialog_sub">Enter the password used when this .scankaro archive was created.</string>
+    <string name="backup_password_label">Backup password</string>
+    <string name="backup_confirm_password_label">Confirm password</string>
+    <string name="backup_created_msg">Encrypted backup saved: %1$s</string>
+    <string name="backup_restored_msg">Restored %1$d document(s) and %2$d folder(s)</string>
+    <string name="backup_wrong_password_msg">Incorrect backup password or corrupted archive</string>
+    <string name="backup_failed_msg">Could not complete encrypted backup operation</string>
+
+    <string name="compress_mode_quality">Quality Presets</string>
+    <string name="compress_mode_target_kb">Target Size (KB)</string>
+    <string name="compress_target_kb_desc">Automatically fit PDF under government portal upload limits (100 KB, 200 KB, 500 KB, 1 MB, or custom).</string>
+    <string name="compress_target_kb_input_label">Target size in KB</string>
+    <string name="compress_target_kb_input_hint">Enter between 30 KB and 25,000 KB</string>
+    <string name="compress_target_kb_cta">Compress to %1$d KB</string>
+    <string name="compress_target_done_msg">Compressed PDF saved (%1$s, under %2$d KB target)</string>
+    <string name="compress_target_best_effort_msg">Best-effort PDF saved (%1$s; closest to %2$d KB target)</string>
+    <string name="compress_target_kb_done_msg">Compressed PDF saved (%1$d KB for %2$d KB target)</string>
+
+    <string name="protect_pdf_dialog_title">Protect PDF</string>
+    <string name="protect_add_vault_lock">Add ScanKaro PIN Lock</string>
+    <string name="protect_remove_vault_lock">Remove ScanKaro PIN Lock</string>
+    <string name="protect_aes256_heading">AES-256 Password-Protected PDF</string>
+    <string name="protect_aes256_desc">Export a real encrypted PDF that asks for a password in any PDF viewer.</string>
+    <string name="protect_pdf_password_hint">Enter PDF password (min 4 chars)</string>
+    <string name="protect_pdf_confirm_hint">Confirm PDF password</string>
+    <string name="protect_pdf_encrypt_cta">Export Protected PDF</string>
+    <string name="export_pdf_password_title">Password-Protect PDF (AES-256)</string>
+    <string name="export_pdf_password_sub">Encrypt the exported PDF so viewers must enter a password</string>
+    <string name="protect_pdf_password_label">PDF Password</string>
+    <string name="protect_pdf_confirm_label">Confirm PDF Password</string>
+    <string name="protect_pdf_password_error">Passwords must match and be at least 4 characters</string>
+
+    <string name="tool_unlock_pdf">Unlock PDF</string>
+    <string name="unlock_pdf_dialog_desc">Enter the password for this encrypted PDF to save an unlocked copy in ScanKaro.</string>
+    <string name="unlock_pdf_password_label">PDF Password</string>
+    <string name="unlock_pdf_confirm_cta">Unlock PDF</string>
+    <string name="unlock_pdf_success_msg">PDF unlocked and saved to your library</string>
+    <string name="unlock_pdf_wrong_password">Incorrect PDF password</string>
+    <string name="unlock_pdf_not_encrypted">This PDF is not password-protected</string>
+
+    <string name="editor_mode_zoom">Zoom</string>
+    <string name="editor_mode_draw">Draw</string>
+    <string name="editor_reset_zoom">Reset</string>
+    <string name="editor_zoom_pan_hint">Pinch to zoom • Drag to pan</string>
+    <string name="editor_save_signature_cta">Save to Library</string>
+    <string name="editor_saved_signatures_title">Saved Signatures</string>
+    <string name="editor_signature_saved_msg">Signature saved to your library</string>
+    <string name="signature_saved_to_library_msg">Signature saved to your library</string>
+
+    <string name="scan_auto_edge_short">Auto-Scan</string>
+    <string name="scan_live_hint_low_light">Low light — turn on flash or move to brighter area</string>
+    <string name="scan_live_hint_hold_steady">Hold steady for crisp text</string>
+    <string name="scan_page_limit_reached">Page limit reached (%1$s pages max per scan)</string>
+    <string name="tool_gallery_import_disabled">Gallery import is disabled by organization policy</string>
+    <string name="gallery_import_disabled_msg">Gallery import is disabled by organization policy</string>
+
+    <string name="viewer_ocr_overwrite_title">Replace Edited Text?</string>
+    <string name="viewer_ocr_overwrite_msg">Re-running OCR will replace your unsaved edits on this page.</string>
+    <string name="viewer_smart_rename_action">Smart Rename from OCR</string>
+    <string name="viewer_smart_renamed">Renamed to %1$s</string>
+    <string name="viewer_smart_rename_no_ocr">Run OCR first to suggest a smart title</string>
 </resources>
+
 

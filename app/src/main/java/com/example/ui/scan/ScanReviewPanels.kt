@@ -209,6 +209,7 @@ fun ReviewFilterStudioPanel(
     onToggleAdjustSliders: () -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onContrastChange: (Float) -> Unit,
+    onAdjustmentFinished: () -> Unit = {},
     onResetAdjustments: () -> Unit,
     onToggleApplyToAll: () -> Unit,
     onConfirmFilter: () -> Unit
@@ -221,8 +222,12 @@ fun ReviewFilterStudioPanel(
             .background(ReviewToolbarSurface)
             .padding(top = 10.dp, bottom = 10.dp)
     ) {
-        // Collapsible fine-tune Brightness & Contrast sliders
-        AnimatedVisibility(visible = showAdjustSliders) {
+        val reducedMotion = com.example.ui.theme.ScanKaroTheme.reducedMotion
+        AnimatedVisibility(
+            visible = showAdjustSliders,
+            enter = if (reducedMotion) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+            exit = if (reducedMotion) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -269,6 +274,7 @@ fun ReviewFilterStudioPanel(
                     Slider(
                         value = brightness,
                         onValueChange = onBrightnessChange,
+                        onValueChangeFinished = onAdjustmentFinished,
                         valueRange = ScanReviewMath.MIN_BRIGHTNESS..ScanReviewMath.MAX_BRIGHTNESS,
                         colors = SliderDefaults.colors(
                             thumbColor = teal,
@@ -301,6 +307,7 @@ fun ReviewFilterStudioPanel(
                     Slider(
                         value = contrast,
                         onValueChange = onContrastChange,
+                        onValueChangeFinished = onAdjustmentFinished,
                         valueRange = ScanReviewMath.MIN_CONTRAST..ScanReviewMath.MAX_CONTRAST,
                         colors = SliderDefaults.colors(
                             thumbColor = teal,
