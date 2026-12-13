@@ -315,6 +315,9 @@ class StructureEngine @Inject constructor() {
 
     private fun isLikelyHeaderRow(firstRow: List<String>, remainingRows: List<List<String>>): Boolean {
         if (remainingRows.isEmpty()) return false
+        // OCR-01: A single-cell title row (only 1 non-blank cell across >= 2 columns)
+        // is a document/section title, not a multi-column table header.
+        if (firstRow.size >= 2 && firstRow.count { it.isNotBlank() } < 2) return false
         val firstRowLower = firstRow.map { it.lowercase() }
         val keywordMatches = firstRowLower.count { cell ->
             HEADER_KEYWORDS.any { kw -> cell.contains(kw) }

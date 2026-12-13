@@ -7,6 +7,7 @@ import android.net.Uri
 import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrBox
 import com.example.data.model.OcrLanguage
+import com.example.data.model.OcrWordData
 import com.example.scanner.ImageProcessor
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -91,6 +92,12 @@ class MlKitTextRecognizerAdapter(
                 val lineText = line.text.trim()
                 if (lineText.isNotEmpty()) {
                     val elements = line.elements
+                    val wordItems = elements.mapNotNull { el ->
+                        val b = el.boundingBox ?: return@mapNotNull null
+                        val t = el.text.trim()
+                        if (t.isEmpty()) return@mapNotNull null
+                        OcrWordData(t, OcrBox(b.left, b.top, b.right, b.bottom))
+                    }
                     val splitIntoCells = shouldSplitLineIntoCells(elements.mapNotNull { el ->
                         val b = el.boundingBox ?: return@mapNotNull null
                         el.text to b
@@ -100,12 +107,16 @@ class MlKitTextRecognizerAdapter(
                         splitIntoCells.forEach { (cellText, cellBox) ->
                             val clean = cellText.trim()
                             if (clean.isNotEmpty()) {
+                                val cellWords = wordItems.filter { w ->
+                                    w.box.centerX >= cellBox.left - 2 && w.box.centerX <= cellBox.right + 2
+                                }
                                 blocks.add(
                                     OcrBlockData(
                                         id = "b_${blockCounter++}",
                                         text = clean,
                                         box = cellBox,
-                                        confidence = if (emitConfidence) line.confidence else null
+                                        confidence = if (emitConfidence) line.confidence else null,
+                                        words = cellWords
                                     )
                                 )
                             }
@@ -117,7 +128,8 @@ class MlKitTextRecognizerAdapter(
                                 id = "b_${blockCounter++}",
                                 text = lineText,
                                 box = rect?.let { OcrBox(it.left, it.top, it.right, it.bottom) },
-                                confidence = if (emitConfidence) line.confidence else null
+                                confidence = if (emitConfidence) line.confidence else null,
+                                words = wordItems
                             )
                         )
                     }

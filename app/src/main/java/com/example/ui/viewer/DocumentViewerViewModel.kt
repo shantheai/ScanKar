@@ -12,6 +12,7 @@ import com.example.data.model.DocumentType
 import com.example.data.model.ExportFormat
 import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
 import com.example.data.repository.AppSettings
@@ -47,6 +48,13 @@ enum class StudioTab {
     TEXT
 }
 
+sealed interface ExportSheetStatus {
+    data object Idle : ExportSheetStatus
+    data object Exporting : ExportSheetStatus
+    data class Saved(val result: ExportFileResult) : ExportSheetStatus
+    data object Failed : ExportSheetStatus
+}
+
 data class DocumentViewerUiState(
     val documentDetails: DocumentWithDetails? = null,
     val folders: List<FolderEntity> = emptyList(),
@@ -57,6 +65,7 @@ data class DocumentViewerUiState(
     val isRunningOcr: Boolean = false,
     val isMutatingPage: Boolean = false,
     val isExporting: Boolean = false,
+    val exportSheetStatus: ExportSheetStatus = ExportSheetStatus.Idle,
     val ocrLanguage: OcrLanguage = OcrLanguage.AUTO,
     val editableTable: TableData? = null,
     val tableDirty: Boolean = false,
@@ -135,6 +144,7 @@ class DocumentViewerViewModel @Inject constructor(
     private val _isRunningOcr = MutableStateFlow(false)
     private val _isMutatingPage = MutableStateFlow(false)
     private val _isExporting = MutableStateFlow(false)
+    private val _exportSheetStatus = MutableStateFlow<ExportSheetStatus>(ExportSheetStatus.Idle)
     private val _selectedOcrLanguage = MutableStateFlow<OcrLanguage?>(null)
     private val _editableTable = MutableStateFlow<TableData?>(null)
     private val _tableDirty = MutableStateFlow(false)
@@ -213,10 +223,10 @@ class DocumentViewerViewModel @Inject constructor(
         _activeTab,
         _isRunningOcr,
         _isMutatingPage,
-        _isExporting,
+        combine(_isExporting, _exportSheetStatus) { exporting, status -> exporting to status },
         _selectedOcrLanguage
-    ) { tab, ocr, mutating, exporting, lang ->
-        BusyState(tab, ocr, mutating, exporting, lang)
+    ) { tab, ocr, mutating, (exporting, status), lang ->
+        BusyState(tab, ocr, mutating, exporting, status, lang)
     }
 
     private val tableEditorFlow = combine(
@@ -260,6 +270,7 @@ class DocumentViewerViewModel @Inject constructor(
             isRunningOcr = busy.isRunningOcr,
             isMutatingPage = busy.isMutatingPage,
             isExporting = busy.isExporting,
+            exportSheetStatus = busy.exportSheetStatus,
             ocrLanguage = resolvedLang,
             editableTable = tableState.table,
             tableDirty = tableState.dirty,
@@ -457,9 +468,9 @@ class DocumentViewerViewModel @Inject constructor(
         pushTableMutation(current.copy(rows = updated))
     }
 
-    fun addTableColumn() {
+    fun addTableColumn(columnPrefix: String = "Col") {
         val current = _editableTable.value?.normalized() ?: return
-        val newHeaders = current.headers + "Col ${current.columnCount + 1}"
+        val newHeaders = current.headers + "$columnPrefix ${current.columnCount + 1}"
         val newRows = current.rows.map { it + "" }
         pushTableMutation(current.copy(headers = newHeaders, rows = newRows))
     }
@@ -656,11 +667,16 @@ class DocumentViewerViewModel @Inject constructor(
         viewModelScope.launch {
             _isMutatingPage.value = true
             try {
-                val deletedEntireDoc = documentRepository.deletePage(documentId, pageId)
-                if (deletedEntireDoc) {
-                    _events.emit(ViewerEvent.DocumentDeleted)
-                } else {
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_DELETED))
+                when (documentRepository.deletePage(documentId, pageId)) {
+                    com.example.data.repository.DeletePageResult.DOCUMENT_DELETED -> {
+                        _events.emit(ViewerEvent.DocumentDeleted)
+                    }
+                    com.example.data.repository.DeletePageResult.PAGE_DELETED -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_DELETED))
+                    }
+                    com.example.data.repository.DeletePageResult.FAILED -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
+                    }
                 }
             } finally {
                 _isMutatingPage.value = false
@@ -755,16 +771,22 @@ class DocumentViewerViewModel @Inject constructor(
 
     // --- S5 Multi-Format Export & WhatsApp-first Share ---
 
+    fun resetExportSheetStatus() {
+        _exportSheetStatus.value = ExportSheetStatus.Idle
+    }
+
     fun exportDocument(
         fileNameBase: String,
         format: ExportFormat,
         searchablePdf: Boolean,
         pdfQuality: PdfQuality,
         pageRange: IntRange?,
-        pdfPassword: String? = null
+        pdfPassword: String? = null,
+        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode
     ) {
         viewModelScope.launch {
             _isExporting.value = true
+            _exportSheetStatus.value = ExportSheetStatus.Exporting
             try {
                 // Save pending table and text edits first so export always reflects latest user changes
                 flushPendingEdits()
@@ -775,7 +797,8 @@ class DocumentViewerViewModel @Inject constructor(
                         password = pdfPassword,
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
-                        pageRange = pageRange
+                        pageRange = pageRange,
+                        pdfPageSizeMode = pdfPageSizeMode
                     )
                 } else {
                     documentRepository.exportDocument(
@@ -784,15 +807,19 @@ class DocumentViewerViewModel @Inject constructor(
                         format = format,
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
-                        pageRange = pageRange
+                        pageRange = pageRange,
+                        pdfPageSizeMode = pdfPageSizeMode
                     )
                 }
                 if (result != null) {
+                    _exportSheetStatus.value = ExportSheetStatus.Saved(result)
                     _events.emit(ViewerEvent.ExportSaved(result))
                 } else {
+                    _exportSheetStatus.value = ExportSheetStatus.Failed
                     _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
                 }
             } catch (e: CancellationException) {
+                _exportSheetStatus.value = ExportSheetStatus.Idle
                 throw e
             } finally {
                 _isExporting.value = false
@@ -807,10 +834,12 @@ class DocumentViewerViewModel @Inject constructor(
         pdfQuality: PdfQuality,
         pageRange: IntRange?,
         preferWhatsApp: Boolean,
-        pdfPassword: String? = null
+        pdfPassword: String? = null,
+        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode
     ) {
         viewModelScope.launch {
             _isExporting.value = true
+            _exportSheetStatus.value = ExportSheetStatus.Exporting
             try {
                 // Save pending table and text edits first so shared file always reflects latest user changes
                 flushPendingEdits()
@@ -821,7 +850,8 @@ class DocumentViewerViewModel @Inject constructor(
                         password = pdfPassword,
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
-                        pageRange = pageRange
+                        pageRange = pageRange,
+                        pdfPageSizeMode = pdfPageSizeMode
                     )
                 } else {
                     documentRepository.exportDocument(
@@ -830,15 +860,19 @@ class DocumentViewerViewModel @Inject constructor(
                         format = format,
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
-                        pageRange = pageRange
+                        pageRange = pageRange,
+                        pdfPageSizeMode = pdfPageSizeMode
                     )
                 }
                 if (result != null) {
+                    _exportSheetStatus.value = ExportSheetStatus.Idle
                     _events.emit(ViewerEvent.QuickShareReady(result, preferWhatsApp))
                 } else {
+                    _exportSheetStatus.value = ExportSheetStatus.Failed
                     _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SHARE_FAILED))
                 }
             } catch (e: CancellationException) {
+                _exportSheetStatus.value = ExportSheetStatus.Idle
                 throw e
             } finally {
                 _isExporting.value = false
@@ -851,6 +885,7 @@ class DocumentViewerViewModel @Inject constructor(
         val isRunningOcr: Boolean,
         val isMutatingPage: Boolean,
         val isExporting: Boolean,
+        val exportSheetStatus: ExportSheetStatus,
         val selectedOcrLang: OcrLanguage?
     )
 

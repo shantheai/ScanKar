@@ -62,6 +62,11 @@ class ImageProcessor @Inject constructor() {
             reqWidth = MAX_EDIT_DIMENSION_PX,
             reqHeight = MAX_EDIT_DIMENSION_PX,
             preferredConfig = Bitmap.Config.ARGB_8888
+        ) ?: decodeSampledBitmap(
+            file = imageFile,
+            reqWidth = FALLBACK_EDIT_DIMENSION_PX,
+            reqHeight = FALLBACK_EDIT_DIMENSION_PX,
+            preferredConfig = Bitmap.Config.ARGB_8888
         ) ?: return false
         val matrix = Matrix().apply { postRotate(degrees) }
         val rotated = try {
@@ -132,13 +137,15 @@ class ImageProcessor @Inject constructor() {
             }
             oriented
         } catch (_: OutOfMemoryError) {
-            decoded
+            decoded.recycle()
+            null
         }
     }
 
     companion object {
         const val DEFAULT_THUMBNAIL_MAX_PX = 360
-        const val MAX_EDIT_DIMENSION_PX = 2400
+        const val MAX_EDIT_DIMENSION_PX = 4096
+        const val FALLBACK_EDIT_DIMENSION_PX = 2400
         const val THUMBNAIL_JPEG_QUALITY = 80
         const val PAGE_JPEG_QUALITY = 92
 

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
@@ -20,11 +21,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppThemeMode
+import com.example.data.repository.DocumentRepository
+import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.AppLockSessionManager
+import com.example.ui.navigation.LaunchIntentParser
+import com.example.ui.navigation.PendingLaunchAction
 import com.example.ui.navigation.ScanKarNavGraph
 import com.example.ui.theme.ScanKaroTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -36,10 +42,21 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var appLockSessionManager: AppLockSessionManager
 
+    @Inject
+    lateinit var documentRepository: DocumentRepository
+
+    @Inject
+    lateinit var documentToolsRepository: DocumentToolsRepository
+
+    private val pendingLaunchAction = MutableStateFlow<PendingLaunchAction?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // V7-MED-02: Default FLAG_SECURE ON immediately on cold start before DataStore resolves
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (savedInstanceState == null) {
+            pendingLaunchAction.value = LaunchIntentParser.parse(intent)
+        }
         enableEdgeToEdge()
         setContent {
             val loadedSettings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
@@ -47,6 +64,7 @@ class MainActivity : AppCompatActivity() {
             )
             val isViewingLockedDoc by appLockSessionManager.isViewingLockedDocument
                 .collectAsStateWithLifecycle()
+            val launchAction by pendingLaunchAction.collectAsStateWithLifecycle()
 
             val shouldSecureWindow = loadedSettings == null ||
                 loadedSettings?.appLockEnabled == true ||
@@ -101,10 +119,33 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     ScanKarNavGraph(
                         appSettings = settings,
-                        appLockSessionManager = appLockSessionManager
+                        appLockSessionManager = appLockSessionManager,
+                        pendingLaunchAction = launchAction,
+                        onConsumeLaunchAction = { pendingLaunchAction.value = null },
+                        onImportSharedImages = { uris, ocrLanguage ->
+                            documentRepository.importScanResult(
+                                pageUris = uris,
+                                pdfUri = null,
+                                defaultOcrLanguage = ocrLanguage
+                            )
+                        },
+                        onImportSharedPdf = { uri, ocrLanguage ->
+                            documentToolsRepository.importPdfDocument(
+                                pdfUri = uri,
+                                defaultOcrLanguage = ocrLanguage
+                            )
+                        }
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        LaunchIntentParser.parse(intent)?.let { action ->
+            pendingLaunchAction.value = action
         }
     }
 }

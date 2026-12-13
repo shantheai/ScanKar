@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutId="scan_document"
+        android:shortcutLongLabel="@string/shortcut_scan_doc_long"
+        android:shortcutShortLabel="@string/shortcut_scan_doc_short">
+        <intent
+            android:action="in.scankaro.app.action.QUICK_SCAN"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="in.scankaro.app" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_id"
+        android:shortcutId="scan_id_card"
+        android:shortcutLongLabel="@string/shortcut_scan_id_long"
+        android:shortcutShortLabel="@string/shortcut_scan_id_short">
+        <intent
+            android:action="in.scankaro.app.action.SCAN_ID"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="in.scankaro.app" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_pdf"
+        android:shortcutId="import_to_pdf"
+        android:shortcutLongLabel="@string/shortcut_import_pdf_long"
+        android:shortcutShortLabel="@string/shortcut_import_pdf_short">
+        <intent
+            android:action="in.scankaro.app.action.IMPORT_TO_PDF"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="in.scankaro.app" />
+    </shortcut>
+
+</shortcuts>

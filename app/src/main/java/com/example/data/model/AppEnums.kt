@@ -87,13 +87,23 @@ enum class ExportFormat {
     TXT
 }
 
-enum class PdfQuality(val storageKey: String, val jpegQuality: Int, val scaleFactor: Float) {
-    STANDARD(storageKey = "standard", jpegQuality = 78, scaleFactor = 1.0f),
-    HIGH(storageKey = "high", jpegQuality = 92, scaleFactor = 1.35f);
+enum class PdfQuality(val storageKey: String, val maxRenderPx: Int) {
+    STANDARD(storageKey = "standard", maxRenderPx = 2000),
+    HIGH(storageKey = "high", maxRenderPx = 2480);
 
     companion object {
         fun fromKey(key: String?): PdfQuality =
             entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class PdfPageSizeMode(val storageKey: String) {
+    FIT_IMAGE("fit_image"),
+    A4("a4");
+
+    companion object {
+        fun fromKey(key: String?): PdfPageSizeMode =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: FIT_IMAGE
     }
 }
 

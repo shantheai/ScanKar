@@ -130,8 +130,8 @@ class PageEditEngine @Inject constructor(
         if (valid.isEmpty()) return false
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
-        var maxX = Float.MIN_VALUE
-        var maxY = Float.MIN_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
         valid.forEach { s ->
             s.points.forEach { (x, y) ->
                 if (x < minX) minX = x

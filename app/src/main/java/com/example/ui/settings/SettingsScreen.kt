@@ -58,6 +58,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -125,6 +127,10 @@ fun SettingsTabContent(
                     context.getString(R.string.backup_wrong_password_msg)
                 SettingsEvent.BackupFailed ->
                     context.getString(R.string.backup_failed_msg)
+                is SettingsEvent.PinRemovalBlockedByLockedDocs ->
+                    context.getString(R.string.security_remove_pin_blocked_msg, event.lockedCount)
+                SettingsEvent.PinRemoved ->
+                    context.getString(R.string.security_pin_removed)
             }
             scope.launch { snackbarHostState.showSnackbar(msg) }
         }
@@ -408,11 +414,13 @@ fun SettingsTabContent(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                    val pageLimitSliderCd = stringResource(R.string.a11y_page_limit_slider)
                     Slider(
                         value = uiState.settings.scanPageLimit.toFloat(),
                         onValueChange = { viewModel.setScanPageLimit(it.roundToInt()) },
                         valueRange = AppSettings.MIN_PAGE_LIMIT.toFloat()..AppSettings.MAX_PAGE_LIMIT.toFloat(),
-                        steps = AppSettings.MAX_PAGE_LIMIT - AppSettings.MIN_PAGE_LIMIT - 1
+                        steps = AppSettings.MAX_PAGE_LIMIT - AppSettings.MIN_PAGE_LIMIT - 1,
+                        modifier = Modifier.semantics { contentDescription = pageLimitSliderCd }
                     )
                 }
 

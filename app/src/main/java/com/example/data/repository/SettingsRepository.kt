@@ -18,6 +18,7 @@ import com.example.data.model.AppLockGracePeriod
 import com.example.data.model.AppThemeMode
 import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.model.ScannerCleanupMode
 import com.example.data.security.CryptoResult
@@ -62,6 +63,7 @@ data class AppSettings(
     val pinLockoutBootCount: Int = -1,
     val pinLockoutDurationMs: Long = 0L,
     val defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
+    val defaultPdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
     val defaultSearchablePdf: Boolean = true,
     val filesViewMode: FilesViewMode = FilesViewMode.LIST
 ) {
@@ -115,6 +117,7 @@ class SettingsRepository @Inject constructor(
         val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val LOCKOUT_STATE_ENC = stringPreferencesKey("lockout_state_enc")
         val DEFAULT_PDF_QUALITY = stringPreferencesKey("default_pdf_quality")
+        val DEFAULT_PDF_PAGE_SIZE_MODE = stringPreferencesKey("default_pdf_page_size_mode")
         val DEFAULT_SEARCHABLE_PDF = booleanPreferencesKey("default_searchable_pdf")
         val FILES_VIEW_MODE = stringPreferencesKey("files_view_mode")
     }
@@ -219,6 +222,7 @@ class SettingsRepository @Inject constructor(
                 pinLockoutBootCount = lockout.lockoutBootCount,
                 pinLockoutDurationMs = lockout.lockoutDurationMs.coerceAtLeast(0L),
                 defaultPdfQuality = PdfQuality.fromKey(prefs[Keys.DEFAULT_PDF_QUALITY]),
+                defaultPdfPageSizeMode = PdfPageSizeMode.fromKey(prefs[Keys.DEFAULT_PDF_PAGE_SIZE_MODE]),
                 defaultSearchablePdf = prefs[Keys.DEFAULT_SEARCHABLE_PDF] ?: true,
                 filesViewMode = FilesViewMode.fromKey(prefs[Keys.FILES_VIEW_MODE])
             )
@@ -255,6 +259,10 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setDefaultPdfQuality(quality: PdfQuality) {
         context.scanKaroDataStore.edit { it[Keys.DEFAULT_PDF_QUALITY] = quality.storageKey }
+    }
+
+    suspend fun setDefaultPdfPageSizeMode(mode: PdfPageSizeMode) {
+        context.scanKaroDataStore.edit { it[Keys.DEFAULT_PDF_PAGE_SIZE_MODE] = mode.storageKey }
     }
 
     suspend fun setDefaultSearchablePdf(searchable: Boolean) {

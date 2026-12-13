@@ -55,9 +55,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.example.R
 import com.example.data.model.ExportFormat
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
+import com.example.scanner.ExportFileResult
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import com.example.ui.theme.fontFamilyForText
@@ -71,15 +81,20 @@ fun ExportBottomSheet(
     organizationMode: Boolean,
     defaultSearchablePdf: Boolean = true,
     defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
+    defaultPdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
     isExporting: Boolean,
+    exportStatus: ExportSheetStatus = ExportSheetStatus.Idle,
     onDismiss: () -> Unit,
+    onOpenExported: (ExportFileResult) -> Unit = {},
+    onShareExported: (ExportFileResult) -> Unit = {},
     onExport: (
         fileName: String,
         format: ExportFormat,
         searchablePdf: Boolean,
         quality: PdfQuality,
         pageRange: IntRange?,
-        pdfPassword: String?
+        pdfPassword: String?,
+        pdfPageSizeMode: PdfPageSizeMode
     ) -> Unit,
     onShare: (
         fileName: String,
@@ -88,7 +103,8 @@ fun ExportBottomSheet(
         quality: PdfQuality,
         pageRange: IntRange?,
         preferWhatsApp: Boolean,
-        pdfPassword: String?
+        pdfPassword: String?,
+        pdfPageSizeMode: PdfPageSizeMode
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -97,6 +113,7 @@ fun ExportBottomSheet(
     var fileName by remember(suggestedFileName) { mutableStateOf(suggestedFileName) }
     var searchablePdf by remember(defaultSearchablePdf) { mutableStateOf(defaultSearchablePdf) }
     var pdfQuality by remember(defaultPdfQuality) { mutableStateOf(defaultPdfQuality) }
+    var pdfPageSizeMode by remember(defaultPdfPageSizeMode) { mutableStateOf(defaultPdfPageSizeMode) }
     var showPdfOptions by remember { mutableStateOf(false) }
     var protectWithPassword by remember { mutableStateOf(false) }
     var pdfPassword by remember { mutableStateOf("") }
@@ -126,7 +143,7 @@ fun ExportBottomSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isExporting) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
@@ -142,6 +159,135 @@ fun ExportBottomSheet(
                 text = stringResource(R.string.export_sheet_title),
                 style = MaterialTheme.typography.titleLarge
             )
+
+            // UX-07: Inline export progress & completion feedback directly inside the sheet
+            when (val status = exportStatus) {
+                ExportSheetStatus.Exporting -> {
+                    val progressLabel = stringResource(R.string.export_in_progress)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = progressLabel
+                                liveRegion = LiveRegionMode.Polite
+                            }
+                            .testTag("export_inline_progress")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(ScanKaroSpacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = progressLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                is ExportSheetStatus.Saved -> {
+                    val savedText = stringResource(R.string.export_saved_toast, status.result.fileName)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = extended.successContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = savedText
+                                liveRegion = LiveRegionMode.Polite
+                            }
+                            .testTag("export_inline_saved")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(ScanKaroSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = extended.onSuccessContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = savedText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = extended.onSuccessContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)) {
+                                OutlinedButton(
+                                    onClick = { onOpenExported(status.result) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_open))
+                                }
+                                OutlinedButton(
+                                    onClick = { onShareExported(status.result) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Share, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_share))
+                                }
+                                TextButton(onClick = onDismiss) {
+                                    Text(stringResource(R.string.action_done))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ExportSheetStatus.Failed -> {
+                    val failText = stringResource(R.string.export_failed_toast)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = failText
+                                liveRegion = LiveRegionMode.Polite
+                            }
+                            .testTag("export_inline_failed")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(ScanKaroSpacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = failText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
+                ExportSheetStatus.Idle -> Unit
+            }
 
             // Always-visible Hindi-safe label above filename input
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -167,8 +313,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -187,8 +332,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode)
                     },
                     enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
@@ -204,8 +348,7 @@ fun ExportBottomSheet(
             } else {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode)
                     },
                     enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
@@ -283,6 +426,29 @@ fun ExportBottomSheet(
                                 selected = pdfQuality == PdfQuality.HIGH,
                                 onClick = { pdfQuality = PdfQuality.HIGH },
                                 label = { Text(stringResource(R.string.export_quality_high)) }
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.export_page_size_label),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            FilterChip(
+                                selected = pdfPageSizeMode == PdfPageSizeMode.FIT_IMAGE,
+                                onClick = { pdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE },
+                                label = { Text(stringResource(R.string.export_page_size_fit)) },
+                                modifier = Modifier.testTag("export_page_size_fit_chip")
+                            )
+                            FilterChip(
+                                selected = pdfPageSizeMode == PdfPageSizeMode.A4,
+                                onClick = { pdfPageSizeMode = PdfPageSizeMode.A4 },
+                                label = { Text(stringResource(R.string.export_page_size_a4)) },
+                                modifier = Modifier.testTag("export_page_size_a4_chip")
                             )
                         }
 
@@ -418,8 +584,7 @@ fun ExportBottomSheet(
             if (!(organizationMode && hasTable)) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
                     },
                     enabled = !isExporting && hasTable && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -446,8 +611,7 @@ fun ExportBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null, null)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -462,8 +626,7 @@ fun ExportBottomSheet(
                 }
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null, null)
-                        onDismiss()
+                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -504,9 +667,9 @@ fun ExportBottomSheet(
                             pdfQuality,
                             shareRange,
                             true,
-                            sharePassword
+                            sharePassword,
+                            pdfPageSizeMode
                         )
-                        onDismiss()
                     },
                     enabled = shareEnabled,
                     colors = ButtonDefaults.buttonColors(
@@ -533,9 +696,9 @@ fun ExportBottomSheet(
                             pdfQuality,
                             shareRange,
                             false,
-                            sharePassword
+                            sharePassword,
+                            pdfPageSizeMode
                         )
-                        onDismiss()
                     },
                     enabled = shareEnabled,
                     shape = MaterialTheme.shapes.small,

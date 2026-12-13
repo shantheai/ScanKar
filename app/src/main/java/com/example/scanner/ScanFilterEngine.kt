@@ -351,7 +351,7 @@ class ScanFilterEngine @Inject constructor() {
         filter: ScanPageFilter,
         brightness: Float,
         contrast: Float,
-        maxEdgePx: Int = 2400
+        maxEdgePx: Int = DEFAULT_BAKE_MAX_EDGE_PX
     ): Boolean = bakePageToFile(
         originalFile = originalFile,
         outputFile = outputFile,
@@ -371,7 +371,7 @@ class ScanFilterEngine @Inject constructor() {
         filter: ScanPageFilter,
         brightness: Float,
         contrast: Float,
-        maxEdgePx: Int = 2400
+        maxEdgePx: Int = DEFAULT_BAKE_MAX_EDGE_PX
     ): Boolean = withContext(Dispatchers.Default) {
         val rendered = renderPreviewBitmap(
             originalFile = originalFile,
@@ -404,7 +404,7 @@ class ScanFilterEngine @Inject constructor() {
     fun warpPerspectiveQuad(
         source: Bitmap,
         quad: NormalizedQuad,
-        maxEdgePx: Int = 2400
+        maxEdgePx: Int = DEFAULT_BAKE_MAX_EDGE_PX
     ): Bitmap? {
         val q = quad.clamped()
         if (q.isFullFrame() || !q.isValidConvex()) {
@@ -642,10 +642,13 @@ class ScanFilterEngine @Inject constructor() {
         val m10 = colorMatrixValues[10]; val m11 = colorMatrixValues[11]; val m12 = colorMatrixValues[12]; val m14 = colorMatrixValues[14]
         try {
             tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
-            val tinyPixels = IntArray(bgW * bgH)
-            tiny.getPixels(tinyPixels, 0, bgW, 0, 0, bgW, bgH)
+            val rawTiny = IntArray(bgW * bgH)
+            tiny.getPixels(rawTiny, 0, bgW, 0, 0, bgW, bgH)
             tiny.recycle()
             tiny = null
+            // Exclude dark ink strokes and page borders from the illumination estimate
+            // via 2-pass morphological dilation (local channel max) + 3x3 smoothing.
+            val tinyPixels = inpaintBackgroundIlluminationGrid(rawTiny, bgW, bgH)
 
             val bandMaxH = min(STRIP_HEIGHT, h)
             val srcStrip = IntArray(w * bandMaxH)
@@ -747,37 +750,247 @@ class ScanFilterEngine @Inject constructor() {
     }
 
     /**
-     * Strip-based crisp B&W thresholding or ink-saving Eco pass with cooperative cancellation.
+     * Morphological closing + smoothing on the tiny background grid so dark ink and borders
+     * do not pull down the estimated local paper illumination.
      */
-    private suspend fun applyMonochromeDocumentPassStriped(bitmap: Bitmap, isEco: Boolean) {
+    private fun inpaintBackgroundIlluminationGrid(
+        pixels: IntArray,
+        w: Int,
+        h: Int
+    ): IntArray {
+        var current = pixels.copyOf()
+        val scratch = IntArray(w * h)
+        // Two 3x3 channel-wise max passes fill ink strokes and thin dark borders with paper tone.
+        repeat(2) {
+            for (y in 0 until h) {
+                val yMin = max(0, y - 1)
+                val yMax = min(h - 1, y + 1)
+                for (x in 0 until w) {
+                    val xMin = max(0, x - 1)
+                    val xMax = min(w - 1, x + 1)
+                    var maxR = 0
+                    var maxG = 0
+                    var maxB = 0
+                    for (ny in yMin..yMax) {
+                        val rowOff = ny * w
+                        for (nx in xMin..xMax) {
+                            val c = current[rowOff + nx]
+                            val r = (c shr 16) and 0xFF
+                            val g = (c shr 8) and 0xFF
+                            val b = c and 0xFF
+                            if (r > maxR) maxR = r
+                            if (g > maxG) maxG = g
+                            if (b > maxB) maxB = b
+                        }
+                    }
+                    scratch[y * w + x] = (0xFF shl 24) or (maxR shl 16) or (maxG shl 8) or maxB
+                }
+            }
+            System.arraycopy(scratch, 0, current, 0, current.size)
+        }
+        // Smooth illumination transitions with a 3x3 box filter to prevent halo ringing.
+        for (y in 0 until h) {
+            val yMin = max(0, y - 1)
+            val yMax = min(h - 1, y + 1)
+            for (x in 0 until w) {
+                val xMin = max(0, x - 1)
+                val xMax = min(w - 1, x + 1)
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                var count = 0
+                for (ny in yMin..yMax) {
+                    val rowOff = ny * w
+                    for (nx in xMin..xMax) {
+                        val c = current[rowOff + nx]
+                        sumR += (c shr 16) and 0xFF
+                        sumG += (c shr 8) and 0xFF
+                        sumB += c and 0xFF
+                        count++
+                    }
+                }
+                val avgR = (sumR / count).coerceIn(0, 255)
+                val avgG = (sumG / count).coerceIn(0, 255)
+                val avgB = (sumB / count).coerceIn(0, 255)
+                scratch[y * w + x] = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
+            }
+        }
+        return scratch
+    }
+
+    /**
+     * OCR-02: Sauvola integral-image local adaptive binarization for B&W and Eco modes with
+     * automatic global fallback on uniform/blank pages so unevenly lit scans stay crisp without
+     * turning shadows into solid black blobs.
+     */
+    internal suspend fun applyMonochromeDocumentPassStriped(bitmap: Bitmap, isEco: Boolean) {
         val w = bitmap.width
         val h = bitmap.height
+        if (w <= 0 || h <= 0) return
+
+        // Build a memory-bounded luma grid (capped at ADAPTIVE_GRID_MAX_PX) for O(1) integral-image stats.
+        val longest = max(w, h)
+        val gridScale = if (longest > ADAPTIVE_GRID_MAX_PX) {
+            ADAPTIVE_GRID_MAX_PX.toFloat() / longest.toFloat()
+        } else {
+            1f
+        }
+        val gw = (w * gridScale).roundToInt().coerceAtLeast(1)
+        val gh = (h * gridScale).roundToInt().coerceAtLeast(1)
+
+        val smallBmp = if (gw == w && gh == h) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, gw, gh, true)
+        }
+        val gridPixels = IntArray(gw * gh)
+        try {
+            smallBmp.getPixels(gridPixels, 0, gw, 0, 0, gw, gh)
+        } finally {
+            if (smallBmp !== bitmap && !smallBmp.isRecycled) {
+                smallBmp.recycle()
+            }
+        }
+
+        // Compute 2D integral images for luma and luma^2 (1-based padding for branchless lookups).
+        val stride = gw + 1
+        val integralSum = LongArray(stride * (gh + 1))
+        val integralSq = LongArray(stride * (gh + 1))
+        var globalSum = 0L
+        var globalSq = 0L
+
+        for (y in 0 until gh) {
+            currentCoroutineContext().ensureActive()
+            var rowSum = 0L
+            var rowSq = 0L
+            val srcOff = y * gw
+            val dstOff = (y + 1) * stride
+            val prevOff = y * stride
+            for (x in 0 until gw) {
+                val p = gridPixels[srcOff + x]
+                val luma = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+                rowSum += luma
+                rowSq += luma.toLong() * luma.toLong()
+                integralSum[dstOff + x + 1] = integralSum[prevOff + x + 1] + rowSum
+                integralSq[dstOff + x + 1] = integralSq[prevOff + x + 1] + rowSq
+            }
+            globalSum += rowSum
+            globalSq += rowSq
+        }
+
+        val totalGridPixels = (gw.toLong() * gh.toLong()).coerceAtLeast(1L)
+        val globalMean = globalSum.toDouble() / totalGridPixels
+        val globalVar = (globalSq.toDouble() / totalGridPixels - globalMean * globalMean).coerceAtLeast(0.0)
+        val globalStd = kotlin.math.sqrt(globalVar)
+        val useGlobalFallback = globalStd < UNIFORM_PAGE_STD_THRESHOLD
+
+        // Precompute local Sauvola threshold surface on the compact (gw x gh) grid.
+        val thresholdGrid = FloatArray(gw * gh)
+        val windowRadius = max(8, min(gw, gh) / 16)
+        val kSauvola = if (isEco) 0.24 else 0.20
+        val dynamicRangeR = 128.0
+
+        if (!useGlobalFallback) {
+            for (y in 0 until gh) {
+                if ((y and 31) == 0) currentCoroutineContext().ensureActive()
+                val y0 = max(0, y - windowRadius)
+                val y1 = min(gh - 1, y + windowRadius)
+                val topRow = y0 * stride
+                val botRow = (y1 + 1) * stride
+                val outRow = y * gw
+                for (x in 0 until gw) {
+                    val x0 = max(0, x - windowRadius)
+                    val x1 = min(gw - 1, x + windowRadius)
+                    val area = ((x1 - x0 + 1) * (y1 - y0 + 1)).toDouble()
+                    val sum = (integralSum[botRow + x1 + 1] - integralSum[topRow + x1 + 1] -
+                        integralSum[botRow + x0] + integralSum[topRow + x0]).toDouble()
+                    val sq = (integralSq[botRow + x1 + 1] - integralSq[topRow + x1 + 1] -
+                        integralSq[botRow + x0] + integralSq[topRow + x0]).toDouble()
+                    val mean = sum / area
+                    val variance = (sq / area - mean * mean).coerceAtLeast(0.0)
+                    val stdDev = kotlin.math.sqrt(variance)
+                    // Sauvola formula: T = mean * (1 + k * (stdDev / R - 1))
+                    // Clamp slightly below mean in low-contrast paper regions so clean paper stays white.
+                    val sauvola = mean * (1.0 + kSauvola * (stdDev / dynamicRangeR - 1.0))
+                    val safeCeiling = mean - 4.0
+                    thresholdGrid[outRow + x] = min(sauvola, safeCeiling).coerceIn(28.0, 232.0).toFloat()
+                }
+            }
+        }
+
         val bandMaxH = min(STRIP_HEIGHT, h)
         val strip = IntArray(w * bandMaxH)
+        val darkFloor = if (isEco) 64 else 12
+        val halfTransition = if (isEco) 18f else 14f
+        val scaleX = if (w > 1) (gw - 1).toFloat() / (w - 1).toFloat() else 0f
+        val scaleY = if (h > 1) (gh - 1).toFloat() / (h - 1).toFloat() else 0f
+
+        val x0Arr = IntArray(w)
+        val x1Arr = IntArray(w)
+        val fxArr = FloatArray(w)
+        for (x in 0 until w) {
+            val gx = x * scaleX
+            val x0 = gx.toInt().coerceIn(0, gw - 1)
+            x0Arr[x] = x0
+            x1Arr[x] = min(x0 + 1, gw - 1)
+            fxArr[x] = gx - x0
+        }
 
         var y = 0
         while (y < h) {
             currentCoroutineContext().ensureActive()
             val stripH = min(STRIP_HEIGHT, h - y)
-            val count = w * stripH
             bitmap.getPixels(strip, 0, w, 0, y, w, stripH)
-            for (i in 0 until count) {
-                val p = strip[i]
-                val luma = (p shr 16) and 0xFF
-                val mapped = if (isEco) {
-                    when {
-                        luma > 165 -> 255
-                        luma < 52 -> 64
-                        else -> (((luma - 52) * 191) / 113 + 64).coerceIn(64, 255)
+            for (row in 0 until stripH) {
+                val gy = (y + row) * scaleY
+                val y0 = gy.toInt().coerceIn(0, gh - 1)
+                val y1 = min(y0 + 1, gh - 1)
+                val fy = gy - y0
+                val invFy = 1f - fy
+                val rowOff0 = y0 * gw
+                val rowOff1 = y1 * gw
+                val stripRowOff = row * w
+
+                for (x in 0 until w) {
+                    val idx = stripRowOff + x
+                    val p = strip[idx]
+                    val luma = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+                    val mapped = if (useGlobalFallback) {
+                        if (isEco) {
+                            when {
+                                luma > 165 -> 255
+                                luma < 52 -> 64
+                                else -> (((luma - 52) * 191) / 113 + 64).coerceIn(64, 255)
+                            }
+                        } else {
+                            when {
+                                luma > 175 -> 255
+                                luma < 72 -> 12
+                                else -> (((luma - 72) * 243) / 103 + 12).coerceIn(12, 255)
+                            }
+                        }
+                    } else {
+                        val x0 = x0Arr[x]
+                        val x1 = x1Arr[x]
+                        val fx = fxArr[x]
+                        val invFx = 1f - fx
+                        val localT = thresholdGrid[rowOff0 + x0] * invFx * invFy +
+                            thresholdGrid[rowOff0 + x1] * fx * invFy +
+                            thresholdGrid[rowOff1 + x0] * invFx * fy +
+                            thresholdGrid[rowOff1 + x1] * fx * fy
+                        val lowCut = localT - halfTransition
+                        val highCut = localT + halfTransition
+                        when {
+                            luma >= highCut -> 255
+                            luma <= lowCut -> darkFloor
+                            else -> {
+                                val t = ((luma - lowCut) / (highCut - lowCut)).coerceIn(0f, 1f)
+                                (darkFloor + t * (255 - darkFloor)).roundToInt().coerceIn(darkFloor, 255)
+                            }
+                        }
                     }
-                } else {
-                    when {
-                        luma > 175 -> 255
-                        luma < 72 -> 12
-                        else -> (((luma - 72) * 243) / 103 + 12).coerceIn(12, 255)
-                    }
+                    strip[idx] = (0xFF shl 24) or (mapped shl 16) or (mapped shl 8) or mapped
                 }
-                strip[i] = (0xFF shl 24) or (mapped shl 16) or (mapped shl 8) or mapped
             }
             bitmap.setPixels(strip, 0, w, 0, y, w, stripH)
             y += stripH
@@ -786,5 +999,8 @@ class ScanFilterEngine @Inject constructor() {
 
     companion object {
         private const val STRIP_HEIGHT = 64
+        const val DEFAULT_BAKE_MAX_EDGE_PX = 4096
+        private const val ADAPTIVE_GRID_MAX_PX = 512
+        private const val UNIFORM_PAGE_STD_THRESHOLD = 10.0
     }
 }

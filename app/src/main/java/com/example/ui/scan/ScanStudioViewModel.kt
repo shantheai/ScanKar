@@ -177,6 +177,9 @@ class ScanStudioViewModel @Inject constructor(
     private val _isProcessing = MutableStateFlow(false)
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
+    private val _saveProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val saveProgress: StateFlow<Pair<Int, Int>?> = _saveProgress.asStateFlow()
+
     private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
     val barcodeResults: StateFlow<List<BarcodeDetection>?> = _barcodeResults.asStateFlow()
 
@@ -589,6 +592,7 @@ class ScanStudioViewModel @Inject constructor(
             try {
                 val bakeDir = File(context.cacheDir, "scan_studio_baked").apply { mkdirs() }
                 pages.forEachIndexed { idx, page ->
+                    _saveProgress.value = (idx + 1) to pages.size
                     val outFile = File(bakeDir, "baked_${idx + 1}_${System.currentTimeMillis()}.jpg")
                     val ok = filterEngine.bakePageToFile(
                         originalFile = page.originalFile,
@@ -651,6 +655,7 @@ class ScanStudioViewModel @Inject constructor(
                         runCatching { file.delete() }
                     }
                 }
+                _saveProgress.value = null
                 _isProcessing.value = false
             }
         }

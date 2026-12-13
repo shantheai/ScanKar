@@ -1,7 +1,17 @@
 package com.example.ui.navigation
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,9 +21,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -21,6 +37,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.R
+import com.example.data.model.OcrLanguage
 import com.example.data.model.ScanStudioMode
 import com.example.data.repository.AppSettings
 import com.example.data.security.AppLockSessionManager
@@ -60,6 +77,10 @@ data class ScanStudioRoute(
 fun ScanKarNavGraph(
     appSettings: AppSettings,
     appLockSessionManager: AppLockSessionManager,
+    pendingLaunchAction: PendingLaunchAction? = null,
+    onConsumeLaunchAction: () -> Unit = {},
+    onImportSharedImages: suspend (List<Uri>, OcrLanguage) -> Long? = { _, _ -> null },
+    onImportSharedPdf: suspend (Uri, OcrLanguage) -> Long? = { _, _ -> null },
     navController: NavHostController = rememberNavController()
 ) {
     val context = LocalContext.current
@@ -68,6 +89,7 @@ fun ScanKarNavGraph(
     var appLockError by remember { mutableStateOf<String?>(null) }
     var lockoutSeconds by remember { mutableLongStateOf(0L) }
     var isVerifyingPin by remember { mutableStateOf(false) }
+    var isImportingShared by remember { mutableStateOf(false) }
     // V7-MED-09: Persist across configuration changes (rotation) so BiometricPrompt never re-fires spuriously
     var biometricAttemptedForLock by rememberSaveable { mutableStateOf(false) }
 
@@ -132,6 +154,74 @@ fun ScanKarNavGraph(
             } else if (biometricAvailable && remaining == 0L && !biometricAttemptedForLock) {
                 biometricAttemptedForLock = true
                 launchBiometric()
+            }
+        }
+    }
+
+    // Consume external launch actions (widget, launcher shortcuts, share target, scankaro:// deep link)
+    // ONLY once onboarding is done and App Lock is unlocked.
+    LaunchedEffect(pendingLaunchAction, requiresAppLock, appSettings.hasCompletedOnboarding) {
+        val action = pendingLaunchAction ?: return@LaunchedEffect
+        if (requiresAppLock || !appSettings.hasCompletedOnboarding) return@LaunchedEffect
+        onConsumeLaunchAction()
+        when (action) {
+            PendingLaunchAction.QuickScan -> {
+                navController.navigate(ScanStudioRoute(ScanStudioMode.SINGLE.name)) {
+                    launchSingleTop = true
+                }
+            }
+            PendingLaunchAction.ScanIdCard -> {
+                navController.navigate(ScanStudioRoute(ScanStudioMode.ID_CARDS.name)) {
+                    launchSingleTop = true
+                }
+            }
+            PendingLaunchAction.ImportToPdf -> {
+                navController.navigate(PdfToolsRoute) {
+                    launchSingleTop = true
+                }
+            }
+            is PendingLaunchAction.OpenDocument -> {
+                navController.navigate(DocumentViewerRoute(action.documentId)) {
+                    launchSingleTop = true
+                }
+            }
+            is PendingLaunchAction.SharedImages -> {
+                isImportingShared = true
+                try {
+                    val docId = onImportSharedImages(action.uris, appSettings.defaultOcrLanguage)
+                    if (docId != null) {
+                        navController.navigate(DocumentViewerRoute(docId)) {
+                            launchSingleTop = true
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.share_import_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } finally {
+                    isImportingShared = false
+                }
+            }
+            is PendingLaunchAction.SharedPdf -> {
+                isImportingShared = true
+                try {
+                    val docId = onImportSharedPdf(action.uri, appSettings.defaultOcrLanguage)
+                    if (docId != null) {
+                        navController.navigate(DocumentViewerRoute(docId)) {
+                            launchSingleTop = true
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.share_import_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } finally {
+                    isImportingShared = false
+                }
             }
         }
     }
@@ -257,6 +347,39 @@ fun ScanKarNavGraph(
                     MoreSettingsScreen(
                         onNavigateBack = { navController.popBackStack() }
                     )
+                }
+            }
+
+            if (isImportingShared) {
+                val importingText = stringResource(R.string.share_importing_progress)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp, vertical = 20.dp)
+                                .semantics {
+                                    contentDescription = importingText
+                                    liveRegion = LiveRegionMode.Polite
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = importingText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         }

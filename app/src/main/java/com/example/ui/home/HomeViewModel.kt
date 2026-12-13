@@ -3,6 +3,7 @@ package com.example.ui.home
 import android.net.Uri
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.FolderEntity
@@ -85,6 +86,7 @@ enum class HomeMessageKey {
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
     private val settingsRepository: SettingsRepository,
     val scannerManager: DocumentScannerManager,
@@ -93,12 +95,20 @@ class HomeViewModel @Inject constructor(
     private val barcodeScannerEngine: BarcodeScannerEngine
 ) : ViewModel() {
 
-    private val _homeSearchQuery = MutableStateFlow("")
-    private val _searchQuery = MutableStateFlow("")
-    private val _selectedFolderId = MutableStateFlow<Long?>(null)
-    private val _activeFilter = MutableStateFlow(LibraryFilter.ALL)
-    private val _sortOrder = MutableStateFlow(LibrarySort.RECENT)
-    private val _selectedIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val _homeSearchQuery = MutableStateFlow(savedStateHandle.get<String>(KEY_HOME_SEARCH).orEmpty())
+    private val _searchQuery = MutableStateFlow(savedStateHandle.get<String>(KEY_FILES_SEARCH).orEmpty())
+    private val _selectedFolderId = MutableStateFlow<Long?>(savedStateHandle.get<Long>(KEY_FOLDER_ID)?.takeIf { it >= 0L })
+    private val _activeFilter = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_FILTER)?.let { runCatching { LibraryFilter.valueOf(it) }.getOrNull() }
+            ?: LibraryFilter.ALL
+    )
+    private val _sortOrder = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_SORT)?.let { runCatching { LibrarySort.valueOf(it) }.getOrNull() }
+            ?: LibrarySort.RECENT
+    )
+    private val _selectedIds = MutableStateFlow<Set<Long>>(
+        savedStateHandle.get<LongArray>(KEY_SELECTED_IDS)?.toSet() ?: emptySet()
+    )
     private val _pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
     private val _isImportingScan = MutableStateFlow(false)
     private val _isScanningBarcode = MutableStateFlow(false)
@@ -225,24 +235,38 @@ class HomeViewModel @Inject constructor(
     fun hasSufficientRamForScanner(): Boolean = scannerManager.hasSufficientRamForScanner()
 
     fun onHomeSearchQueryChange(query: String) {
-        _homeSearchQuery.value = query
+        if (_homeSearchQuery.value != query) {
+            _homeSearchQuery.value = query
+            savedStateHandle[KEY_HOME_SEARCH] = query
+            clearSelection()
+        }
     }
 
     fun onSearchQueryChange(query: String) {
-        _searchQuery.value = query
+        if (_searchQuery.value != query) {
+            _searchQuery.value = query
+            savedStateHandle[KEY_FILES_SEARCH] = query
+            clearSelection()
+        }
     }
 
     fun onSelectFolder(folderId: Long?) {
         _selectedFolderId.value = folderId
+        savedStateHandle[KEY_FOLDER_ID] = folderId ?: -1L
         clearSelection()
     }
 
     fun onSelectFilter(filter: LibraryFilter) {
-        _activeFilter.value = filter
+        if (_activeFilter.value != filter) {
+            _activeFilter.value = filter
+            savedStateHandle[KEY_FILTER] = filter.name
+            clearSelection()
+        }
     }
 
     fun onSelectSort(sort: LibrarySort) {
         _sortOrder.value = sort
+        savedStateHandle[KEY_SORT] = sort.name
     }
 
     fun toggleLightDarkTheme() {
@@ -286,13 +310,28 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    private fun updateSelection(next: Set<Long>) {
+        _selectedIds.value = next
+        savedStateHandle[KEY_SELECTED_IDS] = next.toLongArray()
+    }
+
     fun toggleSelection(documentId: Long) {
         val current = _selectedIds.value
-        _selectedIds.value = if (documentId in current) current - documentId else current + documentId
+        updateSelection(if (documentId in current) current - documentId else current + documentId)
+    }
+
+    fun toggleSelectAll(visibleIds: List<Long>) {
+        if (visibleIds.isEmpty()) {
+            clearSelection()
+            return
+        }
+        val visibleSet = visibleIds.toSet()
+        val allAlreadySelected = visibleSet.all { it in _selectedIds.value }
+        updateSelection(if (allAlreadySelected) emptySet() else visibleSet)
     }
 
     fun clearSelection() {
-        _selectedIds.value = emptySet()
+        updateSelection(emptySet())
     }
 
     fun createFolder(name: String) {
@@ -506,5 +545,11 @@ class HomeViewModel @Inject constructor(
 
     companion object {
         private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val KEY_HOME_SEARCH = "home_search"
+        private const val KEY_FILES_SEARCH = "files_search"
+        private const val KEY_FOLDER_ID = "selected_folder_id"
+        private const val KEY_FILTER = "active_filter"
+        private const val KEY_SORT = "sort_order"
+        private const val KEY_SELECTED_IDS = "selected_doc_ids"
     }
 }

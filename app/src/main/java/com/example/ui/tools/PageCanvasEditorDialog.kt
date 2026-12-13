@@ -82,6 +82,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -193,6 +195,7 @@ fun PageCanvasEditorDialog(
     val defaultWatermark = stringResource(R.string.editor_watermark_default)
     var watermarkText by remember(defaultWatermark) { mutableStateOf(defaultWatermark) }
     var watermarkOpacity by remember { mutableFloatStateOf(0.30f) }
+    var watermarkAngle by remember { mutableFloatStateOf(-32f) }
     var watermarkTiled by remember { mutableStateOf(true) }
     var watermarkAllPages by remember { mutableStateOf(true) }
 
@@ -370,7 +373,7 @@ fun PageCanvasEditorDialog(
                                         onSaveWatermark(
                                             watermarkText.trim(),
                                             watermarkOpacity,
-                                            -32f,
+                                            watermarkAngle,
                                             watermarkTiled,
                                             watermarkAllPages,
                                             activePage.id
@@ -651,7 +654,7 @@ fun PageCanvasEditorDialog(
                                                                 fontSize = 16.sp,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = Color(0xFF3C4858).copy(alpha = watermarkOpacity),
-                                                                modifier = Modifier.graphicsLayer { rotationZ = -32f }
+                                                                modifier = Modifier.graphicsLayer { rotationZ = watermarkAngle }
                                                             )
                                                         }
                                                     }
@@ -663,7 +666,7 @@ fun PageCanvasEditorDialog(
                                                 fontSize = 24.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = Color(0xFF3C4858).copy(alpha = watermarkOpacity),
-                                                modifier = Modifier.graphicsLayer { rotationZ = -32f }
+                                                modifier = Modifier.graphicsLayer { rotationZ = watermarkAngle }
                                             )
                                         }
                                     }
@@ -867,12 +870,13 @@ fun PageCanvasEditorDialog(
                                     label = { Text(stringResource(R.string.editor_watermark_text_hint)) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                val opacityCd = stringResource(R.string.editor_opacity_label)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.editor_opacity_label),
+                                        text = opacityCd,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = ext.textMuted,
                                         modifier = Modifier.width(72.dp)
@@ -881,7 +885,30 @@ fun PageCanvasEditorDialog(
                                         value = watermarkOpacity,
                                         onValueChange = { watermarkOpacity = it },
                                         valueRange = 0.12f..0.70f,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = opacityCd }
+                                    )
+                                }
+                                val angleCd = stringResource(R.string.watermark_angle_label)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "$angleCd (${watermarkAngle.roundToInt()}°)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ext.textMuted,
+                                        modifier = Modifier.width(96.dp)
+                                    )
+                                    Slider(
+                                        value = watermarkAngle,
+                                        onValueChange = { watermarkAngle = it },
+                                        valueRange = -90f..90f,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = angleCd }
+                                            .testTag("watermark_angle_slider")
                                     )
                                 }
                                 Row(

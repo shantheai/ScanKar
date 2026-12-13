@@ -79,14 +79,14 @@ class PdfImageExporter @Inject constructor(
         val validFiles = pageFiles.filter { it.exists() && it.length() > 0L }
         if (validFiles.isEmpty()) return null
 
-        val targetWidth = LONG_IMAGE_WIDTH_PX
-        val pageHeights = mutableListOf<Int>()
-        validFiles.forEach { file ->
+        val dimensions = validFiles.map { file ->
             val (w, h) = imageProcessor.readImageDimensions(file)
-            val safeW = w.coerceAtLeast(1)
-            val safeH = h.coerceAtLeast(1)
-            val scaledH = ((safeH.toLong() * targetWidth) / safeW).toInt().coerceAtLeast(120)
-            pageHeights.add(scaledH)
+            w.coerceAtLeast(1) to h.coerceAtLeast(1)
+        }
+        val maxPageWidth = dimensions.maxOf { it.first }
+        val targetWidth = maxPageWidth.coerceIn(MIN_LONG_IMAGE_WIDTH_PX, MAX_LONG_IMAGE_WIDTH_PX)
+        val pageHeights = dimensions.map { (safeW, safeH) ->
+            ((safeH.toLong() * targetWidth) / safeW).toInt().coerceAtLeast(120)
         }
 
         val gapPx = 16
@@ -100,11 +100,8 @@ class PdfImageExporter @Inject constructor(
         val finalWidth = (targetWidth * scaleDown).roundToInt().coerceAtLeast(320)
         val finalGap = if (gapCount > 0) (gapPx * scaleDown).roundToInt().coerceAtLeast(2) else 0
         val availableForPages = (MAX_LONG_IMAGE_HEIGHT_PX - finalGap * gapCount).coerceAtLeast(validFiles.size)
-        val rawHeightsSum = pageHeights.sum().coerceAtLeast(1).toDouble()
         val finalHeights = if (scaleDown < 1f) {
-            pageHeights.map { h ->
-                ((h.toDouble() / rawHeightsSum) * availableForPages).toInt().coerceAtLeast(1)
-            }
+            allocateScaledHeights(pageHeights, availableForPages)
         } else {
             pageHeights
         }
@@ -211,7 +208,34 @@ class PdfImageExporter @Inject constructor(
     }
 
     companion object {
-        private const val LONG_IMAGE_WIDTH_PX = 1080
+        private const val MIN_LONG_IMAGE_WIDTH_PX = 720
+        private const val MAX_LONG_IMAGE_WIDTH_PX = 2160
         private const val MAX_LONG_IMAGE_HEIGHT_PX = 12000
+
+        /**
+         * Allocates proportional heights summing exactly to [availableTotalHeight] so rounding
+         * drift never crops the final stitched page.
+         */
+        internal fun allocateScaledHeights(
+            pageHeights: List<Int>,
+            availableTotalHeight: Int
+        ): List<Int> {
+            if (pageHeights.isEmpty()) return emptyList()
+            val safeBudget = availableTotalHeight.coerceAtLeast(pageHeights.size)
+            val rawSum = pageHeights.sum().coerceAtLeast(1).toDouble()
+            val result = MutableList(pageHeights.size) { 1 }
+            var used = 0
+            for (i in 0 until pageHeights.lastIndex) {
+                val remainingPages = pageHeights.size - i - 1
+                val maxAllowed = (safeBudget - used - remainingPages).coerceAtLeast(1)
+                val allocated = ((pageHeights[i].toDouble() / rawSum) * safeBudget)
+                    .roundToInt()
+                    .coerceIn(1, maxAllowed)
+                result[i] = allocated
+                used += allocated
+            }
+            result[pageHeights.lastIndex] = (safeBudget - used).coerceAtLeast(1)
+            return result
+        }
     }
 }

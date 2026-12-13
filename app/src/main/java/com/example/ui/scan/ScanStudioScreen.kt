@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -91,10 +92,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -146,8 +153,12 @@ fun ScanStudioScreen(
     val retakePageIndex by viewModel.retakePageIndex.collectAsStateWithLifecycle()
     val preferredReviewIndex by viewModel.preferredReviewIndex.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+    val saveProgress by viewModel.saveProgress.collectAsStateWithLifecycle()
     val barcodeResults by viewModel.barcodeResults.collectAsStateWithLifecycle()
     val appendTargetId by viewModel.appendToDocumentId.collectAsStateWithLifecycle()
+    val haptic = LocalHapticFeedback.current
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val hasActiveSession = reviewPages.isNotEmpty() || idCardFrontFile != null
     var liveLightingHint by remember { mutableStateOf<String?>(null) }
     var liveDetectedQuad by remember { mutableStateOf<NormalizedQuad?>(null) }
     var liveStabilityProgress by remember { mutableFloatStateOf(0f) }
@@ -294,9 +305,19 @@ fun ScanStudioScreen(
         viewModel.cancelRetake()
     }
 
+    BackHandler(
+        enabled = stage == ScanStudioStage.CAMERA &&
+            retakePageIndex == null &&
+            !showAllFeatures &&
+            hasActiveSession
+    ) {
+        showDiscardConfirm = true
+    }
+
     fun triggerShutterCapture() {
         val capture = imageCaptureRef.value ?: return
         if (isTakingPhoto || isProcessing) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         // Snapshot capture configuration at shutter tap so mode switches can't race capture callbacks
         val capturedMode = activeMode
         val capturedSubType = idCardSubType
@@ -359,6 +380,7 @@ fun ScanStudioScreen(
             initialPageIndex = preferredReviewIndex,
             documentTitle = documentTitle,
             isSaving = isProcessing,
+            saveProgress = saveProgress,
             filterEngine = viewModel.filterEngine,
             snackbarHostState = snackbarHostState,
             isAppendMode = appendTargetId != null,
@@ -409,6 +431,8 @@ fun ScanStudioScreen(
                         onClick = {
                             if (retakePageIndex != null) {
                                 viewModel.cancelRetake()
+                            } else if (hasActiveSession) {
+                                showDiscardConfirm = true
                             } else {
                                 viewModel.clearSession()
                                 onNavigateBack()
@@ -665,6 +689,29 @@ fun ScanStudioScreen(
                             autoCaptureEnabled = autoCaptureEnabled
                         )
 
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Black.copy(alpha = 0.56f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 12.dp, top = 12.dp)
+                                .testTag("scan_cleanup_mode_badge")
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (appSettings.scannerCleanupMode == ScannerCleanupMode.FULL) {
+                                        R.string.studio_cleanup_full_badge
+                                    } else {
+                                        R.string.studio_cleanup_basic_badge
+                                    }
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+
                         if (appendTargetId != null && retakePageIndex == null) {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
@@ -752,13 +799,20 @@ fun ScanStudioScreen(
                     }
 
                     if (isProcessing || isTakingPhoto) {
+                        val workingCd = stringResource(R.string.a11y_working)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(Color.Black.copy(alpha = 0.45f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics {
+                                    contentDescription = workingCd
+                                    liveRegion = LiveRegionMode.Polite
+                                }
+                            )
                         }
                     }
                 }
@@ -779,7 +833,12 @@ fun ScanStudioScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !isTakingPhoto && !isProcessing) { activeMode = mode }
+                                    .clickable(enabled = !isTakingPhoto && !isProcessing) {
+                                        if (activeMode != mode) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeMode = mode
+                                        }
+                                    }
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                                     .testTag("scan_mode_tab_${mode.name.lowercase()}")
                             ) {
@@ -998,6 +1057,34 @@ fun ScanStudioScreen(
                 )
             }
         }
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.studio_discard_title)) },
+            text = { Text(stringResource(R.string.studio_discard_msg)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardConfirm = false
+                        viewModel.clearSession()
+                        onNavigateBack()
+                    },
+                    modifier = Modifier.testTag("studio_discard_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.studio_discard_confirm),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     barcodeResults?.let { detections ->

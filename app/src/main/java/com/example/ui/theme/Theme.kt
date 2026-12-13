@@ -14,8 +14,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import com.example.data.model.AppThemeMode
 
 @Immutable
@@ -215,13 +217,20 @@ fun ScanKaroTheme(
         isLowRam || animScale == 0f
     }
 
+    val configuration = LocalConfiguration.current
+    val isHindiLocale = remember(configuration) {
+        val locale = ConfigurationCompat.getLocales(configuration)[0]
+        locale?.language.equals("hi", ignoreCase = true)
+    }
+    val typography = if (isHindiLocale) ScanKaroDevanagariTypography else ScanKaroTypography
+
     CompositionLocalProvider(
         LocalScanKaroColors provides extendedColors,
         LocalReducedMotion provides reducedMotion,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = ScanKaroTypography,
+            typography = typography,
             shapes = ScanKaroShapes,
             content = content,
         )

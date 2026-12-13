@@ -426,7 +426,7 @@
     <string name="more_security">सुरक्षा</string>
     <string name="more_free_up_space">जगह खाली करें</string>
     <string name="more_appearance_language">रूप और भाषा</string>
-    <string name="more_permission_manager">अनुमति प्रबंधक</string>
+    <string name="more_permission_manager">अनुमतियाँ (सिस्टम सेटिंग्स)</string>
     <string name="export_searchable_pdf_subtitle">निर्यातित PDF में खोजने योग्य OCR टेक्स्ट शामिल करें</string>
     <string name="settings_ocr_language_title">डिफ़ॉल्ट OCR भाषा</string>
     <string name="settings_theme_title">थीम</string>
@@ -733,6 +733,51 @@
     <string name="editor_discard_message">इस दस्तावेज़ में बिना सहेजे स्ट्रोक हैं। सहेजे बिना बाहर निकलें?</string>
     <string name="editor_stamp_discard_message">सहेजे गए हस्ताक्षर लगाने से आपके बिना सहेजे स्ट्रोक हट जाएंगे। जारी रखें?</string>
     <string name="editor_discard_confirm">त्यागें</string>
+
+    <!-- v0.0.9 Audit Sprints 0, 1 & 2 (Trust, Quality, UX, Widget & Shortcuts) -->
+    <string name="action_ok">ठीक है</string>
+    <string name="action_select_all">सभी चुनें</string>
+    <string name="action_deselect_all">चयन हटाएँ</string>
+    <string name="security_remove_pin_blocked_title">लॉक किए गए दस्तावेज़ मौजूद हैं</string>
+    <string name="security_remove_pin_blocked_msg">ऐप पिन हटाने से पहले सभी %1$d लॉक किए गए दस्तावेज़ अनलॉक करें ताकि उनकी सुरक्षा बनी रहे।</string>
+    <string name="export_page_size_label">PDF पेज आकार</string>
+    <string name="export_page_size_fit">स्कैन के अनुसार फ़िट</string>
+    <string name="export_page_size_a4">मानक A4</string>
+    <string name="export_in_progress">दस्तावेज़ एक्सपोर्ट हो रहा है…</string>
+    <string name="export_failed_toast">एक्सपोर्ट विफल रहा। कृपया पुनः प्रयास करें।</string>
+    <string name="widget_label">ScanKaro त्वरित स्कैन</string>
+    <string name="widget_description">ScanKaro के साथ ऑफ़लाइन दस्तावेज़ स्कैन करने का एक-टैप शॉर्टकट।</string>
+    <string name="widget_quick_scan_subtitle">100% ऑफ़लाइन स्कैनर</string>
+    <string name="widget_scan_button">अभी स्कैन करें</string>
+    <string name="shortcut_scan_doc_short">स्कैन करें</string>
+    <string name="shortcut_scan_doc_long">दस्तावेज़ स्कैन करें</string>
+    <string name="shortcut_scan_id_short">ID स्कैन</string>
+    <string name="shortcut_scan_id_long">ID कार्ड स्कैन करें</string>
+    <string name="shortcut_import_pdf_short">PDF आयात</string>
+    <string name="shortcut_import_pdf_long">चित्र या PDF आयात करें</string>
+    <string name="share_importing_progress">साझा फ़ाइलें आयात हो रही हैं…</string>
+    <string name="share_import_failed">साझा की गई फ़ाइल आयात नहीं हो सकी।</string>
+    <string name="a11y_working">प्रक्रिया जारी है, कृपया प्रतीक्षा करें</string>
+    <string name="a11y_selected">चयनित</string>
+    <string name="a11y_not_selected">चयनित नहीं</string>
+    <string name="a11y_brightness_slider">चमक समायोजन</string>
+    <string name="a11y_contrast_slider">कंट्रास्ट समायोजन</string>
+    <string name="a11y_page_limit_slider">प्रति स्कैन सत्र अधिकतम पेज</string>
+    <string name="viewer_scroll_vertical">लगातार स्क्रॉल</string>
+    <string name="viewer_scroll_paged">पेज दृश्य</string>
+    <string name="table_default_col_prefix">कॉलम</string>
+    <string name="studio_discard_title">स्कैन किए गए पेज त्यागें?</string>
+    <string name="studio_discard_msg">इस स्कैन सत्र में बिना सहेजे पेज हैं। अभी बंद करने पर वे हट जाएंगे।</string>
+    <string name="studio_discard_confirm">त्यागें</string>
+    <string name="studio_saving_page_progress">पेज %1$d / %2$d सहेजा जा रहा है…</string>
+    <string name="review_delete_page_confirm_title">पेज हटाएँ?</string>
+    <string name="review_delete_page_confirm_msg">क्या इस स्कैन सत्र से पेज %1$d हटाएँ?</string>
+    <string name="text_delete_block_confirm_title">टेक्स्ट ब्लॉक हटाएँ?</string>
+    <string name="text_delete_block_confirm_msg">यह टेक्स्ट ब्लॉक पेज से हटा दिया जाएगा।</string>
+    <string name="watermark_angle_label">कोण</string>
+    <string name="tool_extracted_suffix">(निकाला गया)</string>
+    <string name="studio_cleanup_full_badge">पूर्ण क्लीनअप</string>
+    <string name="studio_cleanup_basic_badge">बेसिक क्लीनअप</string>
 </resources>
 
 

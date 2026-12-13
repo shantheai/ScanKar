@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,8 +39,12 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +76,7 @@ fun TextEditorPane(
     val context = LocalContext.current
     val copiedToast = stringResource(R.string.toast_copied)
     val shareTitle = stringResource(R.string.action_share)
+    var pendingDeleteBlockId by remember { mutableStateOf<String?>(null) }
 
     val combinedText = remember(blocks) {
         blocks.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
@@ -294,7 +300,7 @@ fun TextEditorPane(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            IconButton(onClick = { onDeleteBlock(block.id) }) {
+                            IconButton(onClick = { pendingDeleteBlockId = block.id }) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = stringResource(R.string.action_delete),
@@ -307,5 +313,32 @@ fun TextEditorPane(
                 }
             }
         }
+    }
+
+    pendingDeleteBlockId?.let { blockId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBlockId = null },
+            title = { Text(stringResource(R.string.text_delete_block_confirm_title)) },
+            text = { Text(stringResource(R.string.text_delete_block_confirm_msg)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteBlockId = null
+                        onDeleteBlock(blockId)
+                    },
+                    modifier = Modifier.testTag("text_delete_block_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBlockId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

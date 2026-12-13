@@ -15,6 +15,12 @@ data class OcrBox(
     val centerY: Float get() = (top + bottom) / 2f
 }
 
+@Serializable
+data class OcrWordData(
+    val text: String,
+    val box: OcrBox
+)
+
 /**
  * Represents one OCR text element/line with real bounding box coordinates.
  * [confidence] is populated only when ML Kit returns a genuine score (Latin);
@@ -26,7 +32,8 @@ data class OcrBlockData(
     val text: String,
     val box: OcrBox? = null,
     val confidence: Float? = null,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val words: List<OcrWordData> = emptyList()
 )
 
 @Serializable

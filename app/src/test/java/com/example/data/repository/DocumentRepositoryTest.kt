@@ -183,13 +183,16 @@ class DocumentRepositoryTest {
         assertTrue(afterReorder.document.pdfDirty)
         assertNull(afterReorder.document.pdfPath)
 
-        val deletedEntireDoc = repository.deletePage(docId, afterReorder.orderedPages.first().id)
-        assertEquals(false, deletedEntireDoc)
+        val firstDelete = repository.deletePage(docId, afterReorder.orderedPages.first().id)
+        assertEquals(DeletePageResult.PAGE_DELETED, firstDelete)
         val afterDelete = repository.observeDocument(docId).first()!!
         assertEquals(1, afterDelete.document.pageCount)
 
-        val deletedAll = repository.deletePage(docId, afterDelete.orderedPages.first().id)
-        assertEquals(true, deletedAll)
+        val missingDelete = repository.deletePage(docId, 999999L)
+        assertEquals(DeletePageResult.FAILED, missingDelete)
+
+        val lastDelete = repository.deletePage(docId, afterDelete.orderedPages.first().id)
+        assertEquals(DeletePageResult.DOCUMENT_DELETED, lastDelete)
         assertNull(repository.observeDocument(docId).first())
 
         tempDir.deleteRecursively()
@@ -201,7 +204,9 @@ class DocumentRepositoryTest {
             title = "Private Bank Statement",
             pageImagePaths = listOf("/tmp/bank.jpg")
         )
+        assertEquals(0, repository.getLockedDocumentCount())
         repository.setDocumentLocked(docId, true)
+        assertEquals(1, repository.getLockedDocumentCount())
 
         // Fail-closed: rename and delete must refuse while locked and not unlocked in session
         assertFalse(repository.renameDocument(docId, "Tampered Name"))
@@ -213,6 +218,27 @@ class DocumentRepositoryTest {
         appLockSessionManager.markDocumentUnlocked(docId)
         assertTrue(repository.renameDocument(docId, "Verified Statement"))
         assertEquals("Verified Statement", repository.observeDocument(docId).first()?.document?.title)
+    }
+
+    @Test
+    fun `PDF-05 saving edited OCR text marks cached PDF dirty`() = runTest {
+        val tempDir = File(context.cacheDir, "ocr_dirty_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        val p1 = File(tempDir, "p1.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val pdf = File(tempDir, "doc.pdf").apply { writeBytes(byteArrayOf(9, 9)) }
+
+        val docId = repository.createDocumentFromLocalFiles(
+            title = "Receipt",
+            pageImagePaths = listOf(p1.absolutePath),
+            pdfPath = pdf.absolutePath
+        )
+        val pageId = repository.observeDocument(docId).first()!!.orderedPages.first().id
+        repository.savePageOcrText(docId, pageId, "Updated OCR total 420")
+
+        val afterEdit = repository.observeDocument(docId).first()!!
+        assertTrue(afterEdit.document.pdfDirty)
+        assertNull(afterEdit.document.pdfPath)
+
+        tempDir.deleteRecursively()
     }
 
     @Test

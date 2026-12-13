@@ -43,17 +43,22 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +74,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,16 +88,15 @@ import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.FilesViewMode
 import com.example.data.model.LibraryFilter
 import com.example.data.model.LibrarySort
+import com.example.ui.common.formatRelativeDocumentTime
 import com.example.ui.common.localizedName
 import com.example.ui.home.CompactSearchPill
 import com.example.ui.home.HomeUiState
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryTabContent(
     uiState: HomeUiState,
@@ -103,7 +111,9 @@ fun LibraryTabContent(
     onRequestCreateFolder: () -> Unit,
     onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
+    onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
+    onSwipeDeleteDocument: (DocumentWithDetails) -> Unit,
     onRequestRenameSelected: () -> Unit,
     onRequestShareSelected: () -> Unit,
     onRequestMoveSelected: () -> Unit,
@@ -113,6 +123,8 @@ fun LibraryTabContent(
     onToggleLockSelected: () -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val allVisibleSelected = uiState.documents.isNotEmpty() &&
+        uiState.documents.all { it.document.id in uiState.selectedDocumentIds }
     var showFolderMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -145,6 +157,8 @@ fun LibraryTabContent(
             if (uiState.isSelectionMode) {
                 FilesSelectionBar(
                     selectedCount = uiState.selectedDocumentIds.size,
+                    allSelected = allVisibleSelected,
+                    onToggleSelectAll = onToggleSelectAll,
                     onClear = onClearSelection,
                     onRename = onRequestRenameSelected,
                     onShare = onRequestShareSelected,
@@ -434,20 +448,17 @@ fun LibraryTabContent(
                     }
 
                     IconButton(
-                        onClick = {
-                            if (uiState.isSelectionMode) {
-                                onClearSelection()
-                            } else {
-                                uiState.documents.firstOrNull()?.let { onToggleSelect(it.document.id) }
-                            }
-                        },
+                        onClick = onToggleSelectAll,
+                        enabled = uiState.documents.isNotEmpty() || uiState.isSelectionMode,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("files_multiselect_toggle")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CheckBox,
-                            contentDescription = stringResource(R.string.cd_multiselect_toggle),
+                            imageVector = if (allVisibleSelected) Icons.Default.CheckBox else Icons.Default.SelectAll,
+                            contentDescription = stringResource(
+                                if (allVisibleSelected) R.string.action_deselect_all else R.string.action_select_all
+                            ),
                             tint = if (uiState.isSelectionMode) MaterialTheme.colorScheme.primary else ext.textMuted
                         )
                     }
@@ -524,15 +535,47 @@ fun LibraryTabContent(
                 key = { item -> "file_row_${item.document.id}" }
             ) { item ->
                 val isSelected = item.document.id in uiState.selectedDocumentIds
-                FileListCard(
-                    item = item,
-                    isSelected = isSelected,
-                    onClick = {
-                        if (uiState.isSelectionMode) onToggleSelect(item.document.id)
-                        else onOpenDocument(item)
-                    },
-                    onToggleSelect = { onToggleSelect(item.document.id) }
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart && !uiState.isSelectionMode) {
+                            onSwipeDeleteDocument(item)
+                            !item.document.isLocked
+                        } else {
+                            false
+                        }
+                    }
                 )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    enableDismissFromEndToStart = !uiState.isSelectionMode,
+                    backgroundContent = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                ) {
+                    FileListCard(
+                        item = item,
+                        isSelected = isSelected,
+                        onClick = {
+                            if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                            else onOpenDocument(item)
+                        },
+                        onToggleSelect = { onToggleSelect(item.document.id) }
+                    )
+                }
             }
         }
     }
@@ -590,6 +633,8 @@ private fun FilesQuickActionCard(
 @Composable
 internal fun FilesSelectionBar(
     selectedCount: Int,
+    allSelected: Boolean = false,
+    onToggleSelectAll: (() -> Unit)? = null,
     onClear: () -> Unit,
     onRename: () -> Unit = {},
     onShare: () -> Unit = {},
@@ -636,6 +681,22 @@ internal fun FilesSelectionBar(
                     color = contentTint,
                     modifier = Modifier.weight(1f)
                 )
+                if (onToggleSelectAll != null) {
+                    IconButton(
+                        onClick = onToggleSelectAll,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_sel_all")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SelectAll,
+                            contentDescription = stringResource(
+                                if (allSelected) R.string.action_deselect_all else R.string.action_select_all
+                            ),
+                            tint = contentTint
+                        )
+                    }
+                }
             }
 
             Row(
@@ -723,7 +784,7 @@ private fun SelectionActionChip(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(22.dp)
         )
@@ -750,7 +811,7 @@ private fun FileListCard(
     val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
-        SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
+        formatRelativeDocumentTime(doc.updatedAt)
     }
 
     Surface(
@@ -855,9 +916,17 @@ private fun FileListCard(
                 }
             }
 
+            val selectedStateLabel = stringResource(
+                if (isSelected) R.string.a11y_selected else R.string.a11y_not_selected
+            )
             IconButton(
                 onClick = onToggleSelect,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .semantics {
+                        role = Role.Checkbox
+                        stateDescription = selectedStateLabel
+                    }
             ) {
                 Icon(
                     imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -883,7 +952,7 @@ private fun FileGridCard(
     val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
-        SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(doc.updatedAt))
+        formatRelativeDocumentTime(doc.updatedAt)
     }
 
     Surface(
@@ -935,11 +1004,18 @@ private fun FileGridCard(
                     }
                 }
 
+                val gridSelectedStateLabel = stringResource(
+                    if (isSelected) R.string.a11y_selected else R.string.a11y_not_selected
+                )
                 IconButton(
                     onClick = onToggleSelect,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .size(48.dp)
+                        .semantics {
+                            role = Role.Checkbox
+                            stateDescription = gridSelectedStateLabel
+                        }
                 ) {
                     Icon(
                         imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,

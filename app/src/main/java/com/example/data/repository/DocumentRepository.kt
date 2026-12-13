@@ -15,6 +15,7 @@ import com.example.data.model.ExportFormat
 import com.example.data.model.IdCardSubType
 import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
 import com.example.data.security.AppLockSessionManager
@@ -47,6 +48,12 @@ data class ClearHistoryResult(
     val deletedDocumentCount: Int,
     val freedBytes: Long
 )
+
+enum class DeletePageResult {
+    PAGE_DELETED,
+    DOCUMENT_DELETED,
+    FAILED
+}
 
 @Singleton
 class DocumentRepository @Inject constructor(
@@ -106,6 +113,10 @@ class DocumentRepository @Inject constructor(
 
     suspend fun hasLockedDocuments(): Boolean = withContext(Dispatchers.IO) {
         documentDao.getLockedDocumentCount() > 0
+    }
+
+    suspend fun getLockedDocumentCount(): Int = withContext(Dispatchers.IO) {
+        documentDao.getLockedDocumentCount()
     }
 
     suspend fun ensurePresetFoldersSeeded() = withContext(Dispatchers.IO) {
@@ -597,15 +608,15 @@ class DocumentRepository @Inject constructor(
         true
     }
 
-    suspend fun deletePage(documentId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
-        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
-        if (!isAuthorizedForDocument(details.document)) return@withContext false
+    suspend fun deletePage(documentId: Long, pageId: Long): DeletePageResult = withContext(Dispatchers.IO) {
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext DeletePageResult.FAILED
+        if (!isAuthorizedForDocument(details.document)) return@withContext DeletePageResult.FAILED
         val ordered = details.orderedPages
-        val target = ordered.firstOrNull { it.id == pageId } ?: return@withContext false
+        val target = ordered.firstOrNull { it.id == pageId } ?: return@withContext DeletePageResult.FAILED
 
         if (ordered.size <= 1) {
             deleteDocuments(listOf(documentId))
-            return@withContext true
+            return@withContext DeletePageResult.DOCUMENT_DELETED
         }
 
         val remaining = ordered.filter { it.id != pageId }
@@ -637,7 +648,7 @@ class DocumentRepository @Inject constructor(
         }
         fileStorageManager.deleteFileQuietly(target.imagePath)
         fileStorageManager.deleteFileQuietly(details.document.pdfPath)
-        false
+        DeletePageResult.PAGE_DELETED
     }
 
     suspend fun reorderPages(documentId: Long, orderedPageIds: List<Long>) =
@@ -694,6 +705,7 @@ class DocumentRepository @Inject constructor(
         val page = documentDao.getPageById(pageId) ?: return@withContext
         val now = System.currentTimeMillis()
         val encodedBlocks = blocks?.let { json.encodeToString(it) } ?: page.ocrBlocksJson
+        val previousPdfPath = doc.pdfPath
         database.withTransaction {
             documentDao.updatePage(
                 page.copy(
@@ -704,8 +716,17 @@ class DocumentRepository @Inject constructor(
                     updatedAt = now
                 )
             )
+            // PDF-05: OCR edits invalidate any previously cached searchable PDF
+            documentDao.updateDocument(
+                doc.copy(
+                    pdfPath = null,
+                    pdfDirty = true,
+                    updatedAt = now
+                )
+            )
             documentDao.refreshFtsIndex(documentId)
         }
+        fileStorageManager.deleteFileQuietly(previousPdfPath)
     }
 
     suspend fun saveDocumentStructure(
@@ -749,18 +770,33 @@ class DocumentRepository @Inject constructor(
     suspend fun ensureUpToDatePdf(
         documentId: Long,
         searchable: Boolean = true,
-        quality: PdfQuality = PdfQuality.STANDARD
+        quality: PdfQuality = PdfQuality.STANDARD,
+        pageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE
     ): File? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
         if (!isAuthorizedForDocument(details.document)) return@withContext null
+        val orderedPages = details.orderedPages
+        if (orderedPages.isEmpty()) return@withContext null
+
+        val signature = buildPdfCacheSignature(
+            orderedPages = orderedPages,
+            ocrLanguage = details.document.ocrLanguage,
+            searchable = searchable,
+            quality = quality,
+            pageSizeMode = pageSizeMode
+        )
+        val targetFileName = "doc_$signature.pdf"
         val existingPdf = details.document.pdfPath?.let { File(it) }
-        if (!searchable && quality == PdfQuality.STANDARD && !details.document.pdfDirty &&
-            existingPdf != null && existingPdf.exists() && existingPdf.length() > 0L
+        if (!details.document.pdfDirty &&
+            existingPdf != null &&
+            existingPdf.name == targetFileName &&
+            existingPdf.exists() &&
+            existingPdf.length() > 0L
         ) {
             return@withContext existingPdf
         }
 
-        val pageInputs = details.orderedPages.map { page ->
+        val pageInputs = orderedPages.map { page ->
             PdfPageInput(
                 imageFile = File(page.imagePath),
                 ocrBlocks = decodeBlocks(page.ocrBlocksJson),
@@ -768,19 +804,21 @@ class DocumentRepository @Inject constructor(
                 sourceHeight = page.imageHeight
             )
         }
-        if (pageInputs.isEmpty()) return@withContext null
 
         val targetDir = pageInputs.first().imageFile.parentFile ?: fileStorageManager.createDocumentDirectory()
-        val fileName = if (searchable) "document_searchable.pdf" else "document_rebuilt.pdf"
-        val rebuiltPdf = File(targetDir, fileName)
+        val rebuiltPdf = File(targetDir, targetFileName)
         val success = pdfGenerator.generatePdfFromPages(
             pages = pageInputs,
             outputPdfFile = rebuiltPdf,
-            options = PdfBuildOptions(searchable = searchable, quality = quality)
+            options = PdfBuildOptions(
+                searchable = searchable,
+                quality = quality,
+                pageSizeMode = pageSizeMode
+            )
         )
         if (!success) return@withContext null
 
-        // Clean up any stale prior PDF filename when switching between searchable/rebuilt
+        // Clean up any stale prior PDF filename when switching options or regenerating
         val previousPath = details.document.pdfPath
         if (previousPath != null && previousPath != rebuiltPdf.absolutePath) {
             fileStorageManager.deleteFileQuietly(previousPath)
@@ -796,12 +834,29 @@ class DocumentRepository @Inject constructor(
         rebuiltPdf
     }
 
+    private fun buildPdfCacheSignature(
+        orderedPages: List<PageEntity>,
+        ocrLanguage: String,
+        searchable: Boolean,
+        quality: PdfQuality,
+        pageSizeMode: PdfPageSizeMode
+    ): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update("${searchable}|${quality.storageKey}|${pageSizeMode.storageKey}|$ocrLanguage|".toByteArray())
+        orderedPages.forEach { p ->
+            val f = File(p.imagePath)
+            digest.update("${p.id}:${p.updatedAt}:${f.length()}:${p.ocrBlocksJson.hashCode()};".toByteArray())
+        }
+        return digest.digest().take(8).joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun exportDocument(
         documentId: Long,
         fileNameBase: String,
         format: ExportFormat,
         searchablePdf: Boolean = true,
         pdfQuality: PdfQuality = PdfQuality.STANDARD,
+        pdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
         pageRange: IntRange? = null
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
@@ -812,11 +867,20 @@ class DocumentRepository @Inject constructor(
 
         when (format) {
             ExportFormat.PDF -> {
-                val selectedPages = if (pageRange != null) {
-                    orderedPages.filterIndexed { idx, _ -> (idx + 1) in pageRange }
-                } else {
-                    orderedPages
-                }.ifEmpty { orderedPages }
+                val isFullRange = pageRange == null ||
+                    (pageRange.first <= 1 && pageRange.last >= orderedPages.size)
+                if (isFullRange) {
+                    val cachedPdf = ensureUpToDatePdf(
+                        documentId = documentId,
+                        searchable = searchablePdf,
+                        quality = pdfQuality,
+                        pageSizeMode = pdfPageSizeMode
+                    ) ?: return@withContext null
+                    return@withContext pdfGenerator.saveFileToDownloads(cachedPdf, "$safeBase.pdf", PdfGenerator.MIME_PDF)
+                }
+
+                val selectedPages = orderedPages.filterIndexed { idx, _ -> (idx + 1) in pageRange }
+                    .ifEmpty { orderedPages }
 
                 val tempPdf = fileStorageManager.createExportTempFile("$safeBase.pdf")
                 try {
@@ -831,7 +895,11 @@ class DocumentRepository @Inject constructor(
                     val ok = pdfGenerator.generatePdfFromPages(
                         pages = inputs,
                         outputPdfFile = tempPdf,
-                        options = PdfBuildOptions(searchable = searchablePdf, quality = pdfQuality)
+                        options = PdfBuildOptions(
+                            searchable = searchablePdf,
+                            quality = pdfQuality,
+                            pageSizeMode = pdfPageSizeMode
+                        )
                     )
                     if (!ok) return@withContext null
                     pdfGenerator.saveFileToDownloads(tempPdf, "$safeBase.pdf", PdfGenerator.MIME_PDF)
@@ -952,6 +1020,7 @@ class DocumentRepository @Inject constructor(
         password: String,
         searchablePdf: Boolean = true,
         pdfQuality: PdfQuality = PdfQuality.STANDARD,
+        pdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
         pageRange: IntRange? = null
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         if (password.isBlank()) return@withContext null
@@ -979,7 +1048,11 @@ class DocumentRepository @Inject constructor(
             val built = pdfGenerator.generatePdfFromPages(
                 pages = inputs,
                 outputPdfFile = rawTemp,
-                options = PdfBuildOptions(searchable = searchablePdf, quality = pdfQuality)
+                options = PdfBuildOptions(
+                    searchable = searchablePdf,
+                    quality = pdfQuality,
+                    pageSizeMode = pdfPageSizeMode
+                )
             )
             if (!built) return@withContext null
             val encrypted = pdfBoxEngine.encryptPdfAes256(

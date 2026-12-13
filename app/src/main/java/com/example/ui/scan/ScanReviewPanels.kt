@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -266,6 +268,7 @@ fun ReviewFilterStudioPanel(
                 }
 
                 // Brightness slider
+                val brightnessSliderCd = stringResource(R.string.a11y_brightness_slider)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -288,6 +291,7 @@ fun ReviewFilterStudioPanel(
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .semantics { contentDescription = brightnessSliderCd }
                             .testTag("review_brightness_slider")
                     )
                     Text(
@@ -299,6 +303,7 @@ fun ReviewFilterStudioPanel(
                 }
 
                 // Contrast slider
+                val contrastSliderCd = stringResource(R.string.a11y_contrast_slider)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -321,6 +326,7 @@ fun ReviewFilterStudioPanel(
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .semantics { contentDescription = contrastSliderCd }
                             .testTag("review_contrast_slider")
                     )
                     Text(

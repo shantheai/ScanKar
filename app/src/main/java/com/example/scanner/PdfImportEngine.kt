@@ -33,7 +33,7 @@ class PdfImportEngine @Inject constructor(
         maxPages: Int = MAX_IMPORT_PAGES
     ): PdfImportResult {
         targetDir.mkdirs()
-        val displayTitle = pdfFile.name.removeSuffix(".pdf").removeSuffix(".PDF")
+        val displayTitle = stripPdfExtension(pdfFile.name)
         if (!pdfFile.exists() || !pdfFile.canRead()) {
             return PdfImportResult(displayTitle, emptyList())
         }
@@ -51,7 +51,7 @@ class PdfImportEngine @Inject constructor(
         maxPages: Int = MAX_IMPORT_PAGES
     ): PdfImportResult {
         targetDir.mkdirs()
-        val displayTitle = queryDisplayName(pdfUri)?.removeSuffix(".pdf")?.removeSuffix(".PDF")
+        val displayTitle = queryDisplayName(pdfUri)?.let { stripPdfExtension(it) }
         val pfd = try {
             context.contentResolver.openFileDescriptor(pdfUri, "r")
         } catch (_: Exception) {
@@ -129,6 +129,10 @@ class PdfImportEngine @Inject constructor(
         const val MAX_IMPORT_PAGES = 30
         private const val MAX_RENDER_DIM_PX = 1800
         private const val IMPORT_JPEG_QUALITY = 90
+        private val PDF_EXTENSION_REGEX = Regex("(?i)\\.pdf$")
+
+        internal fun stripPdfExtension(name: String): String =
+            name.trim().replace(PDF_EXTENSION_REGEX, "")
 
         /**
          * Scales any PDF page proportionally so the longest edge never exceeds [MAX_RENDER_DIM_PX]

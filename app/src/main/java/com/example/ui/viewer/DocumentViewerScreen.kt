@@ -6,12 +6,18 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,10 +25,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.RotateRight
@@ -74,23 +85,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Size
 import com.example.R
 import com.example.data.model.OcrLanguage
 import com.example.data.security.AppPinVerifyResult
@@ -227,6 +251,7 @@ fun DocumentViewerScreen(
                 }
 
                 is ViewerEvent.QuickShareReady -> {
+                    showExportSheet = false
                     viewModel.beginExternalIntentFlow()
                     val chooserTitle = context.getString(R.string.action_share)
                     if (event.preferWhatsApp) {
@@ -487,7 +512,15 @@ fun DocumentViewerScreen(
                 .padding(innerPadding)
         ) {
             if (uiState.isRunningOcr || uiState.isMutatingPage || uiState.isExporting) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                val workingDesc = stringResource(R.string.a11y_working)
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = workingDesc
+                            liveRegion = LiveRegionMode.Polite
+                        }
+                )
             }
 
             // Segmented Studio Mode Switcher: Pages | Table | Text
@@ -519,13 +552,45 @@ fun DocumentViewerScreen(
 
             when (uiState.activeTab) {
                 StudioTab.PAGES -> {
+                    var isVerticalScrollMode by rememberSaveable { mutableStateOf(false) }
+                    var isCurrentPageZoomed by remember { mutableStateOf(false) }
+                    val verticalListState = rememberLazyListState()
+
+                    LaunchedEffect(pagerState.currentPage) {
+                        isCurrentPageZoomed = false
+                    }
+
                     Column(modifier = Modifier.weight(1f)) {
-                        // OCR Language selector chips
+                        // OCR Language selector chips + Paged / Vertical Scroll view toggle
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = ScanKaroSpacing.lg, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            item {
+                                FilterChip(
+                                    selected = isVerticalScrollMode,
+                                    onClick = {
+                                        isVerticalScrollMode = !isVerticalScrollMode
+                                        isCurrentPageZoomed = false
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isVerticalScrollMode) Icons.Default.ViewAgenda else Icons.Default.ViewCarousel,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            stringResource(
+                                                if (isVerticalScrollMode) R.string.viewer_scroll_vertical else R.string.viewer_scroll_paged
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("viewer_scroll_mode_toggle")
+                                )
+                            }
                             items(OcrLanguage.entries.size) { i ->
                                 val lang = OcrLanguage.entries[i]
                                 FilterChip(
@@ -536,7 +601,7 @@ fun DocumentViewerScreen(
                             }
                         }
 
-                        // Page Carousel
+                        // Page Viewer (Zoomable Carousel OR Continuous Vertical Scroll)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -544,58 +609,129 @@ fun DocumentViewerScreen(
                                 .padding(horizontal = ScanKaroSpacing.lg, vertical = ScanKaroSpacing.sm)
                         ) {
                             if (pages.isNotEmpty()) {
-                                HorizontalPager(
-                                    state = pagerState,
-                                    modifier = Modifier.fillMaxSize()
-                                ) { pageIdx ->
-                                    val page = pages.getOrNull(pageIdx) ?: return@HorizontalPager
-                                    Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, extended.border),
-                                        modifier = Modifier.fillMaxSize()
+                                if (isVerticalScrollMode) {
+                                    LazyColumn(
+                                        state = verticalListState,
+                                        verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md),
+                                        contentPadding = PaddingValues(bottom = 48.dp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("viewer_vertical_list")
                                     ) {
-                                        val request = remember(page.imagePath, page.updatedAt, uiState.imageVersionCounter) {
-                                            val cacheKey = "${page.imagePath}_${page.updatedAt}_${uiState.imageVersionCounter}"
-                                            ImageRequest.Builder(context)
-                                                .data(File(page.imagePath))
-                                                .memoryCacheKey(cacheKey)
-                                                .diskCacheKey(cacheKey)
-                                                .build()
+                                        itemsIndexed(pages, key = { _, p -> p.id }) { pageIdx, page ->
+                                            val pageAspect = if (page.imageWidth > 0 && page.imageHeight > 0) {
+                                                (page.imageWidth.toFloat() / page.imageHeight.toFloat()).coerceIn(0.45f, 2.0f)
+                                            } else {
+                                                0.71f
+                                            }
+                                            Surface(
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, extended.border),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(pageAspect)
+                                            ) {
+                                                val request = remember(page.imagePath, page.updatedAt, uiState.imageVersionCounter) {
+                                                    val cacheKey = "${page.imagePath}_${page.updatedAt}_${uiState.imageVersionCounter}"
+                                                    ImageRequest.Builder(context)
+                                                        .data(File(page.imagePath))
+                                                        .size(Size(1800, 2400))
+                                                        .memoryCacheKey(cacheKey)
+                                                        .diskCacheKey(cacheKey)
+                                                        .build()
+                                                }
+                                                ZoomablePageImage(
+                                                    model = request,
+                                                    contentDescription = stringResource(
+                                                        R.string.viewer_page_indicator,
+                                                        pageIdx + 1,
+                                                        pages.size
+                                                    ),
+                                                    resetKey = page.id,
+                                                    onZoomChanged = {}
+                                                )
+                                            }
                                         }
-                                        AsyncImage(
-                                            model = request,
-                                            contentDescription = stringResource(
+                                    }
+
+                                    val visibleIdx = verticalListState.firstVisibleItemIndex
+                                        .coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                    Surface(
+                                        shape = MaterialTheme.shapes.large,
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                        border = BorderStroke(1.dp, extended.border),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = ScanKaroSpacing.md)
+                                    ) {
+                                        Text(
+                                            text = stringResource(
                                                 R.string.viewer_page_indicator,
-                                                pageIdx + 1,
+                                                visibleIdx + 1,
                                                 pages.size
                                             ),
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(MaterialTheme.colorScheme.surface)
-                                                .padding(ScanKaroSpacing.sm)
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                         )
                                     }
-                                }
+                                } else {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        userScrollEnabled = !isCurrentPageZoomed,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { pageIdx ->
+                                        val page = pages.getOrNull(pageIdx) ?: return@HorizontalPager
+                                        Surface(
+                                            shape = MaterialTheme.shapes.medium,
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, extended.border),
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            val request = remember(page.imagePath, page.updatedAt, uiState.imageVersionCounter) {
+                                                val cacheKey = "${page.imagePath}_${page.updatedAt}_${uiState.imageVersionCounter}"
+                                                ImageRequest.Builder(context)
+                                                    .data(File(page.imagePath))
+                                                    .size(Size(1800, 2400))
+                                                    .memoryCacheKey(cacheKey)
+                                                    .diskCacheKey(cacheKey)
+                                                    .build()
+                                            }
+                                            ZoomablePageImage(
+                                                model = request,
+                                                contentDescription = stringResource(
+                                                    R.string.viewer_page_indicator,
+                                                    pageIdx + 1,
+                                                    pages.size
+                                                ),
+                                                resetKey = "${page.id}_${pagerState.currentPage}",
+                                                onZoomChanged = { zoomed ->
+                                                    if (pageIdx == pagerState.currentPage) {
+                                                        isCurrentPageZoomed = zoomed
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
 
-                                Surface(
-                                    shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    border = BorderStroke(1.dp, extended.border),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = ScanKaroSpacing.md)
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.viewer_page_indicator,
-                                            currentPageIndex + 1,
-                                            pages.size
-                                        ),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
+                                    Surface(
+                                        shape = MaterialTheme.shapes.large,
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                        border = BorderStroke(1.dp, extended.border),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = ScanKaroSpacing.md)
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.viewer_page_indicator,
+                                                currentPageIndex + 1,
+                                                pages.size
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -705,7 +841,9 @@ fun DocumentViewerScreen(
                         onAddRow = { viewModel.addTableRow() },
                         onDeleteRow = { viewModel.deleteTableRow(it) },
                         onMergeRowWithNext = { viewModel.mergeRowWithNext(it) },
-                        onAddColumn = { viewModel.addTableColumn() },
+                        onAddColumn = {
+                            viewModel.addTableColumn(context.getString(R.string.table_default_col_prefix))
+                        },
                         onDeleteColumn = { viewModel.deleteTableColumn(it) },
                         onMergeColumnWithNext = { viewModel.mergeColumnWithNext(it) },
                         onUndo = { viewModel.undoTableEdit() },
@@ -940,13 +1078,45 @@ fun DocumentViewerScreen(
             organizationMode = uiState.settings.organizationModeEnabled,
             defaultSearchablePdf = uiState.settings.defaultSearchablePdf,
             defaultPdfQuality = uiState.settings.defaultPdfQuality,
+            defaultPdfPageSizeMode = uiState.settings.defaultPdfPageSizeMode,
             isExporting = uiState.isExporting,
-            onDismiss = { showExportSheet = false },
-            onExport = { fileName, format, searchable, quality, range, password ->
-                viewModel.exportDocument(fileName, format, searchable, quality, range, password)
+            exportStatus = uiState.exportSheetStatus,
+            onDismiss = {
+                viewModel.resetExportSheetStatus()
+                showExportSheet = false
             },
-            onShare = { fileName, format, searchable, quality, range, preferWhatsApp, password ->
-                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp, password)
+            onOpenExported = { result ->
+                viewModel.beginExternalIntentFlow()
+                val opened = ShareIntentHelper.openExportedFile(
+                    context = context,
+                    uri = result.shareUri,
+                    mimeType = result.mimeType
+                )
+                if (!opened) {
+                    ShareIntentHelper.shareFileSystemChooser(
+                        context = context,
+                        uri = result.shareUri,
+                        mimeType = result.mimeType,
+                        title = result.fileName,
+                        chooserTitle = context.getString(R.string.action_share)
+                    )
+                }
+            },
+            onShareExported = { result ->
+                viewModel.beginExternalIntentFlow()
+                ShareIntentHelper.shareFileSystemChooser(
+                    context = context,
+                    uri = result.shareUri,
+                    mimeType = result.mimeType,
+                    title = result.fileName,
+                    chooserTitle = context.getString(R.string.action_share)
+                )
+            },
+            onExport = { fileName, format, searchable, quality, range, password, pageSizeMode ->
+                viewModel.exportDocument(fileName, format, searchable, quality, range, password, pageSizeMode)
+            },
+            onShare = { fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode ->
+                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode)
             }
         )
     }
@@ -1024,6 +1194,95 @@ fun DocumentViewerScreen(
             message = stringResource(R.string.dialog_delete_message, 1),
             onDismiss = { showDeleteDocConfirm = false },
             onConfirm = { viewModel.deleteEntireDocument() }
+        )
+    }
+}
+
+/**
+ * UX-01: Zoomable document page container supporting 1x..4x pinch-to-zoom, bounded panning
+ * while zoomed, and double-tap to toggle fit/2.5x magnification without hijacking single-finger
+ * pager swipes when at 1x scale.
+ */
+@Composable
+private fun ZoomablePageImage(
+    model: ImageRequest,
+    contentDescription: String,
+    resetKey: Any,
+    onZoomChanged: (Boolean) -> Unit
+) {
+    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
+    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(scale) {
+        onZoomChanged(scale > 1.02f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .clipToBounds()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(resetKey) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                            offset = Offset.Zero
+                        }
+                    }
+                )
+            }
+            .pointerInput(resetKey) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointerCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val shouldHandle = pointerCount >= 2 || scale > 1.02f
+                        if (shouldHandle) {
+                            val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+                            val maxX = ((containerSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((containerSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val nextOffset = if (newScale <= 1.02f) {
+                                Offset.Zero
+                            } else {
+                                Offset(
+                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                )
+                            }
+                            scale = if (newScale < 1.02f) 1f else newScale
+                            offset = nextOffset
+                            event.changes.forEach { change ->
+                                if (change.pressed) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(ScanKaroSpacing.sm)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
         )
     }
 }

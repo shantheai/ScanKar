@@ -115,20 +115,36 @@ class FileStorageManager @Inject constructor(
         }
     }
 
+    /**
+     * Safely deletes only app-private temporary cache files referenced by `file://` URIs.
+     * Never calls `ContentResolver.delete()` on `content://` URIs so user-picked gallery photos
+     * or SAF documents on legacy Android versions (API 23-29) can never be deleted (SEC-02).
+     */
     fun deleteTempUri(uri: Uri) {
+        if (uri.scheme != "file") return
+        val path = uri.path ?: return
         try {
-            if (uri.scheme == "file") {
-                uri.path?.let { path ->
-                    val file = File(path)
-                    if (isConfinedToAppStorage(file)) {
-                        file.delete()
-                    }
-                }
-            } else {
-                context.contentResolver.delete(uri, null, null)
+            val file = File(path)
+            if (isConfinedToCacheOrScannerTemp(file)) {
+                file.delete()
             }
         } catch (_: Exception) {
-            // ML Kit scanner cache URIs may be read-only on some Play Services versions.
+            // Best-effort cleanup of local temporary files only.
+        }
+    }
+
+    private fun isConfinedToCacheOrScannerTemp(file: File): Boolean {
+        return try {
+            val target = file.canonicalFile
+            val allowedRoots = listOfNotNull(
+                context.cacheDir?.canonicalFile,
+                context.externalCacheDir?.canonicalFile
+            )
+            allowedRoots.any { root ->
+                target.path == root.path || target.path.startsWith(root.path + File.separator)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

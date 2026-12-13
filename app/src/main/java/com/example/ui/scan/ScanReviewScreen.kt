@@ -38,6 +38,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -69,6 +70,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +101,7 @@ fun ScanReviewScreen(
     initialPageIndex: Int,
     documentTitle: String,
     isSaving: Boolean,
+    saveProgress: Pair<Int, Int>? = null,
     filterEngine: ScanFilterEngine,
     snackbarHostState: SnackbarHostState,
     isAppendMode: Boolean = false,
@@ -124,6 +130,7 @@ fun ScanReviewScreen(
     var applyFilterToAll by remember { mutableStateOf(false) }
     var showAdjustSliders by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var pendingDeletePageIndex by remember { mutableStateOf<Int?>(null) }
     var draftCropQuad by remember { mutableStateOf(NormalizedQuad.FULL) }
 
     val currentPagerIndex = pagerState.currentPage
@@ -336,7 +343,7 @@ fun ScanReviewScreen(
                                     onToggleCompare = {
                                         if (isCurrent) isComparingOriginal = !isComparingOriginal
                                     },
-                                    onDelete = { onDeletePage(pageIdx) }
+                                    onDelete = { pendingDeletePageIndex = pageIdx }
                                 )
                             } else {
                                 AddPageDashedCard(onClick = onAddPage)
@@ -531,17 +538,46 @@ fun ScanReviewScreen(
             }
 
             if (isSaving) {
+                val progressText = if (saveProgress != null) {
+                    stringResource(
+                        R.string.studio_saving_page_progress,
+                        saveProgress.first,
+                        saveProgress.second
+                    )
+                } else {
+                    stringResource(R.string.review_saving_pages)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.55f)),
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .semantics {
+                            contentDescription = progressText
+                            liveRegion = LiveRegionMode.Polite
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 32.dp)
+                    ) {
+                        if (saveProgress != null && saveProgress.second > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (saveProgress.first.toFloat() / saveProgress.second.toFloat())
+                                        .coerceIn(0f, 1f)
+                                },
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .width(220.dp)
+                                    .testTag("review_save_progress_bar")
+                            )
+                        } else {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = stringResource(R.string.review_saving_pages),
+                            text = progressText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White
                         )
@@ -549,6 +585,33 @@ fun ScanReviewScreen(
                 }
             }
         }
+    }
+
+    pendingDeletePageIndex?.let { idx ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePageIndex = null },
+            title = { Text(stringResource(R.string.review_delete_page_confirm_title)) },
+            text = { Text(stringResource(R.string.review_delete_page_confirm_msg, idx + 1)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeletePageIndex = null
+                        onDeletePage(idx)
+                    },
+                    modifier = Modifier.testTag("review_delete_page_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePageIndex = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     if (showRenameDialog) {

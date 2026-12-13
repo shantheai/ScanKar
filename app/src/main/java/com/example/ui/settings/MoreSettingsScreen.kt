@@ -78,6 +78,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppLockGracePeriod
 import com.example.data.model.AppThemeMode
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.security.AppPinVerifyResult
 import com.example.data.security.BiometricHelper
@@ -130,6 +131,7 @@ fun MoreSettingsScreen(
     var showOcrSheet by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showPermissionsSheet by remember { mutableStateOf(false) }
+    var pinRemovalBlockedCount by remember { mutableStateOf<Int?>(null) }
 
     val restoreBackupPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -198,6 +200,12 @@ fun MoreSettingsScreen(
                 }
                 SettingsEvent.BackupFailed -> scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.backup_failed_msg))
+                }
+                is SettingsEvent.PinRemovalBlockedByLockedDocs -> {
+                    pinRemovalBlockedCount = event.lockedCount
+                }
+                SettingsEvent.PinRemoved -> scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.security_pin_removed))
                 }
             }
         }
@@ -394,6 +402,34 @@ fun MoreSettingsScreen(
                         )
                     }
                 }
+                HorizontalDivider(color = ext.border.copy(alpha = 0.45f))
+                Text(
+                    text = stringResource(R.string.export_page_size_label),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.textMuted
+                )
+                PdfPageSizeMode.entries.forEach { sizeMode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.setDefaultPdfPageSizeMode(sizeMode) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = uiState.settings.defaultPdfPageSizeMode == sizeMode,
+                            onClick = { viewModel.setDefaultPdfPageSizeMode(sizeMode) }
+                        )
+                        Text(
+                            text = if (sizeMode == PdfPageSizeMode.FIT_IMAGE) {
+                                stringResource(R.string.export_page_size_fit)
+                            } else {
+                                stringResource(R.string.export_page_size_a4)
+                            },
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
@@ -576,9 +612,17 @@ fun MoreSettingsScreen(
                         }
                         TextButton(
                             onClick = {
-                                showSecuritySheet = false
-                                securityPinError = null
-                                pendingSecurityAction = PendingSecurityAction.RemovePin
+                                scope.launch {
+                                    val lockedCount = viewModel.getLockedDocumentCountLive()
+                                    if (lockedCount > 0) {
+                                        showSecuritySheet = false
+                                        pinRemovalBlockedCount = lockedCount
+                                    } else {
+                                        showSecuritySheet = false
+                                        securityPinError = null
+                                        pendingSecurityAction = PendingSecurityAction.RemovePin
+                                    }
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -821,11 +865,6 @@ fun MoreSettingsScreen(
                 PendingSecurityAction.RemovePin -> {
                     viewModel.removePin()
                     showSecuritySheet = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar(
-                            context.getString(R.string.security_pin_removed)
-                        )
-                    }
                 }
                 PendingSecurityAction.ClearAllHistory -> {
                     showClearHistoryConfirm = true
@@ -1015,6 +1054,19 @@ fun MoreSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    pinRemovalBlockedCount?.let { count ->
+        AlertDialog(
+            onDismissRequest = { pinRemovalBlockedCount = null },
+            title = { Text(stringResource(R.string.security_remove_pin_blocked_title)) },
+            text = { Text(stringResource(R.string.security_remove_pin_blocked_msg, count)) },
+            confirmButton = {
+                Button(onClick = { pinRemovalBlockedCount = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
+            }
+        )
     }
 
     if (showClearHistoryConfirm) {

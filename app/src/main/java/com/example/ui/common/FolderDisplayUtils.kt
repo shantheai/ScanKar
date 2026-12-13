@@ -1,12 +1,13 @@
 package com.example.ui.common
 
+import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.local.entity.FolderEntity
 import com.example.data.model.DocumentType
 import com.example.data.model.OcrLanguage
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
@@ -41,9 +42,26 @@ fun DocumentType.localizedBadge(): String {
 }
 
 fun formatDocumentDate(timestampMs: Long): String {
-    val formatter = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+    val formatter = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault())
     return formatter.format(Date(timestampMs))
 }
+
+fun formatRelativeDocumentTime(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (timestampMs <= 0L) return ""
+    val diffMs = nowMs - timestampMs
+    return if (diffMs in 0L..SEVEN_DAYS_MS) {
+        DateUtils.getRelativeTimeSpanString(
+            timestampMs,
+            nowMs,
+            DateUtils.MINUTE_IN_MILLIS,
+            DateUtils.FORMAT_ABBREV_RELATIVE
+        ).toString()
+    } else {
+        DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(Date(timestampMs))
+    }
+}
+
+private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
 
 fun formatByteSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"

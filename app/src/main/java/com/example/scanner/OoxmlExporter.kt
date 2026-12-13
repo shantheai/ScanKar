@@ -62,6 +62,8 @@ class OoxmlExporter @Inject constructor() {
             ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
                 writeZipEntry(zip, "[Content_Types].xml", DOCX_CONTENT_TYPES)
                 writeZipEntry(zip, "_rels/.rels", DOCX_ROOT_RELS)
+                writeZipEntry(zip, "docProps/core.xml", buildDocxCorePropsXml(title))
+                writeZipEntry(zip, "docProps/app.xml", DOCX_APP_PROPS)
                 writeZipEntry(zip, "word/document.xml", buildDocxDocumentXml(title, paragraphs, table))
             }
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
@@ -180,19 +182,30 @@ class OoxmlExporter @Inject constructor() {
         sb.append("<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr>")
         sb.append("<w:t xml:space=\"preserve\">${escapeXml(title.trim())}</w:t></w:r></w:p>")
 
-        // Optional Table
+        // Optional Table with explicit OOXML tblGrid and cell widths (dxa) for Word/LibreOffice fidelity
         if (table != null && !table.isEmpty()) {
             val norm = table.normalized()
-            sb.append("<w:tbl><w:tblPr><w:tblBorders>")
+            val colCount = norm.headers.size.coerceAtLeast(1)
+            val totalTableWidthDxa = 9360 // 6.5 inches (Letter/A4 body width) in twentieths of a point
+            val colWidthDxa = (totalTableWidthDxa / colCount).coerceAtLeast(720)
+
+            sb.append("<w:tbl><w:tblPr>")
+            sb.append("""<w:tblW w:w="$totalTableWidthDxa" w:type="dxa"/>""")
+            sb.append("<w:tblBorders>")
             listOf("top", "left", "bottom", "right", "insideH", "insideV").forEach { side ->
                 sb.append("""<w:$side w:val="single" w:sz="4" w:space="0" w:color="BFDBFE"/>""")
             }
             sb.append("</w:tblBorders></w:tblPr>")
+            sb.append("<w:tblGrid>")
+            repeat(colCount) {
+                sb.append("""<w:gridCol w:w="$colWidthDxa"/>""")
+            }
+            sb.append("</w:tblGrid>")
 
             // Header row
             sb.append("<w:tr>")
             norm.headers.forEach { header ->
-                sb.append("<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr>")
+                sb.append("""<w:tc><w:tcPr><w:tcW w:w="$colWidthDxa" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr>""")
                 sb.append("<w:t xml:space=\"preserve\">${escapeXml(header)}</w:t></w:r></w:p></w:tc>")
             }
             sb.append("</w:tr>")
@@ -201,7 +214,7 @@ class OoxmlExporter @Inject constructor() {
             norm.rows.forEach { row ->
                 sb.append("<w:tr>")
                 row.forEach { cell ->
-                    sb.append("<w:tc><w:p><w:r>")
+                    sb.append("""<w:tc><w:tcPr><w:tcW w:w="$colWidthDxa" w:type="dxa"/></w:tcPr><w:p><w:r>""")
                     sb.append("<w:t xml:space=\"preserve\">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>")
                 }
                 sb.append("</w:tr>")
@@ -336,16 +349,31 @@ class OoxmlExporter @Inject constructor() {
   </cellXfs>
 </styleSheet>"""
 
+        private fun buildDocxCorePropsXml(title: String): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>${escapeXml(title.trim())}</dc:title>
+  <dc:creator>ScanKaro</dc:creator>
+</cp:coreProperties>"""
+
+        private const val DOCX_APP_PROPS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
+  <Application>ScanKaro</Application>
+</Properties>"""
+
         private const val DOCX_CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
 </Types>"""
 
         private const val DOCX_ROOT_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
 </Relationships>"""
     }
 }

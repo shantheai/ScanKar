@@ -164,4 +164,23 @@ class AppLockSessionManagerTest {
         assertFalse(manager.onBiometricUnlockVerified())
         assertFalse(manager.isSessionUnlocked.value)
     }
+
+    @Test
+    fun `SEC-01 backgrounding inside 120s exemption window and returning 3h later locks session`() {
+        val clock = FakeClock(elapsedMs = 1_000L)
+        val manager = AppLockSessionManager(settingsRepository, pinLockManager, clock)
+        manager.updateGracePeriodMs(60_000L) // 1 minute grace period
+        manager.unlockSession()
+        assertTrue(manager.isSessionUnlocked.value)
+
+        // Start default 120s external-intent exemption window, background at t = +10s (inside window)
+        manager.beginExternalIntentFlow()
+        clock.elapsedMs += 10_000L
+        manager.onAppBackgrounded()
+
+        // Spend 3 hours away and return to foreground -> must be locked
+        clock.elapsedMs += 3L * 60L * 60L * 1_000L
+        manager.onAppForegrounded()
+        assertFalse(manager.isSessionUnlocked.value)
+    }
 }

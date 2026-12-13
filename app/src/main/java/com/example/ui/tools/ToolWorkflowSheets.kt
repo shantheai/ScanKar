@@ -481,7 +481,10 @@ fun ExtractPagesSheet(
     var selectedIds by remember(document.document.id) {
         mutableStateOf(pages.firstOrNull()?.let { setOf(it.id) } ?: emptySet())
     }
-    var newTitle by remember(document.document.id) { mutableStateOf("${document.document.title} (Extracted)") }
+    val extractedSuffix = stringResource(R.string.tool_extracted_suffix)
+    var newTitle by remember(document.document.id, extractedSuffix) {
+        mutableStateOf("${document.document.title} $extractedSuffix")
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

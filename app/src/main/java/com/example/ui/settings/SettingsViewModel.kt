@@ -10,6 +10,7 @@ import com.example.data.model.AppLockGracePeriod
 import com.example.data.model.AppThemeMode
 import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
+import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.model.ScannerCleanupMode
 import com.example.data.repository.AppSettings
@@ -46,6 +47,7 @@ data class SettingsUiState(
     val storageStats: StorageStats = StorageStats(0L, 0L),
     val documentCount: Int = 0,
     val hasLockedDocuments: Boolean = false,
+    val lockedDocumentCount: Int = 0,
     val deviceFingerprint: String = "",
     val isClearingStorage: Boolean = false,
     val isBackupBusy: Boolean = false
@@ -61,6 +63,8 @@ sealed interface SettingsEvent {
     data class BackupRestored(val documentCount: Int, val folderCount: Int) : SettingsEvent
     data object BackupWrongPassword : SettingsEvent
     data object BackupFailed : SettingsEvent
+    data class PinRemovalBlockedByLockedDocs(val lockedCount: Int) : SettingsEvent
+    data object PinRemoved : SettingsEvent
 }
 
 @HiltViewModel
@@ -77,7 +81,7 @@ class SettingsViewModel @Inject constructor(
 
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L))
     private val _documentCount = MutableStateFlow(0)
-    private val _hasLockedDocuments = MutableStateFlow(false)
+    private val _lockedDocumentCount = MutableStateFlow(0)
     private val _isClearingStorage = MutableStateFlow(false)
     private val _isBackupBusy = MutableStateFlow(false)
     private val fingerprint = organizationUnlockManager.deviceFingerprint()
@@ -88,20 +92,21 @@ class SettingsViewModel @Inject constructor(
     private val storageSummaryFlow = combine(
         _storageStats,
         _documentCount,
-        _hasLockedDocuments
-    ) { stats, count, hasLocked -> Triple(stats, count, hasLocked) }
+        _lockedDocumentCount
+    ) { stats, count, lockedCount -> Triple(stats, count, lockedCount) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
         storageSummaryFlow,
         _isClearingStorage,
         _isBackupBusy
-    ) { settings, (stats, count, hasLocked), clearing, backupBusy ->
+    ) { settings, (stats, count, lockedCount), clearing, backupBusy ->
         SettingsUiState(
             settings = settings,
             storageStats = stats,
             documentCount = count,
-            hasLockedDocuments = hasLocked,
+            hasLockedDocuments = lockedCount > 0,
+            lockedDocumentCount = lockedCount,
             deviceFingerprint = fingerprint,
             isClearingStorage = clearing,
             isBackupBusy = backupBusy
@@ -130,9 +135,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     suspend fun hasLockedDocumentsLive(): Boolean {
-        val hasLocked = documentRepository.hasLockedDocuments()
-        _hasLockedDocuments.value = hasLocked
-        return hasLocked
+        val count = documentRepository.getLockedDocumentCount()
+        _lockedDocumentCount.value = count
+        return count > 0
+    }
+
+    suspend fun getLockedDocumentCountLive(): Int {
+        val count = documentRepository.getLockedDocumentCount()
+        _lockedDocumentCount.value = count
+        return count
     }
 
     suspend fun remainingLockoutSeconds(): Long {
@@ -147,7 +158,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _storageStats.value = documentRepository.computeStorageStats()
             _documentCount.value = documentRepository.getDocumentCount()
-            _hasLockedDocuments.value = documentRepository.hasLockedDocuments()
+            _lockedDocumentCount.value = documentRepository.getLockedDocumentCount()
         }
     }
 
@@ -211,6 +222,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setDefaultPdfPageSizeMode(mode: PdfPageSizeMode) {
+        viewModelScope.launch {
+            settingsRepository.setDefaultPdfPageSizeMode(mode)
+        }
+    }
+
     fun setDefaultSearchablePdf(searchable: Boolean) {
         viewModelScope.launch {
             settingsRepository.setDefaultSearchablePdf(searchable)
@@ -241,11 +258,22 @@ class SettingsViewModel @Inject constructor(
         return appLockSessionManager.verifyPin(pin)
     }
 
+    /**
+     * SEC-03: Refuses to remove the App PIN while any locked document exists so vault protection
+     * can never be silently disarmed.
+     */
     fun removePin() {
         viewModelScope.launch {
+            val lockedCount = documentRepository.getLockedDocumentCount()
+            _lockedDocumentCount.value = lockedCount
+            if (lockedCount > 0) {
+                _events.emit(SettingsEvent.PinRemovalBlockedByLockedDocs(lockedCount))
+                return@launch
+            }
             settingsRepository.clearPinCredentials()
             settingsRepository.resetPinAttempts()
             appLockSessionManager.lockSession()
+            _events.emit(SettingsEvent.PinRemoved)
         }
     }
 

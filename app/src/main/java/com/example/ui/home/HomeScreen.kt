@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FileOpen
@@ -42,13 +43,17 @@ import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,6 +67,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,14 +83,13 @@ import com.example.R
 import com.example.data.local.model.DocumentWithDetails
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ScanKaroToolId
+import com.example.ui.common.formatRelativeDocumentTime
 import com.example.ui.library.FilesSelectionBar
 import com.example.ui.theme.ScanKaroSpacing
 import com.example.ui.theme.ScanKaroTheme
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeTabContent(
     uiState: HomeUiState,
@@ -90,7 +101,9 @@ fun HomeTabContent(
     onOpenPdfTools: () -> Unit,
     onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
+    onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
+    onSwipeDeleteDocument: (DocumentWithDetails) -> Unit,
     onRequestRenameSelected: () -> Unit,
     onRequestShareSelected: () -> Unit,
     onRequestMergeSelected: () -> Unit,
@@ -104,6 +117,8 @@ fun HomeTabContent(
 ) {
     val ext = ScanKaroTheme.extendedColors
     val isDark = uiState.settings.themeMode != AppThemeMode.LIGHT
+    val allRecentsSelected = uiState.recentDocuments.isNotEmpty() &&
+        uiState.recentDocuments.all { it.document.id in uiState.selectedDocumentIds }
 
     val quickRow1 = remember(ext) {
         listOf(
@@ -196,6 +211,8 @@ fun HomeTabContent(
             if (uiState.isSelectionMode) {
                 FilesSelectionBar(
                     selectedCount = uiState.selectedDocumentIds.size,
+                    allSelected = allRecentsSelected,
+                    onToggleSelectAll = onToggleSelectAll,
                     onClear = onClearSelection,
                     onRename = onRequestRenameSelected,
                     onShare = onRequestShareSelected,
@@ -238,10 +255,15 @@ fun HomeTabContent(
 
         if (uiState.isImportingScan || uiState.isScanningBarcode || isToolBusy) {
             item(key = "home_busy_indicator") {
+                val workingCd = stringResource(R.string.a11y_working)
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp)),
+                        .clip(RoundedCornerShape(4.dp))
+                        .semantics {
+                            contentDescription = workingCd
+                            liveRegion = LiveRegionMode.Polite
+                        },
                     color = MaterialTheme.colorScheme.primary
                 )
             }
@@ -311,19 +333,51 @@ fun HomeTabContent(
                 key = { _, item -> "home_doc_${item.document.id}" }
             ) { index, item ->
                 val isSelected = item.document.id in uiState.selectedDocumentIds
-                RecentDocumentCard(
-                    item = item,
-                    showInlineActions = index == 0 && !uiState.isSelectionMode,
-                    isSelected = isSelected,
-                    onClick = {
-                        if (uiState.isSelectionMode) onToggleSelect(item.document.id)
-                        else onOpenDocument(item)
-                    },
-                    onToggleSelect = { onToggleSelect(item.document.id) },
-                    onShare = { onShareDocument(item) },
-                    onToWord = { onConvertToWord(item) },
-                    onView = { onOpenDocument(item) }
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart && !uiState.isSelectionMode) {
+                            onSwipeDeleteDocument(item)
+                            !item.document.isLocked
+                        } else {
+                            false
+                        }
+                    }
                 )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    enableDismissFromEndToStart = !uiState.isSelectionMode,
+                    backgroundContent = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                ) {
+                    RecentDocumentCard(
+                        item = item,
+                        showInlineActions = index == 0 && !uiState.isSelectionMode,
+                        isSelected = isSelected,
+                        onClick = {
+                            if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                            else onOpenDocument(item)
+                        },
+                        onToggleSelect = { onToggleSelect(item.document.id) },
+                        onShare = { onShareDocument(item) },
+                        onToWord = { onConvertToWord(item) },
+                        onView = { onOpenDocument(item) }
+                    )
+                }
             }
         }
     }
@@ -363,7 +417,7 @@ private fun QuickToolsRow(items: List<HomeQuickTool>) {
                 ) {
                     Icon(
                         imageVector = tool.icon,
-                        contentDescription = stringResource(tool.labelRes),
+                        contentDescription = null,
                         tint = tool.fgColor,
                         modifier = Modifier.size(24.dp)
                     )
@@ -393,12 +447,12 @@ fun CompactSearchPill(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = ext.surfacePill,
-        modifier = modifier.height(44.dp)
+        modifier = modifier.height(48.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -435,7 +489,7 @@ fun CompactSearchPill(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -465,7 +519,7 @@ private fun RecentDocumentCard(
     val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
-        SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
+        formatRelativeDocumentTime(doc.updatedAt)
     }
 
     Surface(
@@ -570,10 +624,17 @@ private fun RecentDocumentCard(
                     }
                 }
 
+                val homeSelectedStateLabel = stringResource(
+                    if (isSelected) R.string.a11y_selected else R.string.a11y_not_selected
+                )
                 IconButton(
                     onClick = onToggleSelect,
                     modifier = Modifier
                         .size(48.dp)
+                        .semantics {
+                            role = Role.Checkbox
+                            stateDescription = homeSelectedStateLabel
+                        }
                         .testTag("home_doc_select_${doc.id}")
                 ) {
                     Icon(

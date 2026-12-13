@@ -153,7 +153,7 @@ fun MainShellScreen(
     }
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
-    var toolsTargetCategory by remember { mutableStateOf<ToolCategory?>(null) }
+    var toolsTargetCategory by rememberSaveable { mutableStateOf<ToolCategory?>(null) }
 
     // Standard sheets & dialogs
     var showQuickActionsSheet by remember { mutableStateOf(false) }
@@ -842,7 +842,15 @@ fun MainShellScreen(
                             onOpenPdfTools = onOpenPdfTools,
                             onOpenDocument = ::openDocumentWithLockCheck,
                             onToggleSelect = homeViewModel::toggleSelection,
+                            onToggleSelectAll = {
+                                homeViewModel.toggleSelectAll(uiState.recentDocuments.map { it.document.id })
+                            },
                             onClearSelection = homeViewModel::clearSelection,
+                            onSwipeDeleteDocument = { item ->
+                                runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                    homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
+                                }
+                            },
                             onRequestMergeSelected = ::handleMultiSelectMerge,
                             onRequestMoveSelected = ::handleMultiSelectMove,
                             onToggleLockSelected = ::handleMultiSelectLock,
@@ -876,7 +884,15 @@ fun MainShellScreen(
                             onRequestCreateFolder = { showCreateFolderDialog = true },
                             onOpenDocument = ::openDocumentWithLockCheck,
                             onToggleSelect = homeViewModel::toggleSelection,
+                            onToggleSelectAll = {
+                                homeViewModel.toggleSelectAll(uiState.documents.map { it.document.id })
+                            },
                             onClearSelection = homeViewModel::clearSelection,
+                            onSwipeDeleteDocument = { item ->
+                                runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                    homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
+                                }
+                            },
                             onRequestMoveSelected = ::handleMultiSelectMove,
                             onRequestDeleteSelected = ::handleMultiSelectDelete,
                             onRequestMergeSelected = ::handleMultiSelectMerge,

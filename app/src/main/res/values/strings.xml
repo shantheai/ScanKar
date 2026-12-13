@@ -426,7 +426,7 @@
     <string name="more_security">Security</string>
     <string name="more_free_up_space">Free Up Space</string>
     <string name="more_appearance_language">Appearance &amp; Language</string>
-    <string name="more_permission_manager">Permission Manager</string>
+    <string name="more_permission_manager">Permissions (System Settings)</string>
     <string name="export_searchable_pdf_subtitle">Embed invisible selectable OCR text inside exported PDFs</string>
     <string name="settings_ocr_language_title">Default OCR Language</string>
     <string name="settings_theme_title">Theme</string>
@@ -733,6 +733,51 @@
     <string name="editor_discard_message">You have unsaved strokes on this document. Leave without saving?</string>
     <string name="editor_stamp_discard_message">Stamping a saved signature will replace your unsaved drawn strokes. Continue?</string>
     <string name="editor_discard_confirm">Discard</string>
+
+    <!-- v0.0.9 Audit Sprints 0, 1 & 2 (Trust, Quality, UX, Widget & Shortcuts) -->
+    <string name="action_ok">OK</string>
+    <string name="action_select_all">Select All</string>
+    <string name="action_deselect_all">Deselect All</string>
+    <string name="security_remove_pin_blocked_title">Locked Documents Exist</string>
+    <string name="security_remove_pin_blocked_msg">Unlock all %1$d locked document(s) before removing your App PIN so their protection is not lost.</string>
+    <string name="export_page_size_label">PDF Page Size</string>
+    <string name="export_page_size_fit">Fit to Scan</string>
+    <string name="export_page_size_a4">Standard A4</string>
+    <string name="export_in_progress">Exporting document…</string>
+    <string name="export_failed_toast">Export failed. Please try again.</string>
+    <string name="widget_label">ScanKaro Quick Scan</string>
+    <string name="widget_description">One-tap shortcut to scan documents offline with ScanKaro.</string>
+    <string name="widget_quick_scan_subtitle">100% Offline Scanner</string>
+    <string name="widget_scan_button">Scan Now</string>
+    <string name="shortcut_scan_doc_short">Scan Doc</string>
+    <string name="shortcut_scan_doc_long">Scan Document</string>
+    <string name="shortcut_scan_id_short">Scan ID</string>
+    <string name="shortcut_scan_id_long">Scan ID Card</string>
+    <string name="shortcut_import_pdf_short">Import PDF</string>
+    <string name="shortcut_import_pdf_long">Import Images or PDF</string>
+    <string name="share_importing_progress">Importing shared files…</string>
+    <string name="share_import_failed">Could not import the shared file.</string>
+    <string name="a11y_working">Working, please wait</string>
+    <string name="a11y_selected">Selected</string>
+    <string name="a11y_not_selected">Not selected</string>
+    <string name="a11y_brightness_slider">Brightness adjustment</string>
+    <string name="a11y_contrast_slider">Contrast adjustment</string>
+    <string name="a11y_page_limit_slider">Maximum pages per scan session</string>
+    <string name="viewer_scroll_vertical">Continuous scroll</string>
+    <string name="viewer_scroll_paged">Page view</string>
+    <string name="table_default_col_prefix">Col</string>
+    <string name="studio_discard_title">Discard Scanned Pages?</string>
+    <string name="studio_discard_msg">You have unsaved pages in this scan session. Closing now will discard them.</string>
+    <string name="studio_discard_confirm">Discard</string>
+    <string name="studio_saving_page_progress">Saving page %1$d of %2$d…</string>
+    <string name="review_delete_page_confirm_title">Delete Page?</string>
+    <string name="review_delete_page_confirm_msg">Remove page %1$d from this scan session?</string>
+    <string name="text_delete_block_confirm_title">Delete Text Block?</string>
+    <string name="text_delete_block_confirm_msg">This text block will be removed from the page.</string>
+    <string name="watermark_angle_label">Angle</string>
+    <string name="tool_extracted_suffix">(Extracted)</string>
+    <string name="studio_cleanup_full_badge">Full Cleanup</string>
+    <string name="studio_cleanup_basic_badge">Basic Cleanup</string>
 </resources>
 
 

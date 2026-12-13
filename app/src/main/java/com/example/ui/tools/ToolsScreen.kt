@@ -77,6 +77,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,8 +251,14 @@ fun ToolsTabContent(
         }
 
         if (isBusy) {
+            val workingCd = stringResource(R.string.a11y_working)
             LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = workingCd
+                        liveRegion = LiveRegionMode.Polite
+                    },
                 color = MaterialTheme.colorScheme.primary
             )
         }
@@ -331,7 +341,7 @@ private fun ToolCircularTile(
         ) {
             Icon(
                 imageVector = tool.icon,
-                contentDescription = stringResource(tool.labelRes),
+                contentDescription = null,
                 tint = tool.fgColor,
                 modifier = Modifier.size(25.dp)
             )
