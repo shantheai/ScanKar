@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,15 +29,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -46,6 +53,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.example.R
 import com.example.data.security.PinLockManager
 import com.example.ui.theme.ScanKaroTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun PinSetupDialog(
@@ -82,6 +90,8 @@ fun PinSetupDialog(
                 ),
                 enteredCount = activePin.length,
                 errorText = if (mismatchError) stringResource(R.string.pin_mismatch_error) else null,
+                inputEnabled = true,
+                isVerifying = false,
                 onDigit = { digit ->
                     mismatchError = false
                     if (!isConfirmStep) {
@@ -124,11 +134,36 @@ fun PinEntryDialog(
     subtitle: String,
     allowDismiss: Boolean = true,
     errorMessage: String? = null,
+    lockoutRemainingSeconds: Long = 0L,
+    isVerifying: Boolean = false,
+    onLockoutExpired: () -> Unit = {},
     onBiometricClick: (() -> Unit)? = null,
     onDismiss: () -> Unit = {},
     onSubmitPin: (String) -> Unit
 ) {
     var enteredPin by remember { mutableStateOf("") }
+    var liveLockoutSeconds by remember(lockoutRemainingSeconds) {
+        mutableLongStateOf(lockoutRemainingSeconds.coerceAtLeast(0L))
+    }
+
+    LaunchedEffect(lockoutRemainingSeconds) {
+        liveLockoutSeconds = lockoutRemainingSeconds.coerceAtLeast(0L)
+        while (liveLockoutSeconds > 0L) {
+            delay(1_000L)
+            liveLockoutSeconds = (liveLockoutSeconds - 1L).coerceAtLeast(0L)
+            if (liveLockoutSeconds == 0L) {
+                onLockoutExpired()
+            }
+        }
+    }
+
+    val effectiveErrorText = if (liveLockoutSeconds > 0L) {
+        stringResource(R.string.pin_lockout_error, liveLockoutSeconds)
+    } else {
+        errorMessage
+    }
+    val inputEnabled = !isVerifying && liveLockoutSeconds == 0L
+    val effectiveBiometricClick = if (inputEnabled) onBiometricClick else null
 
     if (!allowDismiss) {
         // Consume system Back on full-screen App Lock surface so it cannot be dismissed
@@ -147,8 +182,11 @@ fun PinEntryDialog(
                     title = title,
                     subtitle = subtitle,
                     enteredCount = enteredPin.length,
-                    errorText = errorMessage,
+                    errorText = effectiveErrorText,
+                    inputEnabled = inputEnabled,
+                    isVerifying = isVerifying,
                     onDigit = { digit ->
+                        if (!inputEnabled) return@PinPadContent
                         val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
                         if (next.length == PinLockManager.PIN_LENGTH) {
                             enteredPin = ""
@@ -158,10 +196,11 @@ fun PinEntryDialog(
                         }
                     },
                     onBackspace = {
+                        if (!inputEnabled) return@PinPadContent
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
                     onCancel = null,
-                    onBiometricClick = onBiometricClick
+                    onBiometricClick = effectiveBiometricClick
                 )
             }
         }
@@ -184,8 +223,11 @@ fun PinEntryDialog(
                     title = title,
                     subtitle = subtitle,
                     enteredCount = enteredPin.length,
-                    errorText = errorMessage,
+                    errorText = effectiveErrorText,
+                    inputEnabled = inputEnabled,
+                    isVerifying = isVerifying,
                     onDigit = { digit ->
+                        if (!inputEnabled) return@PinPadContent
                         val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
                         if (next.length == PinLockManager.PIN_LENGTH) {
                             enteredPin = ""
@@ -195,10 +237,11 @@ fun PinEntryDialog(
                         }
                     },
                     onBackspace = {
+                        if (!inputEnabled) return@PinPadContent
                         if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                     },
                     onCancel = onDismiss,
-                    onBiometricClick = onBiometricClick
+                    onBiometricClick = effectiveBiometricClick
                 )
             }
         }
@@ -211,12 +254,19 @@ private fun PinPadContent(
     subtitle: String,
     enteredCount: Int,
     errorText: String?,
+    inputEnabled: Boolean,
+    isVerifying: Boolean,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onCancel: (() -> Unit)?,
     onBiometricClick: (() -> Unit)?
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val dotsDescription = stringResource(
+        R.string.cd_pin_dots_progress,
+        enteredCount,
+        PinLockManager.PIN_LENGTH
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -231,12 +281,20 @@ private fun PinPadContent(
                 .background(ext.badgeTealBg),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.Lock,
-                contentDescription = null,
-                tint = ext.badgeTealFg,
-                modifier = Modifier.size(26.dp)
-            )
+            if (isVerifying) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                    color = ext.badgeTealFg
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = ext.badgeTealFg,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
 
         Text(
@@ -252,10 +310,14 @@ private fun PinPadContent(
             textAlign = TextAlign.Center
         )
 
-        // 4 PIN Dots
+        // 4 PIN Dots with TalkBack progress semantics
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.padding(vertical = 8.dp)
+            modifier = Modifier
+                .padding(vertical = 8.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = dotsDescription
+                }
         ) {
             repeat(PinLockManager.PIN_LENGTH) { idx ->
                 val filled = idx < enteredCount
@@ -278,7 +340,8 @@ private fun PinPadContent(
                 text = errorText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("pin_error_message")
             )
         } else {
             Spacer(modifier = Modifier.height(16.dp))
@@ -291,7 +354,10 @@ private fun PinPadContent(
             listOf("7", "8", "9"),
             listOf("", "0", "DEL")
         )
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.alpha(if (inputEnabled) 1f else 0.45f)
+        ) {
             rows.forEach { row ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -300,35 +366,53 @@ private fun PinPadContent(
                     row.forEach { key ->
                         when (key) {
                             "" -> Spacer(modifier = Modifier.size(64.dp))
-                            "DEL" -> Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onBackspace)
-                                    .testTag("pin_key_backspace"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                    contentDescription = stringResource(R.string.cd_backspace),
-                                    tint = ext.textMuted
-                                )
+                            "DEL" -> {
+                                val backspaceLabel = stringResource(R.string.cd_backspace)
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            enabled = inputEnabled,
+                                            role = Role.Button,
+                                            onClickLabel = backspaceLabel,
+                                            onClick = onBackspace
+                                        )
+                                        .semantics { contentDescription = backspaceLabel }
+                                        .testTag("pin_key_backspace"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                        contentDescription = null,
+                                        tint = ext.textMuted
+                                    )
+                                }
                             }
-                            else -> Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.surfacePill)
-                                    .clickable { onDigit(key) }
-                                    .testTag("pin_key_$key"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = key,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                            else -> {
+                                val digitLabel = stringResource(R.string.cd_pin_digit, key)
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.surfacePill)
+                                        .clickable(
+                                            enabled = inputEnabled,
+                                            role = Role.Button,
+                                            onClickLabel = digitLabel,
+                                            onClick = { onDigit(key) }
+                                        )
+                                        .semantics { contentDescription = digitLabel }
+                                        .testTag("pin_key_$key"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = key,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
@@ -339,6 +423,7 @@ private fun PinPadContent(
         if (onBiometricClick != null) {
             OutlinedButton(
                 onClick = onBiometricClick,
+                enabled = inputEnabled,
                 modifier = Modifier.testTag("pin_biometric_button")
             ) {
                 Icon(

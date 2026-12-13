@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,6 +90,7 @@ fun DevicePdfManagerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -129,7 +131,6 @@ fun DevicePdfManagerSheet(
             Button(
                 onClick = {
                     onFallbackSystemPicker()
-                    onDismiss()
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -228,7 +229,6 @@ fun DevicePdfManagerSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onImportDevicePdf(item)
-                                    onDismiss()
                                 }
                                 .testTag("device_pdf_item_${item.name.hashCode()}")
                         ) {

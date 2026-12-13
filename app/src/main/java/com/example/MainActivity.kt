@@ -38,6 +38,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // V7-MED-02: Default FLAG_SECURE ON immediately on cold start before DataStore resolves
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         setContent {
             val loadedSettings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
@@ -46,7 +48,10 @@ class MainActivity : AppCompatActivity() {
             val isViewingLockedDoc by appLockSessionManager.isViewingLockedDocument
                 .collectAsStateWithLifecycle()
 
-            val shouldSecureWindow = (loadedSettings?.appLockEnabled == true) || isViewingLockedDoc
+            val shouldSecureWindow = loadedSettings == null ||
+                loadedSettings?.appLockEnabled == true ||
+                loadedSettings?.screenshotProtectionEnabled == true ||
+                isViewingLockedDoc
             LaunchedEffect(shouldSecureWindow) {
                 if (shouldSecureWindow) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

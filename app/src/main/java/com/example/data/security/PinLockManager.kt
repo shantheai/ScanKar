@@ -189,8 +189,12 @@ class PinLockManager @Inject constructor() {
             currentBootCount: Int
         ): Long {
             if (lockoutUntilElapsedMs <= 0L && lockoutDurationMs <= 0L) return 0L
-            val diffMs = if (lockoutBootCount >= 0 && currentBootCount >= 0 && lockoutBootCount != currentBootCount) {
-                // Device rebooted: elapsedRealtime reset to 0; enforce remaining cooldown from boot
+            val bootCountChanged = lockoutBootCount >= 0 && currentBootCount >= 0 && lockoutBootCount != currentBootCount
+            // On API 23, Settings.Global.BOOT_COUNT is unavailable (always 0). Detect a reboot when
+            // monotonic elapsedRealtime jumps backward before the original lockout start timestamp.
+            val lockoutStartedAt = (lockoutUntilElapsedMs - lockoutDurationMs).coerceAtLeast(0L)
+            val backwardClockJump = lockoutDurationMs > 0L && elapsedRealtimeNowMs < lockoutStartedAt
+            val diffMs = if (bootCountChanged || backwardClockJump) {
                 (lockoutDurationMs - elapsedRealtimeNowMs).coerceAtLeast(0L)
             } else {
                 (lockoutUntilElapsedMs - elapsedRealtimeNowMs).coerceAtLeast(0L)

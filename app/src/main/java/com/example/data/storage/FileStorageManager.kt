@@ -118,7 +118,12 @@ class FileStorageManager @Inject constructor(
     fun deleteTempUri(uri: Uri) {
         try {
             if (uri.scheme == "file") {
-                uri.path?.let { File(it).delete() }
+                uri.path?.let { path ->
+                    val file = File(path)
+                    if (isConfinedToAppStorage(file)) {
+                        file.delete()
+                    }
+                }
             } else {
                 context.contentResolver.delete(uri, null, null)
             }

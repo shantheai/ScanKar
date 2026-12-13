@@ -1,6 +1,7 @@
 package com.example.scanner
 
 import android.graphics.Bitmap
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -12,6 +13,7 @@ import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,8 +35,9 @@ sealed interface PdfUnlockResult {
 
 /**
  * Lossless vector PDF engine powered by PdfBox-Android:
+ * - Disk-backed temp-file memory settings on all load/merge operations (OOM resilient)
  * - Lossless vector Merge, Split/Extract/Remove/Reorder, and Rotate (no re-rasterization)
- * - True AES-256 PDF password encryption and Unlock PDF decryption
+ * - True AES-256 PDF password encryption with distinct random owner password and Unlock PDF decryption
  * - Binary-search Target-KB PDF compressor for Indian government portals (100KB/200KB/500KB/1MB)
  */
 @Singleton
@@ -51,8 +54,11 @@ class PdfBoxEngine @Inject constructor(
             val merger = PDFMergerUtility()
             valid.forEach { merger.addSource(it) }
             merger.destinationFileName = temp.absolutePath
-            merger.mergeDocuments(null)
+            merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (_: OutOfMemoryError) {
+            temp.delete()
+            false
         } catch (_: Exception) {
             temp.delete()
             false
@@ -72,11 +78,11 @@ class PdfBoxEngine @Inject constructor(
         outputFile.parentFile?.mkdirs()
         val temp = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            PDDocument.load(inputFile).use { source ->
+            PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { source ->
                 val total = source.numberOfPages
                 val validIndices = oneBasedPageIndices.filter { it in 1..total }
                 if (validIndices.isEmpty()) return false
-                PDDocument().use { target ->
+                PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { target ->
                     validIndices.forEach { oneBased ->
                         val srcPage = source.getPage(oneBased - 1)
                         target.importPage(srcPage)
@@ -85,6 +91,9 @@ class PdfBoxEngine @Inject constructor(
                 }
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (_: OutOfMemoryError) {
+            temp.delete()
+            false
         } catch (_: Exception) {
             temp.delete()
             false
@@ -92,7 +101,7 @@ class PdfBoxEngine @Inject constructor(
     }
 
     /**
-     * Rotates pages in [inputFile] losslessly via PDF page rotation metadata (0/90/180/270).
+     * Rotates pages in [inputFile] losslessly via PDF page rotation metadata (must be a multiple of 90°).
      */
     fun rotatePdfLossless(
         inputFile: File,
@@ -101,11 +110,12 @@ class PdfBoxEngine @Inject constructor(
         oneBasedPagesToRotate: Set<Int>? = null
     ): Boolean {
         if (!inputFile.exists()) return false
+        if (degrees % 90 != 0) return false
         val delta = ((degrees % 360) + 360) % 360
         outputFile.parentFile?.mkdirs()
         val temp = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            PDDocument.load(inputFile).use { doc ->
+            PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val total = doc.numberOfPages
                 for (idx in 0 until total) {
                     if (oneBasedPagesToRotate == null || (idx + 1) in oneBasedPagesToRotate) {
@@ -116,6 +126,9 @@ class PdfBoxEngine @Inject constructor(
                 doc.save(temp)
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (_: OutOfMemoryError) {
+            temp.delete()
+            false
         } catch (_: Exception) {
             temp.delete()
             false
@@ -125,24 +138,32 @@ class PdfBoxEngine @Inject constructor(
     /**
      * Protects [inputFile] with genuine AES-256 PDF standard security encryption so the exported
      * PDF requires [userPassword] in any PDF reader outside ScanKaro.
+     * When [ownerPassword] is omitted or blank, a cryptographically random 32-byte owner secret is
+     * generated so [AccessPermission.setCanModify] = false is enforced rather than bypassed by the
+     * user password.
      */
     fun encryptPdfAes256(
         inputFile: File,
         outputFile: File,
         userPassword: String,
-        ownerPassword: String = userPassword
+        ownerPassword: String? = null
     ): Boolean {
         if (!inputFile.exists() || userPassword.isBlank()) return false
+        val effectiveOwnerPassword = if (!ownerPassword.isNullOrBlank()) {
+            ownerPassword
+        } else {
+            generateRandomOwnerPassword()
+        }
         outputFile.parentFile?.mkdirs()
         val temp = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            PDDocument.load(inputFile).use { doc ->
+            PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val accessPermission = AccessPermission().apply {
                     setCanPrint(true)
                     setCanExtractContent(true)
                     setCanModify(false)
                 }
-                val policy = StandardProtectionPolicy(ownerPassword, userPassword, accessPermission).apply {
+                val policy = StandardProtectionPolicy(effectiveOwnerPassword, userPassword, accessPermission).apply {
                     encryptionKeyLength = 256
                     isPreferAES = true
                 }
@@ -150,6 +171,9 @@ class PdfBoxEngine @Inject constructor(
                 doc.save(temp)
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (_: OutOfMemoryError) {
+            temp.delete()
+            false
         } catch (_: Exception) {
             temp.delete()
             false
@@ -168,7 +192,7 @@ class PdfBoxEngine @Inject constructor(
         outputFile.parentFile?.mkdirs()
         val temp = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
         return try {
-            PDDocument.load(inputFile, password).use { doc ->
+            PDDocument.load(inputFile, password, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 if (!doc.isEncrypted) {
                     temp.delete()
                     return PdfUnlockResult.NotEncrypted
@@ -185,6 +209,9 @@ class PdfBoxEngine @Inject constructor(
         } catch (_: InvalidPasswordException) {
             temp.delete()
             PdfUnlockResult.WrongPassword
+        } catch (_: OutOfMemoryError) {
+            temp.delete()
+            PdfUnlockResult.Failed
         } catch (_: Exception) {
             temp.delete()
             PdfUnlockResult.Failed
@@ -194,9 +221,11 @@ class PdfBoxEngine @Inject constructor(
     fun isPdfEncrypted(inputFile: File): Boolean {
         if (!inputFile.exists()) return false
         return try {
-            PDDocument.load(inputFile).use { it.isEncrypted }
+            PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { it.isEncrypted }
         } catch (_: InvalidPasswordException) {
             true
+        } catch (_: OutOfMemoryError) {
+            false
         } catch (_: Exception) {
             false
         }
@@ -211,7 +240,8 @@ class PdfBoxEngine @Inject constructor(
     fun compressImagesToTargetKbPdf(
         imageFiles: List<File>,
         outputPdfFile: File,
-        targetKb: Int
+        targetKb: Int,
+        checkCancelled: () -> Unit = {}
     ): TargetSizePdfResult? {
         val valid = imageFiles.filter { it.exists() && it.length() > 0L }
         if (valid.isEmpty() || targetKb < 20) return null
@@ -219,56 +249,56 @@ class PdfBoxEngine @Inject constructor(
 
         // Ordered from sharpest resolution down to compact portal-safe resolution
         val resolutionTiers = listOf(1800, 1400, 1100, 850, 650, 480)
-        var bestFile: File? = null
-        var bestBytes = Long.MAX_VALUE
-        var bestQuality = 30
-        var bestMaxPx = resolutionTiers.last()
+        var bestFallbackFile: File? = null
+        var bestFallbackBytes = Long.MAX_VALUE
+        var bestFallbackQuality = 18
+        var bestFallbackMaxPx = resolutionTiers.last()
 
         val scratchDir = File(outputPdfFile.parentFile ?: valid.first().parentFile, ".target_kb_${System.nanoTime()}")
             .apply { mkdirs() }
 
         try {
             for (maxPx in resolutionTiers) {
+                checkCancelled()
                 var lowQ = 18
                 var highQ = 92
-                var tierBestFile: File? = null
-                var tierBestBytes = Long.MAX_VALUE
-                var tierBestQ = lowQ
 
                 // Quick check at minimum quality for this resolution tier
                 val minCandidate = File(scratchDir, "cand_${maxPx}_$lowQ.pdf")
-                if (!writeJpegBackedPdf(valid, minCandidate, maxPx, lowQ)) continue
-                val minBytes = minCandidate.length()
-                if (minBytes < bestBytes) {
-                    bestFile?.delete()
-                    bestFile = minCandidate
-                    bestBytes = minBytes
-                    bestQuality = lowQ
-                    bestMaxPx = maxPx
-                } else {
+                if (!writeJpegBackedPdf(valid, minCandidate, maxPx, lowQ, checkCancelled)) {
                     minCandidate.delete()
+                    continue
                 }
+                val minBytes = minCandidate.length()
 
                 if (minBytes > targetBytes) {
-                    // Even minimum quality at this resolution exceeds target; step down resolution
+                    // Even minimum quality at this resolution exceeds target; track smallest fallback and step down
+                    if (minBytes < bestFallbackBytes) {
+                        bestFallbackFile?.delete()
+                        bestFallbackFile = minCandidate
+                        bestFallbackBytes = minBytes
+                        bestFallbackQuality = lowQ
+                        bestFallbackMaxPx = maxPx
+                    } else {
+                        minCandidate.delete()
+                    }
                     continue
                 }
 
-                // Target is achievable at this resolution tier! Binary search for highest quality <= targetBytes.
-                tierBestFile = bestFile
-                tierBestBytes = minBytes
-                tierBestQ = lowQ
+                // Target is achievable at THIS resolution tier! Binary search for highest quality <= targetBytes.
+                var tierBestFile: File = minCandidate
+                var tierBestBytes = minBytes
+                var tierBestQ = lowQ
                 lowQ += 1
 
                 while (lowQ <= highQ) {
+                    checkCancelled()
                     val midQ = (lowQ + highQ) / 2
                     val cand = File(scratchDir, "cand_${maxPx}_$midQ.pdf")
-                    if (writeJpegBackedPdf(valid, cand, maxPx, midQ)) {
+                    if (writeJpegBackedPdf(valid, cand, maxPx, midQ, checkCancelled)) {
                         val size = cand.length()
                         if (size <= targetBytes) {
-                            if (tierBestFile != null && tierBestFile !== bestFile) {
-                                tierBestFile.delete()
-                            }
+                            tierBestFile.delete()
                             tierBestFile = cand
                             tierBestBytes = size
                             tierBestQ = midQ
@@ -283,30 +313,28 @@ class PdfBoxEngine @Inject constructor(
                     }
                 }
 
-                if (tierBestFile != null && tierBestBytes <= targetBytes) {
-                    if (ImageProcessor.replaceFileAtomically(tierBestFile, outputPdfFile)) {
-                        return TargetSizePdfResult(
-                            outputFile = outputPdfFile,
-                            finalBytes = outputPdfFile.length(),
-                            targetKb = targetKb,
-                            metTarget = outputPdfFile.length() <= targetBytes,
-                            finalQuality = tierBestQ,
-                            finalMaxPx = maxPx
-                        )
-                    }
+                if (tierBestBytes <= targetBytes && ImageProcessor.replaceFileAtomically(tierBestFile, outputPdfFile)) {
+                    return TargetSizePdfResult(
+                        outputFile = outputPdfFile,
+                        finalBytes = outputPdfFile.length(),
+                        targetKb = targetKb,
+                        metTarget = outputPdfFile.length() <= targetBytes,
+                        finalQuality = tierBestQ,
+                        finalMaxPx = maxPx
+                    )
                 }
             }
 
             // Fallback: write smallest achieved candidate even if page count makes exact target impossible
-            val fallback = bestFile ?: return null
+            val fallback = bestFallbackFile ?: return null
             return if (ImageProcessor.replaceFileAtomically(fallback, outputPdfFile)) {
                 TargetSizePdfResult(
                     outputFile = outputPdfFile,
                     finalBytes = outputPdfFile.length(),
                     targetKb = targetKb,
                     metTarget = outputPdfFile.length() <= targetBytes,
-                    finalQuality = bestQuality,
-                    finalMaxPx = bestMaxPx
+                    finalQuality = bestFallbackQuality,
+                    finalMaxPx = bestFallbackMaxPx
                 )
             } else {
                 null
@@ -320,11 +348,13 @@ class PdfBoxEngine @Inject constructor(
         imageFiles: List<File>,
         outputPdf: File,
         maxPx: Int,
-        jpegQuality: Int
+        jpegQuality: Int,
+        checkCancelled: () -> Unit
     ): Boolean {
         return try {
-            PDDocument().use { doc ->
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 imageFiles.forEach { file ->
+                    checkCancelled()
                     val bmp = imageProcessor.decodeSampledBitmap(
                         file = file,
                         reqWidth = maxPx,
@@ -369,5 +399,21 @@ class PdfBoxEngine @Inject constructor(
             outputPdf.delete()
             false
         }
+    }
+
+    private fun generateRandomOwnerPassword(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val hex = StringBuilder(64)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            hex.append(HEX_CHARS[v ushr 4])
+            hex.append(HEX_CHARS[v and 0x0F])
+        }
+        return hex.toString()
+    }
+
+    companion object {
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 }

@@ -71,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -288,6 +289,7 @@ fun ToolsTabContent(
                                 rowTools.forEach { tool ->
                                     ToolCircularTile(
                                         tool = tool,
+                                        enabled = !isBusy,
                                         onClick = { onToolSelected(tool.id) },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -307,14 +309,16 @@ fun ToolsTabContent(
 @Composable
 private fun ToolCircularTile(
     tool: ToolGridItem,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 4.dp, horizontal = 2.dp)
             .testTag("tool_item_${tool.id.name.lowercase()}")
     ) {

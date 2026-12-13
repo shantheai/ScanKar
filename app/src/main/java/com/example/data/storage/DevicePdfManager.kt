@@ -128,8 +128,14 @@ class DevicePdfManager @Inject constructor(
     companion object {
         private const val MAX_SCAN_RESULTS = 250
 
-        fun hasAllFilesAccess(@Suppress("UNUSED_PARAMETER") context: Context): Boolean =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+        fun hasAllFilesAccess(context: Context): Boolean {
+            // Play-policy-compliant: never uses MANAGE_EXTERNAL_STORAGE.
+            // On Android 10+ (API 29+), scoped storage limits MediaStore to app-owned/public files;
+            // on API 23-28, report whether READ_EXTERNAL_STORAGE is currently granted (if declared).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+            return context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
 
         fun combineDisplayPath(relOrFullPath: String, name: String): String {
             val cleanedPath = relOrFullPath.trim().replace('\\', '/').trimEnd('/')

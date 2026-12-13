@@ -170,31 +170,31 @@ class PdfToolsEngine @Inject constructor(
                     var g = (px shr 8) and 0xFF
                     var b = px and 0xFF
 
-                    val maxC = maxOf(r, maxOf(g, b))
-                    val minC = minOf(r, minOf(g, b))
-                    val chroma = maxC - minC
-                    val luma = (0.299f * r + 0.587f * g + 0.114f * b)
-
-                    // Highlight glare roll-off: compress blown reflections (> glareKnee)
-                    if (luma > glareKnee && chroma < 38) {
-                        val excess = luma - glareKnee
-                        val compressed = glareKnee + excess * 0.42f
-                        val scale = compressed / luma.coerceAtLeast(1f)
-                        r = (r * scale).toInt().coerceIn(0, 255)
-                        g = (g * scale).toInt().coerceIn(0, 255)
-                        b = (b * scale).toInt().coerceIn(0, 255)
-                    }
-
-                    // Local contrast & ink vibrancy boost around mid-point
+                    // Local contrast & ink vibrancy boost around mid-point first
                     val cr = ((r - 128f) * contrast + 122f).coerceIn(0f, 255f)
                     val cg = ((g - 128f) * contrast + 122f).coerceIn(0f, 255f)
                     val cb = ((b - 128f) * contrast + 122f).coerceIn(0f, 255f)
 
                     val gray = 0.299f * cr + 0.587f * cg + 0.114f * cb
-                    val nr = (gray + (cr - gray) * satBoost).toInt().coerceIn(0, 255)
-                    val ng = (gray + (cg - gray) * satBoost).toInt().coerceIn(0, 255)
-                    val nb = (gray + (cb - gray) * satBoost).toInt().coerceIn(0, 255)
-                    buf[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    var nr = (gray + (cr - gray) * satBoost).coerceIn(0f, 255f)
+                    var ng = (gray + (cg - gray) * satBoost).coerceIn(0f, 255f)
+                    var nb = (gray + (cb - gray) * satBoost).coerceIn(0f, 255f)
+
+                    // Highlight glare roll-off AFTER contrast stretch so specular hotspots stay suppressed
+                    val postMax = maxOf(nr, maxOf(ng, nb))
+                    val postMin = minOf(nr, minOf(ng, nb))
+                    val postChroma = postMax - postMin
+                    val postLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb
+                    if (postLuma > glareKnee && postChroma < 42f) {
+                        val excess = postLuma - glareKnee
+                        val compressed = glareKnee + excess * 0.42f
+                        val scale = compressed / postLuma.coerceAtLeast(1f)
+                        nr = (nr * scale).coerceIn(0f, 255f)
+                        ng = (ng * scale).coerceIn(0f, 255f)
+                        nb = (nb * scale).coerceIn(0f, 255f)
+                    }
+
+                    buf[i] = (0xFF shl 24) or (nr.toInt() shl 16) or (ng.toInt() shl 8) or nb.toInt()
                 }
                 src.setPixels(buf, 0, w, 0, y, w, rows)
                 y += rows

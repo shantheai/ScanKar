@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Portrait
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +45,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -69,6 +73,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.model.DocumentWithDetails
@@ -98,6 +105,7 @@ fun DocumentPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -315,6 +323,7 @@ fun MergeDocumentsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -481,6 +490,7 @@ fun ExtractPagesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -587,6 +597,7 @@ fun CompressDocumentSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -743,10 +754,12 @@ fun ProtectPdfOptionsDialog(
     val ext = ScanKaroTheme.extendedColors
     var pdfPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     val passwordValid = pdfPassword.length >= 4 && pdfPassword == confirmPassword
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = {
             Text(
                 text = stringResource(R.string.protect_pdf_dialog_title),
@@ -801,7 +814,20 @@ fun ProtectPdfOptionsDialog(
                     value = pdfPassword,
                     onValueChange = { pdfPassword = it },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                            )
+                        }
+                    },
+                    isError = pdfPassword.isNotEmpty() && pdfPassword.length < 4,
                     label = { Text(stringResource(R.string.protect_pdf_password_hint)) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -811,13 +837,24 @@ fun ProtectPdfOptionsDialog(
                     value = confirmPassword,
                     onValueChange = { confirmPassword = it },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     label = { Text(stringResource(R.string.protect_pdf_confirm_hint)) },
                     isError = confirmPassword.isNotEmpty() && confirmPassword != pdfPassword,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("protect_pdf_confirm_input")
                 )
+                if (!passwordValid && (pdfPassword.isNotEmpty() || confirmPassword.isNotEmpty())) {
+                    Text(
+                        text = stringResource(R.string.protect_pdf_password_error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
@@ -847,8 +884,10 @@ fun UnlockPdfPasswordDialog(
     onUnlock: (password: String) -> Unit
 ) {
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = {
             Text(
                 text = stringResource(R.string.tool_unlock_pdf),
@@ -866,7 +905,19 @@ fun UnlockPdfPasswordDialog(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                            )
+                        }
+                    },
                     label = { Text(stringResource(R.string.unlock_pdf_password_label)) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -899,6 +950,8 @@ fun UnlockPdfPasswordDialog(
 @Composable
 fun IdPhotoMakerSheet(
     onDismiss: () -> Unit,
+    onBeginExternalIntent: () -> Unit = {},
+    onEndExternalIntent: () -> Unit = {},
     onCreateSheet: (Uri, IdPhotoFormat, String?) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
@@ -909,6 +962,7 @@ fun IdPhotoMakerSheet(
     val portraitPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
+        onEndExternalIntent()
         if (uri != null) selectedUri = uri
     }
 
@@ -919,6 +973,7 @@ fun IdPhotoMakerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -965,6 +1020,7 @@ fun IdPhotoMakerSheet(
 
             OutlinedButton(
                 onClick = {
+                    onBeginExternalIntent()
                     portraitPicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )

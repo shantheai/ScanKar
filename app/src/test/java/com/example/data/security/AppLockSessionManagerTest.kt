@@ -129,12 +129,39 @@ class AppLockSessionManagerTest {
     }
 
     @Test
-    fun `settings repository persists biometric and grace period preferences cleanly`() = runTest {
+    fun `settings repository persists biometric, screenshot protection, and grace period preferences cleanly`() = runTest {
         settingsRepository.setBiometricUnlockEnabled(true)
+        settingsRepository.setScreenshotProtectionEnabled(true)
         settingsRepository.setAppLockGracePeriod(com.example.data.model.AppLockGracePeriod.MINUTES_5)
 
         val settings = settingsRepository.settingsFlow.first()
         assertTrue(settings.biometricUnlockEnabled)
+        assertTrue(settings.screenshotProtectionEnabled)
         assertEquals(com.example.data.model.AppLockGracePeriod.MINUTES_5, settings.appLockGracePeriod)
+    }
+
+    @Test
+    fun `external intent flow expires after maxWindowMs and biometric unlock is blocked during PIN lockout`() = runTest {
+        val clock = FakeClock(elapsedMs = 100_000L, bootCountValue = 2)
+        val manager = AppLockSessionManager(settingsRepository, pinLockManager, clock)
+        manager.updateGracePeriodMs(0L)
+        manager.unlockSession()
+
+        // Exceeding external intent window must lock on foreground
+        manager.beginExternalIntentFlow(maxWindowMs = 45_000L)
+        manager.onAppBackgrounded()
+        clock.elapsedMs += 60_000L
+        manager.onAppForegrounded()
+        assertFalse(manager.isSessionUnlocked.value)
+
+        // Trigger 5 wrong PIN attempts -> lockout
+        val creds = pinLockManager.createCredentials("4321")!!
+        settingsRepository.savePinCredentials(creds.hash, creds.salt)
+        settingsRepository.resetPinAttempts()
+        repeat(5) { manager.verifyPin("0000") }
+
+        // Biometric unlock must be rejected while PIN lockout is active (V7-HIGH-02)
+        assertFalse(manager.onBiometricUnlockVerified())
+        assertFalse(manager.isSessionUnlocked.value)
     }
 }

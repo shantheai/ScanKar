@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,7 +70,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.security.BiometricHelper
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -162,11 +168,25 @@ fun PdfToolsScreen(
     var showPinSetupForLock by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var pendingLockedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pinDialogError by remember { mutableStateOf<String?>(null) }
+    var pinLockoutSeconds by remember { mutableStateOf(0L) }
+    var isVerifyingPin by remember { mutableStateOf(false) }
     var pdfInfoSummary by remember { mutableStateOf<PdfInfoSummary?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                unlockedMergeDocIds = emptySet()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        toolsViewModel.endExternalIntentFlow()
         val forMerge = pendingFileManagerForMerge
         val tool = pendingFileManagerTool
         pendingFileManagerForMerge = false
@@ -184,6 +204,7 @@ fun PdfToolsScreen(
     val imagesToPdfPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
+        toolsViewModel.endExternalIntentFlow()
         if (uris.isNotEmpty()) toolsViewModel.importImagesAsPdf(uris)
     }
 
@@ -222,6 +243,9 @@ fun PdfToolsScreen(
     fun executeOnDocument(tool: ScanKaroToolId, item: DocumentWithDetails) {
         if (item.document.isLocked && homeState.settings.hasPinConfigured) {
             pinDialogError = null
+            scope.launch {
+                pinLockoutSeconds = toolsViewModel.remainingLockoutSeconds()
+            }
             pendingLockedAction = {
                 toolsViewModel.markDocumentUnlocked(item.document.id)
                 executeOnDocumentUnlocked(tool, item)
@@ -363,6 +387,7 @@ fun PdfToolsScreen(
     }
 
     fun onTileTapped(tool: ScanKaroToolId) {
+        if (isBusy) return
         when (tool) {
             ScanKaroToolId.IMAGES_TO_PDF -> {
                 if (!homeState.settings.allowGalleryImport) {
@@ -493,6 +518,7 @@ fun PdfToolsScreen(
                     PdfToolSectionGrid(
                         title = stringResource(R.string.tools_cat_convert),
                         tools = convertTools,
+                        enabled = !isBusy,
                         onTileClick = ::onTileTapped
                     )
                 }
@@ -501,6 +527,7 @@ fun PdfToolsScreen(
                     PdfToolSectionGrid(
                         title = stringResource(R.string.tools_cat_edit),
                         tools = editTools,
+                        enabled = !isBusy,
                         onTileClick = ::onTileTapped
                     )
                 }
@@ -509,6 +536,7 @@ fun PdfToolsScreen(
                     PdfToolSectionGrid(
                         title = stringResource(R.string.pdf_tools_cat_manage),
                         tools = utilityTools,
+                        enabled = !isBusy,
                         onTileClick = ::onTileTapped
                     )
                 }
@@ -573,10 +601,12 @@ fun PdfToolsScreen(
             isScanning = isScanningDevicePdfs,
             onRefreshPdfs = toolsViewModel::refreshDevicePdfs,
             onImportDevicePdf = { item ->
+                showDevicePdfSheet = false
                 devicePdfSheetTargetTool = null
                 toolsViewModel.importDevicePdfItem(item = item, targetTool = activeTargetTool)
             },
             onFallbackSystemPicker = {
+                showDevicePdfSheet = false
                 pendingFileManagerTool = activeTargetTool
                 pendingFileManagerForMerge = false
                 devicePdfSheetTargetTool = null
@@ -626,10 +656,14 @@ fun PdfToolsScreen(
         MergeDocumentsSheet(
             documents = allDocuments,
             initialSelectedIds = mergeSelectedIds,
-            onDismiss = { showMergeSheet = false },
+            onDismiss = {
+                showMergeSheet = false
+                unlockedMergeDocIds = emptySet()
+            },
             onConfirmMerge = { ids, title ->
                 showMergeSheet = false
                 mergeSelectedIds = emptySet()
+                unlockedMergeDocIds = emptySet()
                 toolsViewModel.mergeDocuments(ids, title)
             },
             onImportFromFiles = {
@@ -642,7 +676,11 @@ fun PdfToolsScreen(
             unlockedDocIds = unlockedMergeDocIds,
             onRequestUnlockForMerge = { lockedDoc ->
                 pinDialogError = null
+                scope.launch {
+                    pinLockoutSeconds = toolsViewModel.remainingLockoutSeconds()
+                }
                 pendingLockedAction = {
+                    toolsViewModel.markDocumentUnlocked(lockedDoc.document.id)
                     unlockedMergeDocIds = unlockedMergeDocIds + lockedDoc.document.id
                     mergeSelectedIds = mergeSelectedIds + lockedDoc.document.id
                 }
@@ -795,32 +833,85 @@ fun PdfToolsScreen(
     }
 
     pendingLockedAction?.let { action ->
+        val biometricAllowed = homeState.settings.biometricUnlockEnabled &&
+            BiometricHelper.canAuthenticate(context) &&
+            pinLockoutSeconds <= 0L
+        val biometricClick: (() -> Unit)? = if (biometricAllowed) {
+            {
+                val activity = BiometricHelper.findFragmentActivity(context)
+                if (activity != null) {
+                    BiometricHelper.authenticate(
+                        activity = activity,
+                        title = context.getString(R.string.pin_unlock_doc_title),
+                        subtitle = context.getString(R.string.pin_unlock_doc_subtitle),
+                        negativeButtonText = context.getString(R.string.biometric_use_pin),
+                        onSuccess = {
+                            scope.launch {
+                                if (toolsViewModel.onBiometricUnlockVerified()) {
+                                    pinDialogError = null
+                                    pinLockoutSeconds = 0L
+                                    val toRun = pendingLockedAction
+                                    pendingLockedAction = null
+                                    toRun?.invoke()
+                                } else {
+                                    val rem = toolsViewModel.remainingLockoutSeconds()
+                                    pinLockoutSeconds = rem
+                                    pinDialogError = context.getString(R.string.pin_lockout_error, rem)
+                                }
+                            }
+                        },
+                        onError = { err -> pinDialogError = err }
+                    )
+                }
+            }
+        } else {
+            null
+        }
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
             errorMessage = pinDialogError,
+            lockoutRemainingSeconds = pinLockoutSeconds,
+            isVerifying = isVerifyingPin,
+            onLockoutExpired = {
+                pinLockoutSeconds = 0L
+                pinDialogError = null
+            },
+            onBiometricClick = biometricClick,
             onDismiss = {
                 pendingLockedAction = null
                 pinDialogError = null
+                pinLockoutSeconds = 0L
             },
             onSubmitPin = { enteredPin ->
+                if (isVerifyingPin) return@PinEntryDialog
                 scope.launch {
-                    when (val outcome = toolsViewModel.verifyPinWithLockout(enteredPin)) {
-                        PinVerifyOutcome.Success -> {
-                            pinDialogError = null
-                            val toRun = pendingLockedAction
-                            pendingLockedAction = null
-                            toRun?.invoke()
+                    isVerifyingPin = true
+                    try {
+                        when (val outcome = toolsViewModel.verifyPinWithLockout(enteredPin)) {
+                            PinVerifyOutcome.Success -> {
+                                pinDialogError = null
+                                pinLockoutSeconds = 0L
+                                val toRun = pendingLockedAction
+                                pendingLockedAction = null
+                                toRun?.invoke()
+                            }
+                            is PinVerifyOutcome.Incorrect -> {
+                                pinDialogError = context.getString(R.string.pin_incorrect_error)
+                            }
+                            is PinVerifyOutcome.LockedOut -> {
+                                pinLockoutSeconds = outcome.remainingSeconds
+                                pinDialogError = context.getString(
+                                    R.string.pin_lockout_error,
+                                    outcome.remainingSeconds
+                                )
+                            }
+                            PinVerifyOutcome.KeystoreCorrupted -> {
+                                pinDialogError = context.getString(R.string.security_keystore_corrupted_error)
+                            }
                         }
-                        is PinVerifyOutcome.Incorrect -> {
-                            pinDialogError = context.getString(R.string.pin_incorrect_error)
-                        }
-                        is PinVerifyOutcome.LockedOut -> {
-                            pinDialogError = context.getString(
-                                R.string.pin_lockout_error,
-                                outcome.remainingSeconds
-                            )
-                        }
+                    } finally {
+                        isVerifyingPin = false
                     }
                 }
             }
@@ -841,6 +932,7 @@ fun PdfToolsScreen(
 private fun PdfToolSectionGrid(
     title: String,
     tools: List<PdfToolTileSpec>,
+    enabled: Boolean = true,
     onTileClick: (ScanKaroToolId) -> Unit
 ) {
     Column(
@@ -866,8 +958,9 @@ private fun PdfToolSectionGrid(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .weight(1f)
+                                .alpha(if (enabled) 1f else 0.5f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onTileClick(tile.id) }
+                                .clickable(enabled = enabled) { onTileClick(tile.id) }
                                 .padding(vertical = 4.dp, horizontal = 2.dp)
                                 .testTag("pdf_tool_${tile.id.name.lowercase()}")
                         ) {

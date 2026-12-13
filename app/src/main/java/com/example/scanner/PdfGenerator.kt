@@ -165,15 +165,21 @@ class PdfGenerator @Inject constructor(
 
             outputPdfFile.parentFile?.mkdirs()
             val tempPdf = File(outputPdfFile.parentFile, "${outputPdfFile.name}.${System.nanoTime()}.tmp")
-            FileOutputStream(tempPdf).use { out ->
-                pdfDocument.writeTo(out)
-                out.flush()
+            return try {
+                FileOutputStream(tempPdf).use { out ->
+                    pdfDocument.writeTo(out)
+                    out.flush()
+                }
+                if (tempPdf.length() <= 0L) {
+                    false
+                } else {
+                    ImageProcessor.replaceFileAtomically(tempPdf, outputPdfFile)
+                }
+            } finally {
+                if (tempPdf.exists()) {
+                    runCatching { tempPdf.delete() }
+                }
             }
-            if (tempPdf.length() <= 0L) {
-                tempPdf.delete()
-                return false
-            }
-            return ImageProcessor.replaceFileAtomically(tempPdf, outputPdfFile)
         } catch (_: OutOfMemoryError) {
             return false
         } catch (_: Exception) {

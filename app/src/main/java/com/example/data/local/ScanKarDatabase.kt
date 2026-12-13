@@ -99,9 +99,11 @@ abstract class ScanKarDatabase : RoomDatabase() {
                         d.id,
                         d.title,
                         CASE WHEN d.isLocked = 1 THEN '' ELSE d.tagsCsv END,
-                        CASE WHEN d.isLocked = 1 THEN '' ELSE COALESCE(
-                            (SELECT GROUP_CONCAT(p.extractedText, char(10)) FROM pages p WHERE p.documentId = d.id),
-                            ''
+                        CASE WHEN d.isLocked = 1 THEN '' ELSE TRIM(
+                            COALESCE(
+                                (SELECT GROUP_CONCAT(p.extractedText, char(10)) FROM pages p WHERE p.documentId = d.id),
+                                ''
+                            ) || char(10) || COALESCE(d.tableJson, '')
                         ) END
                     FROM documents d
                     """.trimIndent()

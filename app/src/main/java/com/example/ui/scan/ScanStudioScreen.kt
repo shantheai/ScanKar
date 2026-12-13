@@ -77,10 +77,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,6 +112,8 @@ import com.example.R
 import com.example.data.model.IdCardSubType
 import com.example.data.model.ScanStudioMode
 import com.example.data.model.ScannerCleanupMode
+import com.example.scanner.DocumentEdgeDetector
+import com.example.scanner.NormalizedQuad
 import com.example.scanner.ShareIntentHelper
 import com.example.ui.common.BarcodeResultsBottomSheet
 import kotlinx.coroutines.launch
@@ -118,6 +123,7 @@ private val BatchBadgeCoral = Color(0xFFF26457)
 @Composable
 fun ScanStudioScreen(
     initialModeName: String = ScanStudioMode.SINGLE.name,
+    appendToDocumentId: Long? = null,
     onNavigateBack: () -> Unit,
     onOpenDocument: (Long, Int) -> Unit,
     viewModel: ScanStudioViewModel = hiltViewModel()
@@ -128,6 +134,10 @@ fun ScanStudioScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(appendToDocumentId) {
+        viewModel.setAppendTarget(appendToDocumentId)
+    }
+
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val reviewPages by viewModel.reviewPages.collectAsStateWithLifecycle()
     val idCardFrontFile by viewModel.idCardFrontFile.collectAsStateWithLifecycle()
@@ -137,7 +147,12 @@ fun ScanStudioScreen(
     val preferredReviewIndex by viewModel.preferredReviewIndex.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val barcodeResults by viewModel.barcodeResults.collectAsStateWithLifecycle()
+    val appendTargetId by viewModel.appendToDocumentId.collectAsStateWithLifecycle()
     var liveLightingHint by remember { mutableStateOf<String?>(null) }
+    var liveDetectedQuad by remember { mutableStateOf<NormalizedQuad?>(null) }
+    var liveStabilityProgress by remember { mutableFloatStateOf(0f) }
+    var stableSinceMs by remember { mutableLongStateOf(0L) }
+    var lastAutoCaptureMs by remember { mutableLongStateOf(0L) }
 
     val startMode = remember(initialModeName) {
         ScanStudioMode.entries.firstOrNull { it.name == initialModeName } ?: ScanStudioMode.SINGLE
@@ -148,6 +163,7 @@ fun ScanStudioScreen(
     var flashMode by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var hasFlashUnit by remember { mutableStateOf(true) }
     var autoEnhance by rememberSaveable { mutableStateOf(true) }
+    var autoCaptureEnabled by rememberSaveable { mutableStateOf(true) }
     var hdEnabled by rememberSaveable { mutableStateOf(true) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -208,18 +224,21 @@ fun ScanStudioScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
+        viewModel.endExternalIntentFlow()
         if (uris.isNotEmpty()) viewModel.importGalleryImages(uris)
     }
 
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        viewModel.endExternalIntentFlow()
         if (uri != null) viewModel.importPdfUri(uri)
     }
 
     val mlKitScannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
+        viewModel.endExternalIntentFlow()
         if (result.resultCode == Activity.RESULT_OK) {
             val payload = viewModel.scannerManager.parseActivityResult(result.data)
             if (payload != null) {
@@ -282,7 +301,10 @@ fun ScanStudioScreen(
         val capturedMode = activeMode
         val capturedSubType = idCardSubType
         val capturedAutoEnhance = autoEnhance
+        val capturedHintQuad = liveDetectedQuad
         isTakingPhoto = true
+        liveStabilityProgress = 0f
+        stableSinceMs = 0L
         capture.flashMode = if (hasFlashUnit) flashMode else ImageCapture.FLASH_MODE_OFF
         val outputFile = viewModel.createCaptureTempFile()
         val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
@@ -296,7 +318,8 @@ fun ScanStudioScreen(
                         capturedFile = outputFile,
                         mode = capturedMode,
                         idCardSubType = capturedSubType,
-                        autoEnhance = capturedAutoEnhance
+                        autoEnhance = capturedAutoEnhance,
+                        hintQuad = capturedHintQuad
                     )
                 }
 
@@ -324,6 +347,7 @@ fun ScanStudioScreen(
                 )
                 mlKitScannerLauncher.launch(IntentSenderRequest.Builder(sender).build())
             } catch (_: Exception) {
+                viewModel.cancelExternalIntentFlow()
                 snackbarHostState.showSnackbar(context.getString(R.string.scanner_fallback_dialog_message))
             }
         }
@@ -337,6 +361,7 @@ fun ScanStudioScreen(
             isSaving = isProcessing,
             filterEngine = viewModel.filterEngine,
             snackbarHostState = snackbarHostState,
+            isAppendMode = appendTargetId != null,
             onNavigateBackToCamera = { viewModel.returnToCameraFromReview() },
             onAddPage = { viewModel.returnToCameraToAddPage() },
             onRetakePage = { idx -> viewModel.startRetakePage(idx) },
@@ -349,7 +374,8 @@ fun ScanStudioScreen(
             onApplyFilterToAll = { filter, brightness, contrast ->
                 viewModel.applyFilterToAllPages(filter, brightness, contrast)
             },
-            onUpdatePageCrop = { idx, crop -> viewModel.updatePageCrop(idx, crop) },
+            onUpdatePageCrop = { idx, quad -> viewModel.updatePageCropQuad(idx, quad) },
+            onAutoDetectCrop = { page -> viewModel.detectQuadForPage(page) },
             onUpdateTitle = { newTitle -> viewModel.updateDocumentTitle(newTitle) },
             onConfirmSave = { viewModel.saveReviewedDocument(activeMode) }
         )
@@ -466,21 +492,34 @@ fun ScanStudioScreen(
                         )
                     }
 
-                    // Prominent one-tap Auto-Scan (ML Kit live edge detection & perspective warp)
+                    // Toggle live Auto-Capture lock-on (when quad stabilizes, auto-captures & straightens)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        color = if (autoCaptureEnabled) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                        } else {
+                            Color.Transparent
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (autoCaptureEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f)
+                        ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = !isTakingPhoto && !isProcessing) { launchMlKitAutoCrop() }
+                            .clickable(enabled = !isTakingPhoto && !isProcessing) {
+                                autoCaptureEnabled = !autoCaptureEnabled
+                                if (!autoCaptureEnabled) {
+                                    liveStabilityProgress = 0f
+                                    stableSinceMs = 0L
+                                }
+                            }
                             .testTag("scan_auto_edge_btn")
                     ) {
                         Text(
                             text = stringResource(R.string.scan_auto_edge_short),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = if (autoCaptureEnabled) Color.White else Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -544,19 +583,63 @@ fun ScanStudioScreen(
                         .background(Color(0xFF101316))
                 ) {
                     if (hasCameraPermission && !cameraBindError) {
+                        val supportsLiveEdge = activeMode != ScanStudioMode.SCAN_CODE &&
+                            activeMode != ScanStudioMode.ID_CARDS &&
+                            activeMode != ScanStudioMode.BOOK &&
+                            activeMode != ScanStudioMode.RESTORE_PHOTO
+
                         CameraPreviewSurface(
                             hdEnabled = hdEnabled,
                             flashMode = flashMode,
                             retryKey = cameraRetryKey,
+                            edgeDetector = viewModel.edgeDetector,
+                            enableLiveEdgeDetection = supportsLiveEdge && !isTakingPhoto && !isProcessing && !showAllFeatures,
                             onImageCaptureReady = { capture, flashAvailable ->
                                 imageCaptureRef.value = capture
                                 hasFlashUnit = flashAvailable
+                            },
+                            onCameraDisposed = {
+                                imageCaptureRef.value = null
+                                liveDetectedQuad = null
+                                liveStabilityProgress = 0f
                             },
                             onLightingFeedback = { luma, steady ->
                                 liveLightingHint = when {
                                     luma < 52 -> context.getString(R.string.scan_live_hint_low_light)
                                     !steady -> context.getString(R.string.scan_live_hint_hold_steady)
                                     else -> null
+                                }
+                            },
+                            onQuadDetected = { detected ->
+                                if (detected == null) {
+                                    liveDetectedQuad = null
+                                    liveStabilityProgress = 0f
+                                    stableSinceMs = 0L
+                                } else {
+                                    val prev = liveDetectedQuad
+                                    val smoothed = if (prev != null && prev.maxCornerDelta(detected) < 0.22f) {
+                                        prev.lerp(detected, 0.42f)
+                                    } else {
+                                        detected
+                                    }
+                                    val delta = prev?.maxCornerDelta(smoothed) ?: 1f
+                                    liveDetectedQuad = smoothed
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    if (autoCaptureEnabled && supportsLiveEdge && !isTakingPhoto && !isProcessing && !showAllFeatures && delta < 0.032f) {
+                                        if (stableSinceMs == 0L) stableSinceMs = now
+                                        val elapsed = now - stableSinceMs
+                                        val progress = (elapsed / 780f).coerceIn(0f, 1f)
+                                        liveStabilityProgress = progress
+                                        if (progress >= 1f && (now - lastAutoCaptureMs) >= 2_000L) {
+                                            lastAutoCaptureMs = now
+                                            stableSinceMs = 0L
+                                            liveStabilityProgress = 0f
+                                            triggerShutterCapture()
+                                        }
+                                    } else {
+                                        stableSinceMs = 0L
+                                        liveStabilityProgress = 0f
+                                    }
                                 }
                             },
                             onBindFailed = {
@@ -571,8 +654,35 @@ fun ScanStudioScreen(
                             idCardSubType = idCardSubType,
                             capturedIdSideCount = if (activeMode == ScanStudioMode.ID_CARDS && idCardFrontFile != null) 1 else 0,
                             onSelectIdCardSubType = { idCardSubType = it },
-                            liveFeedbackText = liveLightingHint
+                            liveFeedbackText = when {
+                                liveLightingHint != null -> liveLightingHint
+                                supportsLiveEdge && liveDetectedQuad != null && autoCaptureEnabled ->
+                                    stringResource(R.string.scan_live_hint_hold_auto_capture)
+                                else -> null
+                            },
+                            liveDetectedQuad = liveDetectedQuad,
+                            liveStabilityProgress = liveStabilityProgress,
+                            autoCaptureEnabled = autoCaptureEnabled
                         )
+
+                        if (appendTargetId != null && retakePageIndex == null) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color.Black.copy(alpha = 0.68f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.scan_adding_pages_banner),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
 
                         if (retakePageIndex != null) {
                             Surface(
@@ -903,12 +1013,19 @@ private fun CameraPreviewSurface(
     hdEnabled: Boolean,
     flashMode: Int,
     retryKey: Int,
+    edgeDetector: DocumentEdgeDetector,
+    enableLiveEdgeDetection: Boolean,
     onImageCaptureReady: (ImageCapture, Boolean) -> Unit,
+    onCameraDisposed: () -> Unit,
     onLightingFeedback: (avgLuma: Int, isSteady: Boolean) -> Unit,
+    onQuadDetected: (NormalizedQuad?) -> Unit,
     onBindFailed: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestEnableEdge by rememberUpdatedState(enableLiveEdgeDetection)
+    val latestOnQuadDetected by rememberUpdatedState(onQuadDetected)
+    val latestOnLightingFeedback by rememberUpdatedState(onLightingFeedback)
     val previewView = remember {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -953,7 +1070,8 @@ private fun CameraPreviewSurface(
                             .setFlashMode(flashMode)
                             .build()
 
-                        var lastSampleMs = 0L
+                        var lastLumaSampleMs = 0L
+                        var lastEdgeSampleMs = 0L
                         var prevMeanLuma = -1
                         val analysis = ImageAnalysis.Builder()
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -962,10 +1080,10 @@ private fun CameraPreviewSurface(
                                 ia.setAnalyzer(analysisExecutor) { image ->
                                     try {
                                         val now = System.currentTimeMillis()
-                                        if (now - lastSampleMs >= 450L) {
-                                            lastSampleMs = now
-                                            val plane = image.planes.firstOrNull()
-                                            if (plane != null) {
+                                        val plane = image.planes.firstOrNull()
+                                        if (plane != null) {
+                                            if (now - lastLumaSampleMs >= 450L) {
+                                                lastLumaSampleMs = now
                                                 val buf = plane.buffer.duplicate()
                                                 buf.rewind()
                                                 val total = buf.remaining()
@@ -984,8 +1102,24 @@ private fun CameraPreviewSurface(
                                                     prevMeanLuma = mean
                                                     if (!disposed) {
                                                         mainExecutor.execute {
-                                                            if (!disposed) onLightingFeedback(mean, steady)
+                                                            if (!disposed) latestOnLightingFeedback(mean, steady)
                                                         }
+                                                    }
+                                                }
+                                            }
+                                            if (latestEnableEdge && now - lastEdgeSampleMs >= 110L) {
+                                                lastEdgeSampleMs = now
+                                                val detected = edgeDetector.detectQuadFromYPlane(
+                                                    yBuffer = plane.buffer,
+                                                    srcWidth = image.width,
+                                                    srcHeight = image.height,
+                                                    rowStride = plane.rowStride,
+                                                    pixelStride = plane.pixelStride,
+                                                    rotationDegrees = image.imageInfo.rotationDegrees
+                                                )
+                                                if (!disposed) {
+                                                    mainExecutor.execute {
+                                                        if (!disposed) latestOnQuadDetected(detected)
                                                     }
                                                 }
                                             }
@@ -1025,6 +1159,7 @@ private fun CameraPreviewSurface(
 
         onDispose {
             disposed = true
+            onCameraDisposed()
             runCatching { boundProvider?.unbindAll() }
             runCatching { analysisExecutor.shutdown() }
         }

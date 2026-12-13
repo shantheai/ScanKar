@@ -17,6 +17,7 @@ import com.example.data.model.PageNumberPosition
 import com.example.data.model.PageNumberStyle
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
+import com.example.data.security.AppLockSessionManager
 import com.example.data.storage.FileStorageManager
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
@@ -38,6 +39,8 @@ import com.example.scanner.SmartNameGenerator
 import com.example.scanner.TargetSizePdfResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -86,8 +89,12 @@ class DocumentToolsRepository @Inject constructor(
     private val pageEditEngine: PageEditEngine,
     private val pdfToolsEngine: PdfToolsEngine,
     private val ocrEngine: OcrEngine,
-    private val structureEngine: StructureEngine
+    private val structureEngine: StructureEngine,
+    private val appLockSessionManager: AppLockSessionManager
 ) {
+    private fun isAuthorized(doc: DocumentEntity): Boolean {
+        return !doc.isLocked || appLockSessionManager.isDocumentUnlocked(doc.id)
+    }
 
     suspend fun importPdfFile(
         pdfFile: File,
@@ -284,12 +291,17 @@ class DocumentToolsRepository @Inject constructor(
         defaultOcrLanguage: OcrLanguage
     ): Long? = withContext(Dispatchers.IO) {
         if (documentIds.size < 2) return@withContext null
+        val sourceDetails = documentIds.mapNotNull { documentDao.getDocumentWithDetails(it) }
+        if (sourceDetails.size < 2) return@withContext null
+        // Fail closed if ANY selected source document is locked and not authorized in this session
+        if (sourceDetails.any { !isAuthorized(it.document) }) return@withContext null
+        val propagateLock = sourceDetails.any { it.document.isLocked }
+
         val docDir = fileStorageManager.createDocumentDirectory()
         val copiedPayloads = mutableListOf<CopiedPagePayload>()
         try {
             var counter = 1
-            documentIds.forEach { docId ->
-                val details = documentDao.getDocumentWithDetails(docId) ?: return@forEach
+            sourceDetails.forEach { details ->
                 details.orderedPages.forEach { page ->
                     val src = File(page.imagePath)
                     if (src.exists()) {
@@ -311,15 +323,20 @@ class DocumentToolsRepository @Inject constructor(
                 return@withContext null
             }
             val safeTitle = mergedTitle.trim().ifBlank { "Merged ${formatTimestampShort(System.currentTimeMillis())}" }
-            createDocumentFromPayloads(
+            val newId = createDocumentFromPayloads(
                 docDir = docDir,
                 payloads = copiedPayloads,
                 title = safeTitle,
                 folderId = null,
                 tagsCsv = "Merged",
                 defaultOcrLanguage = defaultOcrLanguage,
-                docType = DocumentType.DOCUMENT
+                docType = DocumentType.DOCUMENT,
+                isLocked = propagateLock
             )
+            if (propagateLock) {
+                appLockSessionManager.markDocumentUnlocked(newId)
+            }
+            newId
         } catch (ce: CancellationException) {
             docDir.deleteRecursively()
             throw ce
@@ -337,6 +354,7 @@ class DocumentToolsRepository @Inject constructor(
     ): Long? = withContext(Dispatchers.IO) {
         if (selectedPageIds.isEmpty()) return@withContext null
         val source = documentDao.getDocumentWithDetails(sourceDocumentId) ?: return@withContext null
+        if (!isAuthorized(source.document)) return@withContext null
         val picked = source.orderedPages.filter { it.id in selectedPageIds }
         if (picked.isEmpty()) return@withContext null
 
@@ -362,15 +380,20 @@ class DocumentToolsRepository @Inject constructor(
                 return@withContext null
             }
             val safeTitle = newTitle.trim().ifBlank { "${source.document.title} (Extracted)" }
-            createDocumentFromPayloads(
+            val newId = createDocumentFromPayloads(
                 docDir = docDir,
                 payloads = copiedPayloads,
                 title = safeTitle,
                 folderId = source.document.folderId,
                 tagsCsv = source.document.tagsCsv,
                 defaultOcrLanguage = defaultOcrLanguage,
-                docType = DocumentType.DOCUMENT
+                docType = DocumentType.DOCUMENT,
+                isLocked = source.document.isLocked
             )
+            if (source.document.isLocked) {
+                appLockSessionManager.markDocumentUnlocked(newId)
+            }
+            newId
         } catch (ce: CancellationException) {
             docDir.deleteRecursively()
             throw ce
@@ -382,6 +405,7 @@ class DocumentToolsRepository @Inject constructor(
 
     suspend fun estimateDocumentSizeBytes(documentId: Long): Long = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext 0L
+        if (!isAuthorized(details.document)) return@withContext 0L
         details.orderedPages.sumOf { page ->
             val f = File(page.imagePath)
             if (f.exists()) f.length() else 0L
@@ -393,39 +417,50 @@ class DocumentToolsRepository @Inject constructor(
         level: CompressionLevel
     ): CompressionStats? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
-        if (details.orderedPages.isEmpty()) return@withContext null
+        if (!isAuthorized(details.document) || details.orderedPages.isEmpty()) return@withContext null
         var totalBefore = 0L
         var totalAfter = 0L
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
 
-        details.orderedPages.forEach { page ->
-            val file = File(page.imagePath)
-            if (file.exists()) {
-                val stats = pageEditEngine.compressPageJpeg(file, file, level)
-                if (stats != null) {
-                    totalBefore += stats.beforeBytes
-                    totalAfter += stats.afterBytes
-                    val (w, h) = imageProcessor.readImageDimensions(file)
-                    val dimensionsChanged = w != page.imageWidth || h != page.imageHeight
-                    updatedPages.add(
-                        page.copy(
-                            ocrBlocksJson = if (dimensionsChanged) "" else page.ocrBlocksJson,
-                            imageWidth = w,
-                            imageHeight = h,
-                            updatedAt = now
+        try {
+            details.orderedPages.forEach { page ->
+                val file = File(page.imagePath)
+                if (file.exists()) {
+                    val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                    val stats = pageEditEngine.compressPageJpeg(file, staged, level)
+                    if (stats != null && staged.exists()) {
+                        totalBefore += stats.beforeBytes
+                        totalAfter += stats.afterBytes
+                        val (w, h) = imageProcessor.readImageDimensions(staged)
+                        val dimensionsChanged = w != page.imageWidth || h != page.imageHeight
+                        stagedSwaps.add(staged to file)
+                        updatedPages.add(
+                            page.copy(
+                                ocrBlocksJson = if (dimensionsChanged) "" else page.ocrBlocksJson,
+                                imageWidth = w,
+                                imageHeight = h,
+                                updatedAt = now
+                            )
                         )
-                    )
+                    } else {
+                        staged.delete()
+                    }
                 }
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = false
+                )
             }
-            refreshThumbnailAndMarkPdfDirty(documentId)
+            CompressionStats(beforeBytes = totalBefore, afterBytes = totalAfter)
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
-        CompressionStats(beforeBytes = totalBefore, afterBytes = totalAfter)
     }
 
     /**
@@ -437,16 +472,19 @@ class DocumentToolsRepository @Inject constructor(
         targetKb: Int
     ): TargetKbExportOutcome? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         val files = details.orderedPages.map { File(it.imagePath) }.filter { it.exists() }
         if (files.isEmpty()) return@withContext null
 
         val safeBase = SmartNameGenerator.sanitizeFileName("${details.document.title}_${targetKb}KB")
         val tempPdf = fileStorageManager.createExportTempFile("$safeBase.pdf")
+        val ctx = currentCoroutineContext()
         try {
             val result = pdfBoxEngine.compressImagesToTargetKbPdf(
                 imageFiles = files,
                 outputPdfFile = tempPdf,
-                targetKb = targetKb
+                targetKb = targetKb,
+                checkCancelled = { ctx.ensureActive() }
             ) ?: return@withContext null
             val saved = pdfGenerator.saveFileToDownloads(tempPdf, "$safeBase.pdf", PdfGenerator.MIME_PDF)
                 ?: return@withContext null
@@ -464,6 +502,7 @@ class DocumentToolsRepository @Inject constructor(
         password: String
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         documentRepository.exportEncryptedPdf(
             documentId = documentId,
             fileNameBase = details.document.title,
@@ -491,14 +530,18 @@ class DocumentToolsRepository @Inject constructor(
                 is PdfUnlockResult.NotEncrypted -> UnlockPdfOutcome.NotEncrypted
                 is PdfUnlockResult.Failed -> UnlockPdfOutcome.Failed
                 is PdfUnlockResult.Unlocked -> {
-                    val exportName = "Unlocked_${formatTimestampShort(System.currentTimeMillis())}.pdf"
-                    val exported = pdfGenerator.saveFileToDownloads(
-                        unlockedTemp,
-                        SmartNameGenerator.sanitizeFileName(exportName) + ".pdf",
-                        PdfGenerator.MIME_PDF
-                    )
+                    // V7-MED-03: Import to library FIRST so failed imports never leak an orphaned unlocked PDF to Downloads,
+                    // and avoid double ".pdf.pdf" suffix.
                     val importedId = importPdfFile(unlockedTemp, defaultOcrLanguage)
                     if (importedId != null) {
+                        val safeBase = SmartNameGenerator.sanitizeFileName(
+                            "Unlocked_${formatTimestampShort(System.currentTimeMillis())}"
+                        ).removeSuffix(".pdf").removeSuffix(".PDF")
+                        val exported = pdfGenerator.saveFileToDownloads(
+                            unlockedTemp,
+                            "$safeBase.pdf",
+                            PdfGenerator.MIME_PDF
+                        )
                         UnlockPdfOutcome.Success(
                             documentId = importedId,
                             exportedFile = exported,
@@ -595,32 +638,41 @@ class DocumentToolsRepository @Inject constructor(
         centerY: Float = 0.84f,
         widthFraction: Float = 0.34f
     ): Boolean = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
+        if (!isAuthorized(doc)) return@withContext false
         val page = documentDao.getPageById(pageId) ?: return@withContext false
         val file = File(page.imagePath)
-        val ok = pageEditEngine.stampTransparentOverlay(
-            sourceFile = file,
-            overlayPngFile = signatureFile,
-            targetFile = file,
-            centerX = centerX,
-            centerY = centerY,
-            widthFraction = widthFraction
-        )
-        if (ok) {
-            val (w, h) = imageProcessor.readImageDimensions(file)
-            val dimsChanged = w != page.imageWidth || h != page.imageHeight
-            database.withTransaction {
-                documentDao.updatePage(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = System.currentTimeMillis()
-                    )
+        val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+        try {
+            val ok = pageEditEngine.stampTransparentOverlay(
+                sourceFile = file,
+                overlayPngFile = signatureFile,
+                targetFile = staged,
+                centerX = centerX,
+                centerY = centerY,
+                widthFraction = widthFraction
+            )
+            if (ok && staged.exists()) {
+                val (w, h) = imageProcessor.readImageDimensions(staged)
+                val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = listOf(staged to file),
+                    updatedPages = listOf(
+                        page.copy(
+                            ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    ),
+                    refreshFts = false
                 )
             }
-            refreshThumbnailAndMarkPdfDirty(documentId)
+            ok
+        } finally {
+            if (staged.exists()) runCatching { staged.delete() }
         }
-        ok
     }
 
     suspend fun applyStrokesToPage(
@@ -633,36 +685,57 @@ class DocumentToolsRepository @Inject constructor(
 
     suspend fun applyStrokesToPages(
         documentId: Long,
-        strokesByPageId: Map<Long, List<NormalizedStroke>>
+        strokesByPageId: Map<Long, List<NormalizedStroke>>,
+        clearOcrOnModifiedPages: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
+        if (!isAuthorized(doc)) return@withContext false
         val nonEmpty = strokesByPageId.filterValues { it.isNotEmpty() }
         if (nonEmpty.isEmpty()) return@withContext false
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
-        nonEmpty.forEach { (pageId, strokes) ->
-            val page = documentDao.getPageById(pageId) ?: return@forEach
-            val file = File(page.imagePath)
-            if (pageEditEngine.applyStrokesToPage(file, file, strokes)) {
-                val (w, h) = imageProcessor.readImageDimensions(file)
-                val dimsChanged = w != page.imageWidth || h != page.imageHeight
-                updatedPages.add(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = now
+        var anyRedactedOrErased = false
+
+        try {
+            nonEmpty.forEach { (pageId, strokes) ->
+                val page = documentDao.getPageById(pageId) ?: return@forEach
+                val file = File(page.imagePath)
+                val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                if (pageEditEngine.applyStrokesToPage(file, staged, strokes) && staged.exists()) {
+                    val (w, h) = imageProcessor.readImageDimensions(staged)
+                    val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                    val shouldPurgeOcr = clearOcrOnModifiedPages ||
+                        strokes.any { it.smartBackgroundMatch || it.isRedactionOrErase }
+                    if (shouldPurgeOcr) anyRedactedOrErased = true
+                    stagedSwaps.add(staged to file)
+                    updatedPages.add(
+                        page.copy(
+                            extractedText = if (shouldPurgeOcr) "" else page.extractedText,
+                            ocrBlocksJson = if (shouldPurgeOcr || dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
                     )
+                } else {
+                    staged.delete()
+                }
+            }
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = anyRedactedOrErased,
+                    clearTableJson = anyRedactedOrErased
                 )
+                true
+            } else {
+                false
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
-            }
-            refreshThumbnailAndMarkPdfDirty(documentId)
-            true
-        } else {
-            false
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
     }
 
@@ -676,6 +749,7 @@ class DocumentToolsRepository @Inject constructor(
         singlePageId: Long?
     ): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (!isAuthorized(details.document)) return@withContext false
         val targets = if (allPages || singlePageId == null) {
             details.orderedPages
         } else {
@@ -683,30 +757,41 @@ class DocumentToolsRepository @Inject constructor(
         }
         if (targets.isEmpty()) return@withContext false
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
-        targets.forEach { page ->
-            val file = File(page.imagePath)
-            if (pageEditEngine.applyWatermarkToPage(file, file, watermarkText, opacity, angleDegrees, tiled)) {
-                val (w, h) = imageProcessor.readImageDimensions(file)
-                val dimsChanged = w != page.imageWidth || h != page.imageHeight
-                updatedPages.add(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = now
+        try {
+            targets.forEach { page ->
+                val file = File(page.imagePath)
+                val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                if (pageEditEngine.applyWatermarkToPage(file, staged, watermarkText, opacity, angleDegrees, tiled) && staged.exists()) {
+                    val (w, h) = imageProcessor.readImageDimensions(staged)
+                    val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                    stagedSwaps.add(staged to file)
+                    updatedPages.add(
+                        page.copy(
+                            ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
                     )
+                } else {
+                    staged.delete()
+                }
+            }
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = false
                 )
+                true
+            } else {
+                false
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
-            }
-            refreshThumbnailAndMarkPdfDirty(documentId)
-            true
-        } else {
-            false
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
     }
 
@@ -715,25 +800,34 @@ class DocumentToolsRepository @Inject constructor(
         pageId: Long,
         strength: Float
     ): Boolean = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
+        if (!isAuthorized(doc)) return@withContext false
         val page = documentDao.getPageById(pageId) ?: return@withContext false
         val file = File(page.imagePath)
-        val ok = pageEditEngine.applyRestorePhotoFilter(file, file, strength)
-        if (ok) {
-            val (w, h) = imageProcessor.readImageDimensions(file)
-            val dimsChanged = w != page.imageWidth || h != page.imageHeight
-            database.withTransaction {
-                documentDao.updatePage(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = System.currentTimeMillis()
-                    )
+        val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+        try {
+            val ok = pageEditEngine.applyRestorePhotoFilter(file, staged, strength)
+            if (ok && staged.exists()) {
+                val (w, h) = imageProcessor.readImageDimensions(staged)
+                val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = listOf(staged to file),
+                    updatedPages = listOf(
+                        page.copy(
+                            ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    ),
+                    refreshFts = false
                 )
             }
-            refreshThumbnailAndMarkPdfDirty(documentId)
+            ok
+        } finally {
+            if (staged.exists()) runCatching { staged.delete() }
         }
-        ok
     }
 
     suspend fun exportDocumentDirect(
@@ -745,17 +839,16 @@ class DocumentToolsRepository @Inject constructor(
         pdfQuality: PdfQuality = PdfQuality.STANDARD
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
 
         // Run OCR across ALL pages missing extractedText when converting to Word or Excel,
         // keeping per-page OCR coordinates separate so multi-page tables never collide on Y.
         if (format == ExportFormat.WORD || format == ExportFormat.EXCEL) {
             val perPageBlocks = mutableListOf<List<OcrBlockData>>()
-            var ranNewOcr = false
             details.orderedPages.forEach { page ->
                 if (page.extractedText.isBlank()) {
                     val ocr = ocrEngine.recognize(page.imagePath, ocrLanguage)
                     if (ocr is OcrResult.Success) {
-                        ranNewOcr = true
                         documentRepository.savePageOcrText(
                             documentId = documentId,
                             pageId = page.id,
@@ -773,12 +866,11 @@ class DocumentToolsRepository @Inject constructor(
                 }
             }
 
+            // BUG-02: Preserve existing user-edited tableJson rather than overwriting it on export
             val existingTable = documentRepository.decodeTable(details.document.tableJson)
-            val shouldReanalyze = perPageBlocks.any { it.isNotEmpty() } &&
-                (existingTable == null || ranNewOcr || details.orderedPages.size > 1)
-            if (shouldReanalyze) {
+            if (existingTable == null && perPageBlocks.any { it.isNotEmpty() }) {
                 val analysis = structureEngine.analyzeMultiPage(perPageBlocks, organizationMode)
-                if (analysis.table != null || existingTable == null) {
+                if (analysis.table != null) {
                     documentRepository.saveDocumentStructure(
                         documentId = documentId,
                         docType = analysis.documentType,
@@ -829,12 +921,14 @@ class DocumentToolsRepository @Inject constructor(
 
     suspend fun exportPdfToImages(documentId: Long): ImageBatchExportResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         val files = details.orderedPages.map { File(it.imagePath) }
         pdfImageExporter.exportPagesAsImages(files, details.document.title)
     }
 
     suspend fun exportPdfToLongImage(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         val files = details.orderedPages.map { File(it.imagePath) }
         pdfImageExporter.exportLongImage(files, details.document.title)
     }
@@ -844,6 +938,7 @@ class DocumentToolsRepository @Inject constructor(
         quality: PdfQuality = PdfQuality.STANDARD
     ): Pair<File, String>? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         val pdfFile = documentRepository.ensureUpToDatePdf(
             documentId = documentId,
             searchable = false,
@@ -860,6 +955,7 @@ class DocumentToolsRepository @Inject constructor(
     ): List<Long> = withContext(Dispatchers.IO) {
         if (pageGroupsOneBased.isEmpty()) return@withContext emptyList()
         val source = documentDao.getDocumentWithDetails(sourceDocumentId) ?: return@withContext emptyList()
+        if (!isAuthorized(source.document)) return@withContext emptyList()
         val ordered = source.orderedPages
         if (ordered.isEmpty()) return@withContext emptyList()
 
@@ -893,8 +989,12 @@ class DocumentToolsRepository @Inject constructor(
                         folderId = source.document.folderId,
                         tagsCsv = source.document.tagsCsv,
                         defaultOcrLanguage = defaultOcrLanguage,
-                        docType = DocumentType.DOCUMENT
+                        docType = DocumentType.DOCUMENT,
+                        isLocked = source.document.isLocked
                     )
+                    if (source.document.isLocked) {
+                        appLockSessionManager.markDocumentUnlocked(newId)
+                    }
                     createdIds.add(newId)
                 } else {
                     docDir.deleteRecursively()
@@ -915,6 +1015,7 @@ class DocumentToolsRepository @Inject constructor(
     ): Boolean = withContext(Dispatchers.IO) {
         if (pageIdsToRemove.isEmpty()) return@withContext false
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (!isAuthorized(details.document)) return@withContext false
         val ordered = details.orderedPages
         val remaining = ordered.filter { it.id !in pageIdsToRemove }
         if (remaining.isEmpty() || remaining.size == ordered.size) return@withContext false
@@ -954,6 +1055,7 @@ class DocumentToolsRepository @Inject constructor(
         degrees: Int
     ): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (!isAuthorized(details.document)) return@withContext false
         val targets = if (selectedPageIds.isEmpty()) {
             details.orderedPages
         } else {
@@ -961,31 +1063,42 @@ class DocumentToolsRepository @Inject constructor(
         }
         if (targets.isEmpty()) return@withContext false
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
-        targets.forEach { page ->
-            val file = File(page.imagePath)
-            if (pdfToolsEngine.rotateFileByDegrees(file, file, degrees)) {
-                val (w, h) = imageProcessor.readImageDimensions(file)
-                val normalizedRot = ((page.rotationDegrees + degrees) % 360 + 360) % 360
-                updatedPages.add(
-                    page.copy(
-                        rotationDegrees = normalizedRot,
-                        ocrBlocksJson = "",
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = now
+        try {
+            targets.forEach { page ->
+                val file = File(page.imagePath)
+                val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                if (pdfToolsEngine.rotateFileByDegrees(file, staged, degrees) && staged.exists()) {
+                    val (w, h) = imageProcessor.readImageDimensions(staged)
+                    val normalizedRot = ((page.rotationDegrees + degrees) % 360 + 360) % 360
+                    stagedSwaps.add(staged to file)
+                    updatedPages.add(
+                        page.copy(
+                            rotationDegrees = normalizedRot,
+                            ocrBlocksJson = "",
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
                     )
+                } else {
+                    staged.delete()
+                }
+            }
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = false
                 )
+                true
+            } else {
+                false
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
-            }
-            refreshThumbnailAndMarkPdfDirty(documentId)
-            true
-        } else {
-            false
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
     }
 
@@ -995,65 +1108,88 @@ class DocumentToolsRepository @Inject constructor(
         style: PageNumberStyle
     ): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (!isAuthorized(details.document)) return@withContext false
         val ordered = details.orderedPages
         if (ordered.isEmpty()) return@withContext false
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
-        ordered.forEachIndexed { idx, page ->
-            val file = File(page.imagePath)
-            val label = PdfToolsEngine.formatPageNumberLabel(idx + 1, ordered.size, style)
-            if (pdfToolsEngine.applyPageNumberStamp(file, file, label, position)) {
-                val (w, h) = imageProcessor.readImageDimensions(file)
-                val dimsChanged = w != page.imageWidth || h != page.imageHeight
-                updatedPages.add(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = now
+        try {
+            ordered.forEachIndexed { idx, page ->
+                val file = File(page.imagePath)
+                val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                val label = PdfToolsEngine.formatPageNumberLabel(idx + 1, ordered.size, style)
+                if (pdfToolsEngine.applyPageNumberStamp(file, staged, label, position) && staged.exists()) {
+                    val (w, h) = imageProcessor.readImageDimensions(staged)
+                    val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                    stagedSwaps.add(staged to file)
+                    updatedPages.add(
+                        page.copy(
+                            ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
                     )
+                } else {
+                    staged.delete()
+                }
+            }
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = false
                 )
+                true
+            } else {
+                false
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
-            }
-            refreshThumbnailAndMarkPdfDirty(documentId)
-            true
-        } else {
-            false
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
     }
 
     suspend fun applyGrayscaleToDocument(documentId: Long): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
-        if (details.orderedPages.isEmpty()) return@withContext false
+        if (!isAuthorized(details.document) || details.orderedPages.isEmpty()) return@withContext false
         val now = System.currentTimeMillis()
+        val stagedSwaps = mutableListOf<Pair<File, File>>()
         val updatedPages = mutableListOf<PageEntity>()
-        details.orderedPages.forEach { page ->
-            val file = File(page.imagePath)
-            if (pdfToolsEngine.applyGrayscaleDocumentFilter(file, file)) {
-                val (w, h) = imageProcessor.readImageDimensions(file)
-                val dimsChanged = w != page.imageWidth || h != page.imageHeight
-                updatedPages.add(
-                    page.copy(
-                        ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
-                        imageWidth = w,
-                        imageHeight = h,
-                        updatedAt = now
+        try {
+            details.orderedPages.forEach { page ->
+                val file = File(page.imagePath)
+                val staged = File(file.parentFile, "${file.name}.staged_${System.nanoTime()}.tmp")
+                if (pdfToolsEngine.applyGrayscaleDocumentFilter(file, staged) && staged.exists()) {
+                    val (w, h) = imageProcessor.readImageDimensions(staged)
+                    val dimsChanged = w != page.imageWidth || h != page.imageHeight
+                    stagedSwaps.add(staged to file)
+                    updatedPages.add(
+                        page.copy(
+                            ocrBlocksJson = if (dimsChanged) "" else page.ocrBlocksJson,
+                            imageWidth = w,
+                            imageHeight = h,
+                            updatedAt = now
+                        )
                     )
+                } else {
+                    staged.delete()
+                }
+            }
+            if (updatedPages.isNotEmpty()) {
+                commitStagedPageMutations(
+                    documentId = documentId,
+                    stagedSwaps = stagedSwaps,
+                    updatedPages = updatedPages,
+                    refreshFts = false
                 )
+                true
+            } else {
+                false
             }
-        }
-        if (updatedPages.isNotEmpty()) {
-            database.withTransaction {
-                documentDao.updatePages(updatedPages)
-            }
-            refreshThumbnailAndMarkPdfDirty(documentId)
-            true
-        } else {
-            false
+        } finally {
+            stagedSwaps.forEach { (staged, _) -> if (staged.exists()) runCatching { staged.delete() } }
         }
     }
 
@@ -1062,6 +1198,7 @@ class DocumentToolsRepository @Inject constructor(
         ocrLanguage: OcrLanguage
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         details.orderedPages.forEach { page ->
             if (page.extractedText.isBlank()) {
                 val ocr = ocrEngine.recognize(page.imagePath, ocrLanguage)
@@ -1092,6 +1229,7 @@ class DocumentToolsRepository @Inject constructor(
 
     suspend fun getPdfInfoSummary(documentId: Long): PdfInfoSummary? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorized(details.document)) return@withContext null
         val ordered = details.orderedPages
         val totalBytes = ordered.sumOf { p ->
             val f = File(p.imagePath)
@@ -1325,7 +1463,8 @@ class DocumentToolsRepository @Inject constructor(
         folderId: Long?,
         tagsCsv: String,
         defaultOcrLanguage: OcrLanguage,
-        docType: DocumentType
+        docType: DocumentType,
+        isLocked: Boolean = false
     ): Long {
         val now = System.currentTimeMillis()
         val thumbFile = File(docDir, "thumb_$now.jpg")
@@ -1344,6 +1483,7 @@ class DocumentToolsRepository @Inject constructor(
                     pdfDirty = true,
                     ocrLanguage = defaultOcrLanguage.storageKey,
                     docType = docType.storageKey,
+                    isLocked = isLocked,
                     createdAt = now,
                     updatedAt = now
                 )
@@ -1368,24 +1508,52 @@ class DocumentToolsRepository @Inject constructor(
         }
     }
 
-    private suspend fun refreshThumbnailAndMarkPdfDirty(documentId: Long) {
+    /**
+     * BUG-06: Atomically commits staged JPEG mutations alongside Room page updates, thumbnail
+     * refresh, pdfDirty flag, and optional FTS/table invalidation inside a single transaction.
+     */
+    private suspend fun commitStagedPageMutations(
+        documentId: Long,
+        stagedSwaps: List<Pair<File, File>>,
+        updatedPages: List<PageEntity>,
+        refreshFts: Boolean,
+        clearTableJson: Boolean = false
+    ) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return
-        val firstPage = details.orderedPages.firstOrNull() ?: return
-        val firstFile = File(firstPage.imagePath)
         val now = System.currentTimeMillis()
-        val thumbDir = firstFile.parentFile ?: fileStorageManager.documentsRoot()
+        val firstPage = details.orderedPages.firstOrNull()
+        val stagedForFirst = firstPage?.let { fp ->
+            stagedSwaps.firstOrNull { (_, dest) -> dest.absolutePath == fp.imagePath }?.first
+        }
+        val thumbSource = stagedForFirst ?: firstPage?.let { File(it.imagePath) }
+        val thumbDir = thumbSource?.parentFile ?: fileStorageManager.documentsRoot()
         val newThumbFile = File(thumbDir, "thumb_$now.jpg")
-        val thumbOk = imageProcessor.createDownsampledThumbnail(firstFile, newThumbFile)
+        val thumbOk = thumbSource != null && imageProcessor.createDownsampledThumbnail(thumbSource, newThumbFile)
         val oldThumbPath = details.document.thumbnailPath
         val oldPdfPath = details.document.pdfPath
-        documentDao.updateDocument(
-            details.document.copy(
-                thumbnailPath = if (thumbOk) newThumbFile.absolutePath else oldThumbPath,
-                pdfPath = null,
-                pdfDirty = true,
-                updatedAt = now
+
+        // Swap staged files into place atomically, then commit Room state in one transaction
+        stagedSwaps.forEach { (staged, dest) ->
+            if (staged.exists()) {
+                ImageProcessor.replaceFileAtomically(staged, dest)
+            }
+        }
+
+        database.withTransaction {
+            documentDao.updatePages(updatedPages)
+            documentDao.updateDocument(
+                details.document.copy(
+                    thumbnailPath = if (thumbOk) newThumbFile.absolutePath else oldThumbPath,
+                    tableJson = if (clearTableJson) null else details.document.tableJson,
+                    pdfPath = null,
+                    pdfDirty = true,
+                    updatedAt = now
+                )
             )
-        )
+            if (refreshFts) {
+                documentDao.refreshFtsIndex(documentId)
+            }
+        }
         if (thumbOk && oldThumbPath != null && oldThumbPath != newThumbFile.absolutePath) {
             fileStorageManager.deleteFileQuietly(oldThumbPath)
         }

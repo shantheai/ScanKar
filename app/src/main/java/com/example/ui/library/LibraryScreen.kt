@@ -1,9 +1,13 @@
 package com.example.ui.library
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,12 +36,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
@@ -58,7 +64,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +104,8 @@ fun LibraryTabContent(
     onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
     onClearSelection: () -> Unit,
+    onRequestRenameSelected: () -> Unit,
+    onRequestShareSelected: () -> Unit,
     onRequestMoveSelected: () -> Unit,
     onRequestDeleteSelected: () -> Unit,
     onRequestMergeSelected: () -> Unit,
@@ -136,6 +146,8 @@ fun LibraryTabContent(
                 FilesSelectionBar(
                     selectedCount = uiState.selectedDocumentIds.size,
                     onClear = onClearSelection,
+                    onRename = onRequestRenameSelected,
+                    onShare = onRequestShareSelected,
                     onMerge = onRequestMergeSelected,
                     onMove = onRequestMoveSelected,
                     onLock = onToggleLockSelected,
@@ -579,103 +591,154 @@ private fun FilesQuickActionCard(
 internal fun FilesSelectionBar(
     selectedCount: Int,
     onClear: () -> Unit,
+    onRename: () -> Unit = {},
+    onShare: () -> Unit = {},
     onMerge: () -> Unit,
     onMove: () -> Unit,
     onLock: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val contentTint = MaterialTheme.colorScheme.onPrimaryContainer
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("files_selection_bar")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = onClear, modifier = Modifier.size(44.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.action_cancel),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-            Text(
-                text = stringResource(R.string.files_selected_count, selectedCount),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.weight(1f)
-            )
-            if (selectedCount >= 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(
-                    onClick = onMerge,
+                    onClick = onClear,
                     modifier = Modifier
-                        .size(44.dp)
-                        .testTag("files_sel_merge")
+                        .size(48.dp)
+                        .testTag("files_sel_clear")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CallMerge,
-                        contentDescription = stringResource(R.string.tool_merge_files),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = contentTint
                     )
                 }
-            }
-            IconButton(
-                onClick = onMove,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("files_sel_move")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
-                    contentDescription = stringResource(R.string.action_move),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                Text(
+                    text = stringResource(R.string.files_selected_count, selectedCount),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentTint,
+                    modifier = Modifier.weight(1f)
                 )
             }
-            IconButton(
-                onClick = onLock,
+
+            Row(
                 modifier = Modifier
-                    .size(44.dp)
-                    .testTag("files_sel_lock")
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = stringResource(R.string.tool_lock),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                SelectionActionChip(
+                    icon = Icons.Default.Delete,
+                    label = stringResource(R.string.action_delete),
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = onDelete,
+                    tag = "files_sel_delete"
                 )
-            }
-            IconButton(
-                onClick = onExport,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("files_sel_export")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PictureAsPdf,
-                    contentDescription = stringResource(R.string.action_export),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                if (selectedCount == 1) {
+                    SelectionActionChip(
+                        icon = Icons.Default.Edit,
+                        label = stringResource(R.string.action_rename),
+                        tint = contentTint,
+                        onClick = onRename,
+                        tag = "files_sel_rename"
+                    )
+                    SelectionActionChip(
+                        icon = Icons.Default.Share,
+                        label = stringResource(R.string.action_share),
+                        tint = contentTint,
+                        onClick = onShare,
+                        tag = "files_sel_share"
+                    )
+                }
+                SelectionActionChip(
+                    icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                    label = stringResource(R.string.action_move),
+                    tint = contentTint,
+                    onClick = onMove,
+                    tag = "files_sel_move"
                 )
-            }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("files_sel_delete")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = MaterialTheme.colorScheme.error
+                SelectionActionChip(
+                    icon = Icons.Default.Lock,
+                    label = stringResource(R.string.tool_lock),
+                    tint = contentTint,
+                    onClick = onLock,
+                    tag = "files_sel_lock"
+                )
+                if (selectedCount >= 2) {
+                    SelectionActionChip(
+                        icon = Icons.Default.CallMerge,
+                        label = stringResource(R.string.tool_merge_files),
+                        tint = contentTint,
+                        onClick = onMerge,
+                        tag = "files_sel_merge"
+                    )
+                }
+                SelectionActionChip(
+                    icon = Icons.Default.PictureAsPdf,
+                    label = stringResource(R.string.action_export),
+                    tint = contentTint,
+                    onClick = onExport,
+                    tag = "files_sel_export"
                 )
             }
         }
     }
 }
 
+@Composable
+private fun SelectionActionChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(tag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileListCard(
     item: DocumentWithDetails,
@@ -684,6 +747,7 @@ private fun FileListCard(
     onToggleSelect: () -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
         SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
@@ -691,12 +755,18 @@ private fun FileListCard(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
         border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleSelect()
+                }
+            )
             .testTag("files_doc_row_${doc.id}")
     ) {
         Row(
@@ -800,6 +870,7 @@ private fun FileListCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileGridCard(
     item: DocumentWithDetails,
@@ -809,6 +880,7 @@ private fun FileGridCard(
     modifier: Modifier = Modifier
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
         SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(doc.updatedAt))
@@ -816,11 +888,17 @@ private fun FileGridCard(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
         border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleSelect()
+                }
+            )
             .testTag("files_doc_grid_${doc.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

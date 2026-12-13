@@ -648,7 +648,7 @@
     <string name="backup_create_cta">बैकअप बनाएं</string>
     <string name="backup_restore_cta">बैकअप पुनर्स्थापित करें</string>
     <string name="backup_create_dialog_title">ऑफ़लाइन बैकअप एन्क्रिप्ट करें</string>
-    <string name="backup_create_dialog_sub">कम से कम 6 अक्षरों का पासवर्ड सेट करें। बाद में बैकअप पुनर्स्थापित करने के लिए यही पासवर्ड आवश्यक होगा।</string>
+    <string name="backup_create_dialog_sub">कम से कम 8 अक्षरों का पासवर्ड सेट करें। बाद में बैकअप पुनर्स्थापित करने के लिए यही पासवर्ड आवश्यक होगा।</string>
     <string name="backup_restore_dialog_title">एन्क्रिप्टेड बैकअप पुनर्स्थापित करें</string>
     <string name="backup_restore_dialog_sub">इस .scankaro बैकअप को बनाते समय उपयोग किया गया पासवर्ड दर्ज करें।</string>
     <string name="backup_password_label">बैकअप पासवर्ड</string>
@@ -711,6 +711,28 @@
     <string name="viewer_smart_rename_action">OCR से स्मार्ट नामकरण</string>
     <string name="viewer_smart_renamed">नया नाम: %1$s</string>
     <string name="viewer_smart_rename_no_ocr">स्मार्ट शीर्षक सुझाव के लिए पहले OCR चलाएं</string>
+
+    <!-- v0.0.8 Live Edge Detection, Add More Pages, Home Long-Press & Hardening -->
+    <string name="cd_pin_dots_progress">%2$d में से %1$d पिन अंक दर्ज किए गए</string>
+    <string name="cd_pin_digit">अंक %1$s</string>
+    <string name="cd_toggle_password_visibility">पासवर्ड दृश्यता बदलें</string>
+    <string name="security_keystore_corrupted_error">डिवाइस कीस्टोर सत्यापन विफल रहा। कृपया सुरक्षा सेटिंग्स में अपना पिन रीसेट करें।</string>
+    <string name="security_screenshot_protection_title">हर जगह स्क्रीनशॉट रोकें</string>
+    <string name="security_screenshot_protection_subtitle">सभी ScanKaro स्क्रीन पर स्क्रीनशॉट और स्क्रीन रिकॉर्डिंग ब्लॉक करें</string>
+    <string name="backup_password_min_error">पासवर्ड कम से कम %1$d अक्षरों का होना चाहिए</string>
+    <string name="backup_password_mismatch_error">पासवर्ड मेल नहीं खाते</string>
+    <string name="review_crop_auto_detect">ऑटो-डिटेक्ट</string>
+    <string name="review_crop_full_frame">पूरा फ़्रेम</string>
+    <string name="scan_adding_pages_title">पेज जोड़ें</string>
+    <string name="scan_adding_pages_banner">मौजूदा दस्तावेज़ में स्कैन किए गए पेज जोड़े जा रहे हैं</string>
+    <string name="scan_live_hint_hold_auto_capture">दस्तावेज़ पहचाना गया — ऑटो-कैप्चर के लिए स्थिर रखें</string>
+    <string name="viewer_add_more_pages">और पेज जोड़ें</string>
+    <string name="viewer_add_pages_scan">नए पेज स्कैन करें</string>
+    <string name="viewer_add_pages_gallery">गैलरी से आयात करें</string>
+    <string name="editor_discard_title">बिना सहेजे बदलाव त्यागें?</string>
+    <string name="editor_discard_message">इस दस्तावेज़ में बिना सहेजे स्ट्रोक हैं। सहेजे बिना बाहर निकलें?</string>
+    <string name="editor_stamp_discard_message">सहेजे गए हस्ताक्षर लगाने से आपके बिना सहेजे स्ट्रोक हट जाएंगे। जारी रखें?</string>
+    <string name="editor_discard_confirm">त्यागें</string>
 </resources>
 
 

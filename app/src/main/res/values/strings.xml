@@ -648,7 +648,7 @@
     <string name="backup_create_cta">Create Backup</string>
     <string name="backup_restore_cta">Restore Backup</string>
     <string name="backup_create_dialog_title">Encrypt Offline Backup</string>
-    <string name="backup_create_dialog_sub">Set a password (at least 6 characters). You will need this exact password to restore your backup later.</string>
+    <string name="backup_create_dialog_sub">Set a password (at least 8 characters). You will need this exact password to restore your backup later.</string>
     <string name="backup_restore_dialog_title">Restore Encrypted Backup</string>
     <string name="backup_restore_dialog_sub">Enter the password used when this .scankaro archive was created.</string>
     <string name="backup_password_label">Backup password</string>
@@ -711,6 +711,28 @@
     <string name="viewer_smart_rename_action">Smart Rename from OCR</string>
     <string name="viewer_smart_renamed">Renamed to %1$s</string>
     <string name="viewer_smart_rename_no_ocr">Run OCR first to suggest a smart title</string>
+
+    <!-- v0.0.8 Live Edge Detection, Add More Pages, Home Long-Press & Hardening -->
+    <string name="cd_pin_dots_progress">%1$d of %2$d PIN digits entered</string>
+    <string name="cd_pin_digit">Digit %1$s</string>
+    <string name="cd_toggle_password_visibility">Toggle password visibility</string>
+    <string name="security_keystore_corrupted_error">Device keystore verification failed. Please reset your PIN in Security settings.</string>
+    <string name="security_screenshot_protection_title">Block Screenshots Everywhere</string>
+    <string name="security_screenshot_protection_subtitle">Prevent screenshots and screen recording across all ScanKaro screens</string>
+    <string name="backup_password_min_error">Password must be at least %1$d characters</string>
+    <string name="backup_password_mismatch_error">Passwords do not match</string>
+    <string name="review_crop_auto_detect">Auto-Detect</string>
+    <string name="review_crop_full_frame">Full Frame</string>
+    <string name="scan_adding_pages_title">Add Pages</string>
+    <string name="scan_adding_pages_banner">Adding scanned pages to existing document</string>
+    <string name="scan_live_hint_hold_auto_capture">Document detected — hold steady to auto-capture</string>
+    <string name="viewer_add_more_pages">Add More Pages</string>
+    <string name="viewer_add_pages_scan">Scan New Pages</string>
+    <string name="viewer_add_pages_gallery">Import from Gallery</string>
+    <string name="editor_discard_title">Discard Unsaved Edits?</string>
+    <string name="editor_discard_message">You have unsaved strokes on this document. Leave without saving?</string>
+    <string name="editor_stamp_discard_message">Stamping a saved signature will replace your unsaved drawn strokes. Continue?</string>
+    <string name="editor_discard_confirm">Discard</string>
 </resources>
 
 

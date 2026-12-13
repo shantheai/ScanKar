@@ -237,13 +237,31 @@ class ScanFilterEngine @Inject constructor() {
         brightness: Float,
         contrast: Float,
         maxEdgePx: Int = 1280
+    ): Bitmap? = renderPreviewBitmap(
+        originalFile = originalFile,
+        rotationDegrees = rotationDegrees,
+        cropQuad = NormalizedQuad.fromRect(cropRect),
+        filter = filter,
+        brightness = brightness,
+        contrast = contrast,
+        maxEdgePx = maxEdgePx
+    )
+
+    suspend fun renderPreviewBitmap(
+        originalFile: File,
+        rotationDegrees: Int,
+        cropQuad: NormalizedQuad,
+        filter: ScanPageFilter,
+        brightness: Float,
+        contrast: Float,
+        maxEdgePx: Int = 1280
     ): Bitmap? = withContext(Dispatchers.Default) {
         currentCoroutineContext().ensureActive()
         val base = withContext(Dispatchers.IO) {
             decodeTransformedBitmap(
                 file = originalFile,
                 userRotationDegrees = rotationDegrees,
-                cropRect = cropRect,
+                cropQuad = cropQuad,
                 maxEdgePx = maxEdgePx
             )
         } ?: return@withContext null
@@ -272,13 +290,25 @@ class ScanFilterEngine @Inject constructor() {
         rotationDegrees: Int,
         cropRect: NormalizedCropRect,
         thumbSizePx: Int = 180
+    ): Map<ScanPageFilter, Bitmap> = renderFilterThumbnails(
+        originalFile = originalFile,
+        rotationDegrees = rotationDegrees,
+        cropQuad = NormalizedQuad.fromRect(cropRect),
+        thumbSizePx = thumbSizePx
+    )
+
+    suspend fun renderFilterThumbnails(
+        originalFile: File,
+        rotationDegrees: Int,
+        cropQuad: NormalizedQuad,
+        thumbSizePx: Int = 180
     ): Map<ScanPageFilter, Bitmap> = withContext(Dispatchers.Default) {
         currentCoroutineContext().ensureActive()
         val base = withContext(Dispatchers.IO) {
             decodeTransformedBitmap(
                 file = originalFile,
                 userRotationDegrees = rotationDegrees,
-                cropRect = cropRect,
+                cropQuad = cropQuad,
                 maxEdgePx = thumbSizePx
             )
         } ?: return@withContext emptyMap()
@@ -322,11 +352,31 @@ class ScanFilterEngine @Inject constructor() {
         brightness: Float,
         contrast: Float,
         maxEdgePx: Int = 2400
+    ): Boolean = bakePageToFile(
+        originalFile = originalFile,
+        outputFile = outputFile,
+        rotationDegrees = rotationDegrees,
+        cropQuad = NormalizedQuad.fromRect(cropRect),
+        filter = filter,
+        brightness = brightness,
+        contrast = contrast,
+        maxEdgePx = maxEdgePx
+    )
+
+    suspend fun bakePageToFile(
+        originalFile: File,
+        outputFile: File,
+        rotationDegrees: Int,
+        cropQuad: NormalizedQuad,
+        filter: ScanPageFilter,
+        brightness: Float,
+        contrast: Float,
+        maxEdgePx: Int = 2400
     ): Boolean = withContext(Dispatchers.Default) {
         val rendered = renderPreviewBitmap(
             originalFile = originalFile,
             rotationDegrees = rotationDegrees,
-            cropRect = cropRect,
+            cropQuad = cropQuad,
             filter = filter,
             brightness = brightness,
             contrast = contrast,
@@ -347,10 +397,88 @@ class ScanFilterEngine @Inject constructor() {
         }
     }
 
+    /**
+     * Warps a 4-corner perspective quadrilateral to a clean upright rectangle resized proportionally
+     * to the detected document aspect ratio (with smart A4/Letter/ID proportion snapping).
+     */
+    fun warpPerspectiveQuad(
+        source: Bitmap,
+        quad: NormalizedQuad,
+        maxEdgePx: Int = 2400
+    ): Bitmap? {
+        val q = quad.clamped()
+        if (q.isFullFrame() || !q.isValidConvex()) {
+            val longest = max(source.width, source.height)
+            return if (longest > maxEdgePx) {
+                val scale = maxEdgePx.toFloat() / longest.toFloat()
+                val nw = (source.width * scale).roundToInt().coerceAtLeast(1)
+                val nh = (source.height * scale).roundToInt().coerceAtLeast(1)
+                try {
+                    Bitmap.createScaledBitmap(source, nw, nh, true)
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+            } else {
+                source
+            }
+        }
+
+        val sw = source.width.toFloat()
+        val sh = source.height.toFloat()
+        val targetAspect = q.computeTargetAspectRatio(source.width, source.height)
+
+        // Compute natural pixel span of the quad, bounded by maxEdgePx
+        val topW = kotlin.math.hypot((q.trX - q.tlX) * sw, (q.trY - q.tlY) * sh)
+        val botW = kotlin.math.hypot((q.brX - q.blX) * sw, (q.brY - q.blY) * sh)
+        val leftH = kotlin.math.hypot((q.blX - q.tlX) * sw, (q.blY - q.tlY) * sh)
+        val rightH = kotlin.math.hypot((q.brX - q.trX) * sw, (q.brY - q.trY) * sh)
+        val naturalLong = max(max(topW, botW), max(leftH, rightH))
+            .roundToInt()
+            .coerceIn(min(240, maxEdgePx), maxEdgePx)
+
+        val outW: Int
+        val outH: Int
+        if (targetAspect >= 1f) {
+            outW = naturalLong.coerceAtLeast(1)
+            outH = (naturalLong / targetAspect).roundToInt().coerceIn(1, maxEdgePx)
+        } else {
+            outH = naturalLong.coerceAtLeast(1)
+            outW = (naturalLong * targetAspect).roundToInt().coerceIn(1, maxEdgePx)
+        }
+
+        val srcPts = floatArrayOf(
+            q.tlX * sw, q.tlY * sh,
+            q.trX * sw, q.trY * sh,
+            q.brX * sw, q.brY * sh,
+            q.blX * sw, q.blY * sh
+        )
+        val dstPts = floatArrayOf(
+            0f, 0f,
+            outW.toFloat(), 0f,
+            outW.toFloat(), outH.toFloat(),
+            0f, outH.toFloat()
+        )
+        val polyMatrix = Matrix()
+        if (!polyMatrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)) {
+            return null
+        }
+
+        return try {
+            val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(source, polyMatrix, paint)
+            out
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
     private fun decodeTransformedBitmap(
         file: File,
         userRotationDegrees: Int,
-        cropRect: NormalizedCropRect,
+        cropQuad: NormalizedQuad,
         maxEdgePx: Int
     ): Bitmap? {
         if (!file.exists()) return null
@@ -409,43 +537,34 @@ class ScanFilterEngine @Inject constructor() {
             decoded
         }
 
-        val clampedCrop = cropRect.clamped()
-        val cropped = if (!clampedCrop.isFullFrame()) {
-            val x = (clampedCrop.left * rotated.width).roundToInt().coerceIn(0, rotated.width - 1)
-            val y = (clampedCrop.top * rotated.height).roundToInt().coerceIn(0, rotated.height - 1)
-            val w = ((clampedCrop.right - clampedCrop.left) * rotated.width)
-                .roundToInt()
-                .coerceIn(1, rotated.width - x)
-            val h = ((clampedCrop.bottom - clampedCrop.top) * rotated.height)
-                .roundToInt()
-                .coerceIn(1, rotated.height - y)
-            try {
-                val c = Bitmap.createBitmap(rotated, x, y, w, h)
-                if (c !== rotated) rotated.recycle()
-                c
-            } catch (_: OutOfMemoryError) {
-                rotated.recycle()
-                return null
+        val clampedQuad = cropQuad.clamped()
+        val warped = if (!clampedQuad.isFullFrame() && clampedQuad.isValidConvex()) {
+            val w = warpPerspectiveQuad(rotated, clampedQuad, maxEdgePx)
+            if (w != null) {
+                if (w !== rotated) rotated.recycle()
+                w
+            } else {
+                rotated
             }
         } else {
             rotated
         }
 
-        val longest = max(cropped.width, cropped.height)
+        val longest = max(warped.width, warped.height)
         return if (longest > maxEdgePx) {
             val scale = maxEdgePx.toFloat() / longest.toFloat()
-            val nw = (cropped.width * scale).roundToInt().coerceAtLeast(1)
-            val nh = (cropped.height * scale).roundToInt().coerceAtLeast(1)
+            val nw = (warped.width * scale).roundToInt().coerceAtLeast(1)
+            val nh = (warped.height * scale).roundToInt().coerceAtLeast(1)
             try {
-                val scaled = Bitmap.createScaledBitmap(cropped, nw, nh, true)
-                if (scaled !== cropped) cropped.recycle()
+                val scaled = Bitmap.createScaledBitmap(warped, nw, nh, true)
+                if (scaled !== warped) warped.recycle()
                 scaled
             } catch (_: OutOfMemoryError) {
-                cropped.recycle()
+                warped.recycle()
                 null
             }
         } else {
-            cropped
+            warped
         }
     }
 
@@ -476,27 +595,24 @@ class ScanFilterEngine @Inject constructor() {
                 }
         }
 
-        val working = if (filter == ScanPageFilter.NO_SHADOW) {
-            flattenShadowsStriped(source)
-        } else {
-            source
-        }
-
         val matrixValues = ScanReviewMath.buildColorMatrixValues(filter, brightness, contrast)
-        val out = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+        // BUG-05: Fuse ColorMatrix directly into the shadow-flattening strip pass so NO_SHADOW
+        // never allocates 3 simultaneous full-resolution bitmaps in RAM.
+        val out = if (filter == ScanPageFilter.NO_SHADOW) {
+            flattenShadowsStriped(source, matrixValues)
+        } else {
+            Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also { dst ->
+                try {
+                    val canvas = Canvas(dst)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+                    }
+                    canvas.drawBitmap(source, 0f, 0f, paint)
+                } catch (t: Throwable) {
+                    dst.recycle()
+                    throw t
+                }
             }
-            canvas.drawBitmap(working, 0f, 0f, paint)
-        } catch (t: Throwable) {
-            out.recycle()
-            if (working !== source) working.recycle()
-            throw t
-        }
-        if (working !== source) {
-            working.recycle()
         }
 
         if (filter == ScanPageFilter.BW || filter == ScanPageFilter.ECO) {
@@ -511,17 +627,19 @@ class ScanFilterEngine @Inject constructor() {
     }
 
     /**
-     * BUG-05: Memory-efficient strip-based local illumination flattener.
-     * Keeps only the 1/24-scale tiny background grid (~40 KB) in memory and bilinearly samples
-     * it directly inside each [STRIP_HEIGHT] strip loop, avoiding the 30+ MB full-frame bg bitmap.
+     * BUG-05: Memory-efficient strip-based local illumination flattener with fused ColorMatrix.
+     * Keeps only the 1/24-scale tiny background grid (~40 KB) + 1 output bitmap in memory.
      */
-    private suspend fun flattenShadowsStriped(source: Bitmap): Bitmap {
+    private suspend fun flattenShadowsStriped(source: Bitmap, colorMatrixValues: FloatArray): Bitmap {
         val w = source.width
         val h = source.height
         val bgW = max(12, w / 24)
         val bgH = max(12, h / 24)
         var tiny: Bitmap? = null
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val m0 = colorMatrixValues[0]; val m1 = colorMatrixValues[1]; val m2 = colorMatrixValues[2]; val m4 = colorMatrixValues[4]
+        val m5 = colorMatrixValues[5]; val m6 = colorMatrixValues[6]; val m7 = colorMatrixValues[7]; val m9 = colorMatrixValues[9]
+        val m10 = colorMatrixValues[10]; val m11 = colorMatrixValues[11]; val m12 = colorMatrixValues[12]; val m14 = colorMatrixValues[14]
         try {
             tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
             val tinyPixels = IntArray(bgW * bgH)
@@ -606,9 +724,13 @@ class ScanFilterEngine @Inject constructor() {
                                 (c11 and 0xFF) * w11).toInt()
                         )
 
-                        val nr = min(255, (sr * 246) / br)
-                        val ng = min(255, (sg * 246) / bgC)
-                        val nb = min(255, (sb * 246) / bb)
+                        val fr = min(255, (sr * 246) / br).toFloat()
+                        val fg = min(255, (sg * 246) / bgC).toFloat()
+                        val fb = min(255, (sb * 246) / bb).toFloat()
+
+                        val nr = (m0 * fr + m1 * fg + m2 * fb + m4).toInt().coerceIn(0, 255)
+                        val ng = (m5 * fr + m6 * fg + m7 * fb + m9).toInt().coerceIn(0, 255)
+                        val nb = (m10 * fr + m11 * fg + m12 * fb + m14).toInt().coerceIn(0, 255)
                         srcStrip[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                     }
                 }

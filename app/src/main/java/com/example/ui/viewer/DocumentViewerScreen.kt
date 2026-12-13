@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,7 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
@@ -33,7 +37,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
@@ -46,11 +49,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -108,9 +114,11 @@ import java.io.File
 @Composable
 fun DocumentViewerScreen(
     onNavigateBack: () -> Unit,
+    onScanMorePages: (Long) -> Unit = {},
     viewModel: DocumentViewerViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val unlockedDocumentIds by viewModel.unlockedDocumentIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -118,6 +126,7 @@ fun DocumentViewerScreen(
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showAddMorePagesSheet by remember { mutableStateOf(false) }
     var showReorderSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showTagsDialog by remember { mutableStateOf(false) }
@@ -127,14 +136,14 @@ fun DocumentViewerScreen(
     var showDeleteDocConfirm by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showOverwriteOcrConfirm by remember { mutableStateOf(false) }
-    var isLockedDocUnlocked by remember(viewModel.documentId) {
-        mutableStateOf(viewModel.isInitiallyUnlocked())
-    }
     var pinError by remember(viewModel.documentId) { mutableStateOf<String?>(null) }
+    var pinLockoutSeconds by remember(viewModel.documentId) { mutableStateOf(0L) }
+    var isVerifyingPin by remember(viewModel.documentId) { mutableStateOf(false) }
 
     val appendPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
+        viewModel.endExternalIntentFlow()
         if (uris.isNotEmpty()) viewModel.appendPages(uris)
     }
 
@@ -143,6 +152,7 @@ fun DocumentViewerScreen(
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val currentPageIndex = pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val currentPage = pages.getOrNull(currentPageIndex)
+    val isLockedDocUnlocked = viewModel.documentId in unlockedDocumentIds
     val requiresLockGate = details != null &&
         details.document.isLocked &&
         uiState.settings.hasPinConfigured &&
@@ -157,7 +167,7 @@ fun DocumentViewerScreen(
     }
 
     val triggerOcrOnCurrentPage: () -> Unit = {
-        if (uiState.textDirty) {
+        if (uiState.textDirty || uiState.tableDirty) {
             showOverwriteOcrConfirm = true
         } else {
             viewModel.runOcrOnPage(currentPageIndex)
@@ -545,11 +555,12 @@ fun DocumentViewerScreen(
                                         border = BorderStroke(1.dp, extended.border),
                                         modifier = Modifier.fillMaxSize()
                                     ) {
-                                        val request = remember(page.imagePath, uiState.imageVersionCounter) {
+                                        val request = remember(page.imagePath, page.updatedAt, uiState.imageVersionCounter) {
+                                            val cacheKey = "${page.imagePath}_${page.updatedAt}_${uiState.imageVersionCounter}"
                                             ImageRequest.Builder(context)
                                                 .data(File(page.imagePath))
-                                                .memoryCacheKey("${page.imagePath}_${uiState.imageVersionCounter}")
-                                                .diskCacheKey("${page.imagePath}_${uiState.imageVersionCounter}")
+                                                .memoryCacheKey(cacheKey)
+                                                .diskCacheKey(cacheKey)
                                                 .build()
                                         }
                                         AsyncImage(
@@ -589,11 +600,32 @@ fun DocumentViewerScreen(
                             }
                         }
 
+                        // Prominent Add More Pages CTA directly below the pages
+                        FilledTonalButton(
+                            onClick = { showAddMorePagesSheet = true },
+                            enabled = !uiState.isMutatingPage,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ScanKaroSpacing.lg)
+                                .padding(top = 4.dp)
+                                .height(48.dp)
+                                .testTag("viewer_add_more_pages_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.viewer_add_more_pages))
+                        }
+
                         // Page Action Chips Bar
                         LazyRow(
                             contentPadding = PaddingValues(
                                 horizontal = ScanKaroSpacing.lg,
-                                vertical = ScanKaroSpacing.md
+                                vertical = ScanKaroSpacing.sm
                             ),
                             horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm)
                         ) {
@@ -705,7 +737,12 @@ fun DocumentViewerScreen(
     }
 
     if (requiresLockGate) {
-        val biometricAllowed = uiState.settings.biometricUnlockEnabled && BiometricHelper.canAuthenticate(context)
+        LaunchedEffect(viewModel.documentId, requiresLockGate) {
+            pinLockoutSeconds = viewModel.remainingLockoutSeconds()
+        }
+        val biometricAllowed = uiState.settings.biometricUnlockEnabled &&
+            BiometricHelper.canAuthenticate(context) &&
+            pinLockoutSeconds <= 0L
         val biometricClick: (() -> Unit)? = if (biometricAllowed) {
             {
                 val activity = BiometricHelper.findFragmentActivity(context)
@@ -716,9 +753,16 @@ fun DocumentViewerScreen(
                         subtitle = context.getString(R.string.pin_unlock_doc_subtitle),
                         negativeButtonText = context.getString(R.string.biometric_use_pin),
                         onSuccess = {
-                            pinError = null
-                            viewModel.markDocumentUnlocked()
-                            isLockedDocUnlocked = true
+                            scope.launch {
+                                if (viewModel.onBiometricUnlockVerified()) {
+                                    pinError = null
+                                    pinLockoutSeconds = 0L
+                                } else {
+                                    val rem = viewModel.remainingLockoutSeconds()
+                                    pinLockoutSeconds = rem
+                                    pinError = context.getString(R.string.pin_lockout_error, rem)
+                                }
+                            }
                         },
                         onError = { err -> pinError = err }
                     )
@@ -731,28 +775,101 @@ fun DocumentViewerScreen(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
             errorMessage = pinError,
+            lockoutRemainingSeconds = pinLockoutSeconds,
+            isVerifying = isVerifyingPin,
+            onLockoutExpired = {
+                pinLockoutSeconds = 0L
+                pinError = null
+            },
             onBiometricClick = biometricClick,
             onDismiss = onNavigateBack,
             onSubmitPin = { pin ->
+                if (isVerifyingPin) return@PinEntryDialog
                 scope.launch {
-                    when (val result = viewModel.verifyDocumentPin(pin)) {
-                        AppPinVerifyResult.Success -> {
-                            pinError = null
-                            viewModel.markDocumentUnlocked()
-                            isLockedDocUnlocked = true
-                        }
+                    isVerifyingPin = true
+                    try {
+                        when (val result = viewModel.verifyDocumentPin(pin)) {
+                            AppPinVerifyResult.Success -> {
+                                pinError = null
+                                pinLockoutSeconds = 0L
+                                viewModel.markDocumentUnlocked()
+                            }
 
-                        is AppPinVerifyResult.Incorrect -> {
-                            pinError = context.getString(R.string.pin_wrong_error)
-                        }
+                            is AppPinVerifyResult.Incorrect -> {
+                                pinError = context.getString(R.string.pin_wrong_error)
+                            }
 
-                        is AppPinVerifyResult.LockedOut -> {
-                            pinError = context.getString(R.string.pin_lockout_error, result.remainingSeconds)
+                            is AppPinVerifyResult.LockedOut -> {
+                                pinLockoutSeconds = result.remainingSeconds
+                                pinError = context.getString(R.string.pin_lockout_error, result.remainingSeconds)
+                            }
+
+                            AppPinVerifyResult.KeystoreCorrupted -> {
+                                pinError = context.getString(R.string.security_keystore_corrupted_error)
+                            }
                         }
+                    } finally {
+                        isVerifyingPin = false
                     }
                 }
             }
         )
+    }
+
+    if (showAddMorePagesSheet && details != null && !requiresLockGate) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddMorePagesSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.viewer_add_more_pages),
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Button(
+                    onClick = {
+                        showAddMorePagesSheet = false
+                        onScanMorePages(viewModel.documentId)
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("viewer_add_pages_scan_btn")
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.viewer_add_pages_scan))
+                }
+                if (uiState.settings.allowGalleryImport) {
+                    OutlinedButton(
+                        onClick = {
+                            showAddMorePagesSheet = false
+                            viewModel.beginExternalIntentFlow()
+                            appendPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("viewer_add_pages_gallery_btn")
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.viewer_add_pages_gallery))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 
     if (showOverwriteOcrConfirm) {

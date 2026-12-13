@@ -25,7 +25,8 @@ data class NormalizedStroke(
     val points: List<Pair<Float, Float>>, // 0f..1f relative to image width/height
     val colorArgb: Int,
     val widthFraction: Float, // stroke width as fraction of min(w, h)
-    val smartBackgroundMatch: Boolean = false
+    val smartBackgroundMatch: Boolean = false,
+    val isRedactionOrErase: Boolean = false
 )
 
 data class CompressionStats(
@@ -60,18 +61,24 @@ class PageEditEngine @Inject constructor(
     ): Boolean {
         if (!sourceFile.exists() || strokes.isEmpty()) return false
         val mutable = decodeMutableBitmap(sourceFile) ?: return false
+        var eraseReference: Bitmap? = null
         return try {
             val canvas = Canvas(mutable)
             val w = mutable.width.toFloat()
             val h = mutable.height.toFloat()
             val minDim = minOf(w, h)
+            val hasSmartErase = strokes.any { it.smartBackgroundMatch && it.points.isNotEmpty() }
+            if (hasSmartErase) {
+                // Snapshot unmodified pixels once so consecutive erase dabs never smear previous dabs
+                eraseReference = mutable.copy(Bitmap.Config.ARGB_8888, false)
+            }
 
             strokes.forEach { stroke ->
                 if (stroke.points.isEmpty()) return@forEach
                 val strokeW = (stroke.widthFraction * minDim).coerceIn(4f, 120f)
                 if (stroke.smartBackgroundMatch) {
                     applyAdaptiveBackgroundEraseStroke(
-                        bitmap = mutable,
+                        sampleSource = eraseReference ?: mutable,
                         canvas = canvas,
                         points = stroke.points,
                         strokeWidthPx = strokeW
@@ -104,6 +111,7 @@ class PageEditEngine @Inject constructor(
         } catch (_: OutOfMemoryError) {
             false
         } finally {
+            eraseReference?.recycle()
             mutable.recycle()
         }
     }
@@ -364,21 +372,39 @@ class PageEditEngine @Inject constructor(
                     var blurG = cg
                     var blurB = cb
 
-                    val neighbors = intArrayOf(n0, n1, n2, n3)
-                    for (np in neighbors) {
-                        val nr = lutR[(np shr 16) and 0xFF]
-                        val ng = lutG[(np shr 8) and 0xFF]
-                        val nb = lutB[np and 0xFF]
-                        blurR += nr
-                        blurG += ng
-                        blurB += nb
-                        val diff = abs(nr - cr) + abs(ng - cg) + abs(nb - cb)
-                        if (diff < rangeThreshold * 3) {
-                            sumR += nr
-                            sumG += ng
-                            sumB += nb
-                            weightSum++
-                        }
+                    val rangeLimit = rangeThreshold * 3
+
+                    // Unrolled 4-neighbor bilateral check (zero per-pixel heap allocations!)
+                    val n0r = lutR[(n0 shr 16) and 0xFF]
+                    val n0g = lutG[(n0 shr 8) and 0xFF]
+                    val n0b = lutB[n0 and 0xFF]
+                    blurR += n0r; blurG += n0g; blurB += n0b
+                    if (abs(n0r - cr) + abs(n0g - cg) + abs(n0b - cb) < rangeLimit) {
+                        sumR += n0r; sumG += n0g; sumB += n0b; weightSum++
+                    }
+
+                    val n1r = lutR[(n1 shr 16) and 0xFF]
+                    val n1g = lutG[(n1 shr 8) and 0xFF]
+                    val n1b = lutB[n1 and 0xFF]
+                    blurR += n1r; blurG += n1g; blurB += n1b
+                    if (abs(n1r - cr) + abs(n1g - cg) + abs(n1b - cb) < rangeLimit) {
+                        sumR += n1r; sumG += n1g; sumB += n1b; weightSum++
+                    }
+
+                    val n2r = lutR[(n2 shr 16) and 0xFF]
+                    val n2g = lutG[(n2 shr 8) and 0xFF]
+                    val n2b = lutB[n2 and 0xFF]
+                    blurR += n2r; blurG += n2g; blurB += n2b
+                    if (abs(n2r - cr) + abs(n2g - cg) + abs(n2b - cb) < rangeLimit) {
+                        sumR += n2r; sumG += n2g; sumB += n2b; weightSum++
+                    }
+
+                    val n3r = lutR[(n3 shr 16) and 0xFF]
+                    val n3g = lutG[(n3 shr 8) and 0xFF]
+                    val n3b = lutB[n3 and 0xFF]
+                    blurR += n3r; blurG += n3g; blurB += n3b
+                    if (abs(n3r - cr) + abs(n3g - cg) + abs(n3b - cb) < rangeLimit) {
+                        sumR += n3r; sumG += n3g; sumB += n3b; weightSum++
                     }
 
                     val denR = sumR / weightSum
@@ -566,25 +592,30 @@ class PageEditEngine @Inject constructor(
     }
 
     /**
-     * Continuous local-ring background-blended erase stroke: samples surrounding paper pixels
-     * outside the brush radius at closely spaced intervals along the stroke and applies a
-     * two-pass feathered dab so erased marks/stains match gradients and shadows naturally.
+     * Continuous local-ring background-blended erase stroke: samples surrounding untouched paper
+     * pixels from [sampleSource] outside the brush radius and applies a two-pass feathered dab
+     * using median-anchored outlier rejection so erased marks match cream, colored, and dark papers.
      */
     private fun applyAdaptiveBackgroundEraseStroke(
-        bitmap: Bitmap,
+        sampleSource: Bitmap,
         canvas: Canvas,
         points: List<Pair<Float, Float>>,
         strokeWidthPx: Float
     ) {
-        val w = bitmap.width.toFloat()
-        val h = bitmap.height.toFloat()
+        val w = sampleSource.width.toFloat()
+        val h = sampleSource.height.toFloat()
         val radius = (strokeWidthPx / 2f).coerceAtLeast(3f)
         val stepPx = max(4f, radius * 0.45f)
         val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
         fun dabAt(px: Float, py: Float) {
-            val bg = sampleLocalRingPaperColor(bitmap, px.toInt(), py.toInt(), (radius * 1.45f).toInt().coerceAtLeast(10))
+            val bg = sampleLocalRingPaperColor(
+                bitmap = sampleSource,
+                cx = px.toInt(),
+                cy = py.toInt(),
+                ringRadiusPx = (radius * 1.55f).toInt().coerceAtLeast(12)
+            )
             // Soft outer feather blends boundary seamlessly into paper texture
             outerPaint.color = Color.argb(128, Color.red(bg), Color.green(bg), Color.blue(bg))
             innerPaint.color = bg
@@ -613,8 +644,9 @@ class PageEditEngine @Inject constructor(
     }
 
     /**
-     * Samples 12 pixels in a ring outside [ringRadiusPx] around ([cx], [cy]) and averages the
-     * upper-quartile brightest samples (representing clean surrounding paper rather than ink).
+     * Samples 16 pixels in a ring outside [ringRadiusPx] around ([cx], [cy]) and computes a
+     * median-luminance-anchored trimmed mean (middle 50% around median) so both dark ink on light
+     * paper AND bright highlights on colored/dark paper are rejected cleanly.
      */
     private fun sampleLocalRingPaperColor(
         bitmap: Bitmap,
@@ -622,7 +654,7 @@ class PageEditEngine @Inject constructor(
         cy: Int,
         ringRadiusPx: Int
     ): Int {
-        val sampleCount = 12
+        val sampleCount = 16
         val lumas = DoubleArray(sampleCount)
         val colors = IntArray(sampleCount)
         val maxW = bitmap.width - 1
@@ -637,20 +669,24 @@ class PageEditEngine @Inject constructor(
             lumas[i] = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
         }
 
-        // Average top 4 brightest samples to ignore dark text/marks next to the erase stroke
-        val topIndices = lumas.indices.sortedByDescending { lumas[it] }.take(4)
+        val sortedIdx = lumas.indices.sortedBy { lumas[it] }
+        // Interquartile band (indices 5..12) favors clean background paper while ignoring both dark ink & specular glare
+        val bandStart = 5
+        val bandEnd = 12
         var rSum = 0
         var gSum = 0
         var bSum = 0
-        topIndices.forEach { idx ->
-            val c = colors[idx]
+        var count = 0
+        for (pos in bandStart..bandEnd) {
+            val c = colors[sortedIdx[pos]]
             rSum += Color.red(c)
             gSum += Color.green(c)
             bSum += Color.blue(c)
+            count++
         }
-        val r = (rSum / topIndices.size).coerceIn(0, 255)
-        val g = (gSum / topIndices.size).coerceIn(0, 255)
-        val b = (bSum / topIndices.size).coerceIn(0, 255)
+        val r = (rSum / count).coerceIn(0, 255)
+        val g = (gSum / count).coerceIn(0, 255)
+        val b = (bSum / count).coerceIn(0, 255)
         return Color.rgb(r, g, b)
     }
 

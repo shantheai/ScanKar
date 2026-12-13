@@ -17,6 +17,7 @@ import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
+import com.example.data.security.AppLockSessionManager
 import com.example.data.storage.FileStorageManager
 import com.example.data.storage.StorageStats
 import com.example.scanner.ExportFileResult
@@ -58,9 +59,14 @@ class DocumentRepository @Inject constructor(
     private val pdfBoxEngine: PdfBoxEngine,
     private val ooxmlExporter: OoxmlExporter,
     private val pptxExporter: PptxExporter,
-    private val idCardComposer: IdCardComposer
+    private val idCardComposer: IdCardComposer,
+    private val appLockSessionManager: AppLockSessionManager
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    internal fun isAuthorizedForDocument(doc: DocumentEntity): Boolean {
+        return !doc.isLocked || appLockSessionManager.isDocumentUnlocked(doc.id)
+    }
 
     fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAllFolders()
 
@@ -304,6 +310,7 @@ class DocumentRepository @Inject constructor(
     ): Int = withContext(Dispatchers.IO) {
         if (pageUris.isEmpty()) return@withContext 0
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext 0
+        if (!isAuthorizedForDocument(details.document)) return@withContext 0
         val existingPages = details.orderedPages
         val docDir = existingPages.firstOrNull()?.let { File(it.imagePath).parentFile }
             ?: fileStorageManager.createDocumentDirectory()
@@ -328,6 +335,62 @@ class DocumentRepository @Inject constructor(
                 )
             }
             fileStorageManager.deleteTempUri(uri)
+        }
+
+        if (newPages.isEmpty()) return@withContext 0
+
+        database.withTransaction {
+            documentDao.insertPages(newPages)
+            documentDao.updateDocument(
+                details.document.copy(
+                    pageCount = existingPages.size + newPages.size,
+                    pdfPath = null,
+                    pdfDirty = true,
+                    updatedAt = now
+                )
+            )
+            documentDao.refreshFtsIndex(documentId)
+        }
+        fileStorageManager.deleteFileQuietly(details.document.pdfPath)
+        newPages.size
+    }
+
+    /**
+     * Appends finalized local JPEG files (e.g. from CameraX Scan Studio append mode) directly
+     * to an existing document.
+     */
+    suspend fun appendLocalFilesToDocument(
+        documentId: Long,
+        sourceFiles: List<File>
+    ): Int = withContext(Dispatchers.IO) {
+        val valid = sourceFiles.filter { it.exists() && it.length() > 0L }
+        if (valid.isEmpty()) return@withContext 0
+        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext 0
+        if (!isAuthorizedForDocument(details.document)) return@withContext 0
+        val existingPages = details.orderedPages
+        val docDir = existingPages.firstOrNull()?.let { File(it.imagePath).parentFile }
+            ?: fileStorageManager.createDocumentDirectory()
+
+        val now = System.currentTimeMillis()
+        val startOrder = existingPages.size
+        val newPages = mutableListOf<PageEntity>()
+
+        valid.forEachIndexed { idx, src ->
+            val dest = File(docDir, "page_${startOrder + idx + 1}_${System.nanoTime()}.jpg")
+            val copied = runCatching { src.copyTo(dest, overwrite = true); true }.getOrDefault(false)
+            if (copied && dest.exists() && dest.length() > 0L) {
+                val (w, h) = imageProcessor.readImageDimensions(dest)
+                newPages.add(
+                    PageEntity(
+                        documentId = documentId,
+                        pageOrder = startOrder + newPages.size,
+                        imagePath = dest.absolutePath,
+                        imageWidth = w,
+                        imageHeight = h,
+                        updatedAt = now
+                    )
+                )
+            }
         }
 
         if (newPages.isEmpty()) return@withContext 0
@@ -403,6 +466,7 @@ class DocumentRepository @Inject constructor(
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return@withContext false
         val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
+        if (!isAuthorizedForDocument(doc)) return@withContext false
         database.withTransaction {
             documentDao.updateDocument(
                 doc.copy(title = trimmed, updatedAt = System.currentTimeMillis())
@@ -414,6 +478,7 @@ class DocumentRepository @Inject constructor(
 
     suspend fun updateDocumentTags(documentId: Long, tags: List<String>) = withContext(Dispatchers.IO) {
         val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+        if (!isAuthorizedForDocument(doc)) return@withContext
         val csv = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
         database.withTransaction {
             documentDao.updateDocument(
@@ -426,6 +491,7 @@ class DocumentRepository @Inject constructor(
     suspend fun updateDocumentOcrLanguage(documentId: Long, language: OcrLanguage) =
         withContext(Dispatchers.IO) {
             val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+            if (!isAuthorizedForDocument(doc)) return@withContext
             documentDao.updateDocument(
                 doc.copy(ocrLanguage = language.storageKey, updatedAt = System.currentTimeMillis())
             )
@@ -434,8 +500,13 @@ class DocumentRepository @Inject constructor(
     suspend fun moveDocumentsToFolder(documentIds: List<Long>, folderId: Long?) =
         withContext(Dispatchers.IO) {
             if (documentIds.isEmpty()) return@withContext
+            val authorizedIds = documentIds.filter { id ->
+                val doc = documentDao.getDocumentById(id)
+                doc != null && isAuthorizedForDocument(doc)
+            }
+            if (authorizedIds.isEmpty()) return@withContext
             documentDao.moveDocumentsToFolder(
-                documentIds = documentIds,
+                documentIds = authorizedIds,
                 folderId = folderId,
                 updatedAt = System.currentTimeMillis()
             )
@@ -443,18 +514,22 @@ class DocumentRepository @Inject constructor(
 
     suspend fun deleteDocuments(documentIds: List<Long>) = withContext(Dispatchers.IO) {
         if (documentIds.isEmpty()) return@withContext
+        val authorizedIds = mutableListOf<Long>()
         val pathsToDelete = mutableListOf<String?>()
         documentIds.forEach { id ->
             val details = documentDao.getDocumentWithDetails(id)
-            if (details != null) {
+            if (details != null && isAuthorizedForDocument(details.document)) {
+                authorizedIds.add(id)
                 pathsToDelete.add(details.document.thumbnailPath)
                 pathsToDelete.add(details.document.pdfPath)
                 details.pages.forEach { pathsToDelete.add(it.imagePath) }
             }
         }
+        if (authorizedIds.isEmpty()) return@withContext
         database.withTransaction {
-            documentDao.deleteDocumentsAndFts(documentIds)
+            documentDao.deleteDocumentsAndFts(authorizedIds)
         }
+        authorizedIds.forEach { appLockSessionManager.revokeDocumentUnlock(it) }
         fileStorageManager.deleteDocumentFiles(pathsToDelete)
         pruneOrphansInternal()
     }
@@ -465,6 +540,7 @@ class DocumentRepository @Inject constructor(
             documentDao.deleteAllFts()
             documentDao.deleteAllDocuments()
         }
+        appLockSessionManager.clearAllDocumentUnlocks()
         val freed = fileStorageManager.clearAllDocumentFiles()
         ClearHistoryResult(deletedDocumentCount = count, freedBytes = freed)
     }
@@ -479,6 +555,7 @@ class DocumentRepository @Inject constructor(
 
     suspend fun rotatePage(documentId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
         val doc = documentDao.getDocumentById(documentId) ?: return@withContext false
+        if (!isAuthorizedForDocument(doc)) return@withContext false
         val page = documentDao.getPageById(pageId) ?: return@withContext false
         val pageFile = File(page.imagePath)
 
@@ -522,6 +599,7 @@ class DocumentRepository @Inject constructor(
 
     suspend fun deletePage(documentId: Long, pageId: Long): Boolean = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext false
+        if (!isAuthorizedForDocument(details.document)) return@withContext false
         val ordered = details.orderedPages
         val target = ordered.firstOrNull { it.id == pageId } ?: return@withContext false
 
@@ -565,6 +643,7 @@ class DocumentRepository @Inject constructor(
     suspend fun reorderPages(documentId: Long, orderedPageIds: List<Long>) =
         withContext(Dispatchers.IO) {
             val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext
+            if (!isAuthorizedForDocument(details.document)) return@withContext
             val existingById = details.pages.associateBy { it.id }
             // Strict permutation validation: exact count and exact unique ID set
             if (orderedPageIds.size != existingById.size || orderedPageIds.toSet() != existingById.keys) {
@@ -610,6 +689,8 @@ class DocumentRepository @Inject constructor(
         imageWidth: Int? = null,
         imageHeight: Int? = null
     ) = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+        if (!isAuthorizedForDocument(doc)) return@withContext
         val page = documentDao.getPageById(pageId) ?: return@withContext
         val now = System.currentTimeMillis()
         val encodedBlocks = blocks?.let { json.encodeToString(it) } ?: page.ocrBlocksJson
@@ -633,6 +714,7 @@ class DocumentRepository @Inject constructor(
         table: TableData?
     ) = withContext(Dispatchers.IO) {
         val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+        if (!isAuthorizedForDocument(doc)) return@withContext
         val encodedTable = table?.let { json.encodeToString(it) }
         database.withTransaction {
             documentDao.updateDocument(
@@ -670,6 +752,7 @@ class DocumentRepository @Inject constructor(
         quality: PdfQuality = PdfQuality.STANDARD
     ): File? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorizedForDocument(details.document)) return@withContext null
         val existingPdf = details.document.pdfPath?.let { File(it) }
         if (!searchable && quality == PdfQuality.STANDARD && !details.document.pdfDirty &&
             existingPdf != null && existingPdf.exists() && existingPdf.length() > 0L
@@ -722,6 +805,7 @@ class DocumentRepository @Inject constructor(
         pageRange: IntRange? = null
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorizedForDocument(details.document)) return@withContext null
         val safeBase = SmartNameGenerator.sanitizeFileName(fileNameBase)
         val table = decodeTable(details.document.tableJson)
         val orderedPages = details.orderedPages
@@ -830,16 +914,26 @@ class DocumentRepository @Inject constructor(
     }
 
     suspend fun setDocumentLocked(documentId: Long, locked: Boolean) = withContext(Dispatchers.IO) {
+        val doc = documentDao.getDocumentById(documentId) ?: return@withContext
+        // Unlocking a locked document requires prior PIN authorization in the active session
+        if (!locked && doc.isLocked && !appLockSessionManager.isDocumentUnlocked(documentId)) {
+            return@withContext
+        }
         database.withTransaction {
             documentDao.setDocumentLocked(documentId, locked, System.currentTimeMillis())
             // Refresh FTS index immediately so locked OCR text/tags are purged from search
             // and restored when unlocked.
             documentDao.refreshFtsIndex(documentId)
         }
+        if (locked) {
+            // Immediately revoke active unlock state when locking a document (V7-CRIT-02 / V7-HIGH-03)
+            appLockSessionManager.revokeDocumentUnlock(documentId)
+        }
     }
 
     suspend fun suggestSmartNameFromOcr(documentId: Long): String? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorizedForDocument(details.document)) return@withContext null
         val combinedOcr = details.orderedPages
             .map { it.extractedText.trim() }
             .filter { it.isNotEmpty() }
@@ -862,6 +956,7 @@ class DocumentRepository @Inject constructor(
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         if (password.isBlank()) return@withContext null
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorizedForDocument(details.document)) return@withContext null
         val safeBase = SmartNameGenerator.sanitizeFileName(fileNameBase)
         val orderedPages = details.orderedPages
         val selectedPages = if (pageRange != null) {
@@ -902,6 +997,7 @@ class DocumentRepository @Inject constructor(
 
     suspend fun exportPdfToDownloads(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
+        if (!isAuthorizedForDocument(details.document)) return@withContext null
         val combinedOcr = details.orderedPages
             .map { it.extractedText.trim() }
             .filter { it.isNotEmpty() }

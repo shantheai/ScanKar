@@ -37,6 +37,7 @@ class PptxExporter @Inject constructor(
         if (validSlides.isEmpty()) return false
 
         val slideNotesFlags = validSlides.map { it.caption.isNotBlank() }
+        val hasAnyNotes = slideNotesFlags.any { it }
 
         outputFile.parentFile?.mkdirs()
         val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.tmp")
@@ -44,13 +45,17 @@ class PptxExporter @Inject constructor(
             ZipOutputStream(FileOutputStream(tempFile)).use { zip ->
                 writeTextEntry(zip, "[Content_Types].xml", buildContentTypesXml(validSlides.size, slideNotesFlags))
                 writeTextEntry(zip, "_rels/.rels", ROOT_RELS)
-                writeTextEntry(zip, "ppt/presentation.xml", buildPresentationXml(validSlides.size))
-                writeTextEntry(zip, "ppt/_rels/presentation.xml.rels", buildPresentationRelsXml(validSlides.size))
+                writeTextEntry(zip, "ppt/presentation.xml", buildPresentationXml(validSlides.size, hasAnyNotes))
+                writeTextEntry(zip, "ppt/_rels/presentation.xml.rels", buildPresentationRelsXml(validSlides.size, hasAnyNotes))
                 writeTextEntry(zip, "ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER_XML)
                 writeTextEntry(zip, "ppt/slideMasters/_rels/slideMaster1.xml.rels", SLIDE_MASTER_RELS)
                 writeTextEntry(zip, "ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT_XML)
                 writeTextEntry(zip, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", SLIDE_LAYOUT_RELS)
                 writeTextEntry(zip, "ppt/theme/theme1.xml", THEME_XML)
+                if (hasAnyNotes) {
+                    writeTextEntry(zip, "ppt/notesMasters/notesMaster1.xml", NOTES_MASTER_XML)
+                    writeTextEntry(zip, "ppt/notesMasters/_rels/notesMaster1.xml.rels", NOTES_MASTER_RELS)
+                }
 
                 validSlides.forEachIndexed { idx, slide ->
                     val n = idx + 1
@@ -174,6 +179,9 @@ class PptxExporter @Inject constructor(
         append("""<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>""")
         append("""<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>""")
         append("""<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>""")
+        if (notesFlags.any { it }) {
+            append("""<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/>""")
+        }
         for (i in 1..slideCount) {
             append("""<Override PartName="/ppt/slides/slide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>""")
             if (notesFlags.getOrElse(i - 1) { false }) {
@@ -183,10 +191,14 @@ class PptxExporter @Inject constructor(
         append("</Types>")
     }
 
-    private fun buildPresentationXml(slideCount: Int): String = buildString {
+    private fun buildPresentationXml(slideCount: Int, hasAnyNotes: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">""")
         append("""<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>""")
+        if (hasAnyNotes) {
+            val notesMasterRelId = slideCount + 2
+            append("""<p:notesMasterIdLst><p:notesMasterId r:id="rId$notesMasterRelId"/></p:notesMasterIdLst>""")
+        }
         append("<p:sldIdLst>")
         for (i in 1..slideCount) {
             val sldId = 255 + i
@@ -199,13 +211,17 @@ class PptxExporter @Inject constructor(
         append("</p:presentation>")
     }
 
-    private fun buildPresentationRelsXml(slideCount: Int): String = buildString {
+    private fun buildPresentationRelsXml(slideCount: Int, hasAnyNotes: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
         append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>""")
         for (i in 1..slideCount) {
             val relId = i + 1
             append("""<Relationship Id="rId$relId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$i.xml"/>""")
+        }
+        if (hasAnyNotes) {
+            val notesMasterRelId = slideCount + 2
+            append("""<Relationship Id="rId$notesMasterRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster" Target="notesMasters/notesMaster1.xml"/>""")
         }
         append("</Relationships>")
     }
@@ -286,7 +302,8 @@ class PptxExporter @Inject constructor(
     private fun buildNotesSlideRelsXml(slideNumber: Int): String =
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide$slideNumber.xml"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster" Target="../notesMasters/notesMaster1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide$slideNumber.xml"/>
 </Relationships>"""
 
     private fun writeTextEntry(zip: ZipOutputStream, name: String, content: String) {
@@ -343,6 +360,17 @@ class PptxExporter @Inject constructor(
         private const val SLIDE_LAYOUT_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>"""
+
+        private const val NOTES_MASTER_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+</p:notesMaster>"""
+
+        private const val NOTES_MASTER_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
 </Relationships>"""
 
         private const val THEME_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

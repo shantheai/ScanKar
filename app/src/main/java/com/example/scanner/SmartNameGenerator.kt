@@ -7,7 +7,7 @@ import java.util.Locale
 
 /**
  * Offline OCR-aware Smart Name Generator.
- * Inspects OCR text (English & Hindi) for official document types (Aadhaar, PAN, Passport,
+ * Inspects OCR text (English & Hindi/Devanagari) for official document types (Aadhaar, PAN, Passport,
  * Driving License, Invoices, Bills, Receipts, Marksheets, Certificates), reference numbers,
  * dates, and prominent headers before falling back to DocType_MonthYear.
  */
@@ -22,21 +22,25 @@ object SmartNameGenerator {
     private val PAN_PATTERN = Regex("""\b[A-Z]{5}[0-9]{4}[A-Z]\b""")
     private val AADHAAR_PATTERN = Regex("""\b\d{4}\s+\d{4}\s+\d{4}\b""")
 
+    // Unicode-aware token boundaries (ASCII \b fails on Devanagari / non-ASCII scripts!)
+    private fun unicodeWordPattern(alternation: String): Regex =
+        Regex("""(?iu)(?:^|[^\p{L}\p{N}])(?:$alternation)(?:$|[^\p{L}\p{N}])""")
+
     private val DOC_PATTERNS: List<Pair<Regex, String>> = listOf(
-        Regex("""(?i)\b(aadhaar|aadhar|uidai|unique identification|आधार)\b""") to "Aadhaar_Card",
-        Regex("""(?i)\b(income tax department|permanent account number|पैन)\b""") to "PAN_Card",
-        Regex("""(?i)\b(passport|republic of india.*passport|पासपोर्ट)\b""") to "Passport",
-        Regex("""(?i)\b(driving licen[cs]e|union of india.*driving)\b""") to "Driving_License",
-        Regex("""(?i)\b(election commission|voter|epic)\b""") to "Voter_ID",
-        Regex("""(?i)\b(tax invoice|gstin|gst invoice|बीजक)\b""") to "Tax_Invoice",
-        Regex("""(?i)\b(electricity bill|power supply|water bill|broadband bill|बिजली बिल)\b""") to "Utility_Bill",
-        Regex("""(?i)\b(invoice|bill to|amount due)\b""") to "Invoice",
-        Regex("""(?i)\b(receipt|payment received|रसीद)\b""") to "Receipt",
-        Regex("""(?i)\b(marksheet|marks statement|grade card|board of secondary|cbse|icse)\b""") to "Marksheet",
-        Regex("""(?i)\b(certificate|certify that|प्रमाण पत्र)\b""") to "Certificate",
-        Regex("""(?i)\b(prescription|rx\b|dr\.|hospital|clinic|diagnostic)\b""") to "Medical_Record",
-        Regex("""(?i)\b(bank statement|account summary|ifsc|passbook)\b""") to "Bank_Statement",
-        Regex("""(?i)\b(rent agreement|lease agreement|contract|affidavit)\b""") to "Agreement"
+        unicodeWordPattern("""aadhaar|aadhar|uidai|unique identification|आधार""") to "Aadhaar_Card",
+        unicodeWordPattern("""income tax department|permanent account number|पैन""") to "PAN_Card",
+        unicodeWordPattern("""passport|republic of india[^\n]{0,40}passport|पासपोर्ट""") to "Passport",
+        unicodeWordPattern("""driving licen[cs]e|union of india[^\n]{0,40}driving""") to "Driving_License",
+        unicodeWordPattern("""election commission|voter(?:\s+id|\s+card)?|epic\s*(?:no\.?|number|id|#|:)""") to "Voter_ID",
+        unicodeWordPattern("""tax invoice|gstin|gst invoice|बीजक""") to "Tax_Invoice",
+        unicodeWordPattern("""electricity bill|power supply|water bill|broadband bill|बिजली बिल""") to "Utility_Bill",
+        unicodeWordPattern("""invoice|bill to|amount due""") to "Invoice",
+        unicodeWordPattern("""receipt|payment received|रसीद""") to "Receipt",
+        unicodeWordPattern("""marksheet|marks statement|grade card|board of secondary|cbse|icse""") to "Marksheet",
+        unicodeWordPattern("""certificate|certify that|प्रमाण पत्र""") to "Certificate",
+        Regex("""(?iu)(?:^|[^\p{L}\p{N}])(?:prescription|rx|hospital|clinic|diagnostic)(?:$|[^\p{L}\p{N}])|(?:^|[^\p{L}\p{N}])dr\.(?:\s|$)""") to "Medical_Record",
+        unicodeWordPattern("""bank statement|account summary|ifsc|passbook""") to "Bank_Statement",
+        unicodeWordPattern("""rent agreement|lease agreement|contract|affidavit""") to "Agreement"
     )
 
     fun suggestName(

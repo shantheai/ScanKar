@@ -5,6 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.ScanKarDatabase
 import com.example.data.model.OcrLanguage
+import com.example.data.security.AppLockSessionManager
+import com.example.data.security.KeystoreCryptoHelper
+import com.example.data.security.OrganizationUnlockManager
+import com.example.data.security.PinLockManager
 import com.example.data.storage.FileStorageManager
 import com.example.scanner.IdCardComposer
 import com.example.scanner.ImageProcessor
@@ -14,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,6 +34,8 @@ class DocumentRepositoryTest {
 
     private lateinit var context: Context
     private lateinit var database: ScanKarDatabase
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var appLockSessionManager: AppLockSessionManager
     private lateinit var repository: DocumentRepository
 
     @Before
@@ -43,6 +50,15 @@ class DocumentRepositoryTest {
         val ooxmlExporter = OoxmlExporter()
         val idCardComposer = IdCardComposer(imageProcessor)
         val pdfBoxEngine = com.example.scanner.PdfBoxEngine(imageProcessor)
+        settingsRepository = SettingsRepository(
+            context = context,
+            cryptoHelper = KeystoreCryptoHelper(),
+            organizationUnlockManager = OrganizationUnlockManager(context)
+        )
+        appLockSessionManager = AppLockSessionManager(
+            settingsRepository = settingsRepository,
+            pinLockManager = PinLockManager()
+        )
         repository = DocumentRepository(
             database = database,
             documentDao = database.documentDao(),
@@ -53,7 +69,8 @@ class DocumentRepositoryTest {
             pdfBoxEngine = pdfBoxEngine,
             ooxmlExporter = ooxmlExporter,
             pptxExporter = com.example.scanner.PptxExporter(),
-            idCardComposer = idCardComposer
+            idCardComposer = idCardComposer,
+            appLockSessionManager = appLockSessionManager
         )
     }
 
@@ -129,8 +146,15 @@ class DocumentRepositoryTest {
         assertTrue(repository.observeDocuments("SecretSalaryTokenXYZ", null).first().isEmpty())
         assertTrue(repository.observeDocuments("SecretPanTag", null).first().isEmpty())
 
-        // Unlock the document -> OCR text and tags become searchable again immediately
+        // Without explicit session unlock, unlocking must be rejected (fail-closed vault)
         repository.setDocumentLocked(docId, false)
+        assertTrue(repository.observeDocument(docId).first()!!.document.isLocked)
+        assertTrue(repository.observeDocuments("SecretSalaryTokenXYZ", null).first().isEmpty())
+
+        // Authorize unlock via AppLockSessionManager -> unlock succeeds and FTS is restored
+        appLockSessionManager.markDocumentUnlocked(docId)
+        repository.setDocumentLocked(docId, false)
+        assertFalse(repository.observeDocument(docId).first()!!.document.isLocked)
         assertEquals(
             listOf(docId),
             repository.observeDocuments("SecretSalaryTokenXYZ", null).first().map { it.document.id }
@@ -167,6 +191,47 @@ class DocumentRepositoryTest {
         val deletedAll = repository.deletePage(docId, afterDelete.orderedPages.first().id)
         assertEquals(true, deletedAll)
         assertNull(repository.observeDocument(docId).first())
+
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun `locked document blocks mutations until authorized in AppLockSessionManager`() = runTest {
+        val docId = repository.createDocumentFromLocalFiles(
+            title = "Private Bank Statement",
+            pageImagePaths = listOf("/tmp/bank.jpg")
+        )
+        repository.setDocumentLocked(docId, true)
+
+        // Fail-closed: rename and delete must refuse while locked and not unlocked in session
+        assertFalse(repository.renameDocument(docId, "Tampered Name"))
+        repository.deleteDocuments(listOf(docId))
+        val stillPresent = repository.observeDocument(docId).first()
+        assertEquals("Private Bank Statement", stillPresent?.document?.title)
+
+        // Once explicitly authorized via PIN/biometric session unlock, rename succeeds
+        appLockSessionManager.markDocumentUnlocked(docId)
+        assertTrue(repository.renameDocument(docId, "Verified Statement"))
+        assertEquals("Verified Statement", repository.observeDocument(docId).first()?.document?.title)
+    }
+
+    @Test
+    fun `appendLocalFilesToDocument appends scanned pages and marks pdf dirty`() = runTest {
+        val tempDir = File(context.cacheDir, "append_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        val p1 = File(tempDir, "p1.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val p2 = File(tempDir, "p2.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+        val docId = repository.createDocumentFromLocalFiles(
+            title = "Multi Page Notes",
+            pageImagePaths = listOf(p1.absolutePath)
+        )
+        val added = repository.appendLocalFilesToDocument(docId, listOf(p2))
+        assertEquals(1, added)
+
+        val updated = repository.observeDocument(docId).first()!!
+        assertEquals(2, updated.document.pageCount)
+        assertEquals(2, updated.orderedPages.size)
+        assertTrue(updated.document.pdfDirty)
 
         tempDir.deleteRecursively()
     }

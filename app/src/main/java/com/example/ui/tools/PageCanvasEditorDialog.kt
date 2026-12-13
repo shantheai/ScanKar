@@ -27,14 +27,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -52,8 +55,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,7 +99,10 @@ import com.example.scanner.CanvasCoordinateMath
 import com.example.scanner.ImageProcessor
 import com.example.scanner.NormalizedStroke
 import com.example.ui.theme.ScanKaroTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -125,27 +133,44 @@ fun PageCanvasEditorDialog(
     val activePage = pages[safeIndex]
     val ext = ScanKaroTheme.extendedColors
 
-    // Multi-page stroke map preserves edits across all pages when switching tabs (BUG-07 fix)
+    // Multi-page stroke map + per-page redo stack preserve edits across pages
     val strokesByPage = remember(document.document.id) {
         mutableStateMapOf<Long, List<NormalizedStroke>>()
     }
+    val redoByPage = remember(document.document.id) {
+        mutableStateMapOf<Long, List<NormalizedStroke>>()
+    }
     val activePageStrokes = strokesByPage[activePage.id].orEmpty()
+    val activePageRedo = redoByPage[activePage.id].orEmpty()
     val hasAnyPageStrokes = strokesByPage.values.any { it.isNotEmpty() }
 
-    var activePoints by remember(activePage.id) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    val activePoints = remember(activePage.id) { mutableStateListOf<Pair<Float, Float>>() }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    var pendingStampSignature by remember { mutableStateOf<File?>(null) }
 
     // Pinch-to-Zoom & Pan state (Roadmap #5)
     var zoomScale by remember(activePage.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(activePage.id) { mutableStateOf(Offset.Zero) }
     var isZoomPanMode by remember(mode) { mutableStateOf(false) }
 
-    // Resolve true EXIF-aware bitmap dimensions so strokes map 1:1 with ContentScale.Fit pixels
-    val imageDims = remember(activePage.id, activePage.imagePath, activePage.updatedAt, activePage.imageWidth, activePage.imageHeight) {
-        if (activePage.imageWidth > 0 && activePage.imageHeight > 0) {
+    // Resolve true EXIF-aware bitmap dimensions off the main thread (V7-HIGH-10)
+    val imageDims by produceState(
+        initialValue = if (activePage.imageWidth > 0 && activePage.imageHeight > 0) {
             activePage.imageWidth to activePage.imageHeight
         } else {
-            ImageProcessor.readImageDimensions(File(activePage.imagePath))
+            1000 to 1400
+        },
+        key1 = activePage.id,
+        key2 = activePage.imagePath,
+        key3 = activePage.updatedAt
+    ) {
+        value = if (activePage.imageWidth > 0 && activePage.imageHeight > 0) {
+            activePage.imageWidth to activePage.imageHeight
+        } else {
+            withContext(Dispatchers.IO) {
+                ImageProcessor.readImageDimensions(File(activePage.imagePath))
+            }
         }
     }
 
@@ -220,8 +245,16 @@ fun PageCanvasEditorDialog(
             .build()
     }
 
+    val requestClose: () -> Unit = {
+        if (hasAnyPageStrokes) {
+            showDiscardConfirm = true
+        } else {
+            onDismiss()
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
@@ -246,7 +279,7 @@ fun PageCanvasEditorDialog(
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = requestClose) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = stringResource(R.string.action_cancel)
@@ -274,7 +307,9 @@ fun PageCanvasEditorDialog(
                         IconButton(
                             onClick = {
                                 if (activePageStrokes.isNotEmpty()) {
+                                    val popped = activePageStrokes.last()
                                     strokesByPage[activePage.id] = activePageStrokes.dropLast(1)
+                                    redoByPage[activePage.id] = activePageRedo + popped
                                 }
                             },
                             enabled = activePageStrokes.isNotEmpty()
@@ -285,7 +320,28 @@ fun PageCanvasEditorDialog(
                             )
                         }
                         IconButton(
-                            onClick = { strokesByPage[activePage.id] = emptyList() },
+                            onClick = {
+                                if (activePageRedo.isNotEmpty()) {
+                                    val restored = activePageRedo.last()
+                                    redoByPage[activePage.id] = activePageRedo.dropLast(1)
+                                    strokesByPage[activePage.id] = activePageStrokes + restored
+                                }
+                            },
+                            enabled = activePageRedo.isNotEmpty(),
+                            modifier = Modifier.testTag("page_editor_redo_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = stringResource(R.string.action_redo)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (activePageStrokes.isNotEmpty()) {
+                                    redoByPage[activePage.id] = activePageRedo + activePageStrokes.reversed()
+                                    strokesByPage[activePage.id] = emptyList()
+                                }
+                            },
                             enabled = activePageStrokes.isNotEmpty()
                         ) {
                             Icon(
@@ -387,17 +443,23 @@ fun PageCanvasEditorDialog(
                             .then(
                                 if (isZoomPanMode || !drawingEnabled) {
                                     Modifier.pointerInput(activePage.id, canvasSize) {
-                                        detectTransformGestures { _, pan, zoom, _ ->
-                                            val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                        detectTransformGestures { centroid, pan, zoom, _ ->
+                                            val prevScale = zoomScale
+                                            val nextScale = (prevScale * zoom).coerceIn(1f, 4f)
+                                            val scaleFactor = if (prevScale > 0f) nextScale / prevScale else 1f
+                                            val cx = canvasSize.width / 2f
+                                            val cy = canvasSize.height / 2f
                                             val maxTx = (canvasSize.width * (nextScale - 1f)) / 2f
                                             val maxTy = (canvasSize.height * (nextScale - 1f)) / 2f
+                                            val newPanX = (centroid.x - cx) * (1f - scaleFactor) + panOffset.x * scaleFactor + pan.x
+                                            val newPanY = (centroid.y - cy) * (1f - scaleFactor) + panOffset.y * scaleFactor + pan.y
                                             zoomScale = nextScale
                                             panOffset = if (nextScale <= 1.01f) {
                                                 Offset.Zero
                                             } else {
                                                 Offset(
-                                                    x = (panOffset.x + pan.x).coerceIn(-maxTx, maxTx),
-                                                    y = (panOffset.y + pan.y).coerceIn(-maxTy, maxTy)
+                                                    x = newPanX.coerceIn(-maxTx, maxTx),
+                                                    y = newPanY.coerceIn(-maxTy, maxTy)
                                                 )
                                             }
                                         }
@@ -432,7 +494,8 @@ fun PageCanvasEditorDialog(
                                                     imageWidth = imageDims.first,
                                                     imageHeight = imageDims.second
                                                 ) ?: return@detectDragGestures
-                                                activePoints = listOf(mapped)
+                                                activePoints.clear()
+                                                activePoints.add(mapped)
                                             },
                                             onDrag = { change, _ ->
                                                 change.consume()
@@ -445,23 +508,25 @@ fun PageCanvasEditorDialog(
                                                     imageWidth = imageDims.first,
                                                     imageHeight = imageDims.second
                                                 ) ?: return@detectDragGestures
-                                                activePoints = activePoints + mapped
+                                                activePoints.add(mapped)
                                             },
                                             onDragEnd = {
                                                 if (activePoints.isNotEmpty()) {
                                                     val newStroke = NormalizedStroke(
-                                                        points = activePoints,
+                                                        points = activePoints.toList(),
                                                         colorArgb = activeColor.toArgb(),
                                                         widthFraction = brushFraction,
-                                                        smartBackgroundMatch = isAdaptiveEraseMode
+                                                        smartBackgroundMatch = isAdaptiveEraseMode,
+                                                        isRedactionOrErase = isAdaptiveEraseMode
                                                     )
                                                     strokesByPage[activePage.id] =
                                                         strokesByPage[activePage.id].orEmpty() + newStroke
-                                                    activePoints = emptyList()
+                                                    redoByPage[activePage.id] = emptyList()
+                                                    activePoints.clear()
                                                 }
                                             },
                                             onDragCancel = {
-                                                activePoints = emptyList()
+                                                activePoints.clear()
                                             }
                                         )
                                     }
@@ -499,10 +564,11 @@ fun PageCanvasEditorDialog(
                                     val allStrokes = activePageStrokes + if (activePoints.isNotEmpty()) {
                                         listOf(
                                             NormalizedStroke(
-                                                points = activePoints,
+                                                points = activePoints.toList(),
                                                 colorArgb = activeColor.toArgb(),
                                                 widthFraction = brushFraction,
-                                                smartBackgroundMatch = isAdaptiveEraseMode
+                                                smartBackgroundMatch = isAdaptiveEraseMode,
+                                                isRedactionOrErase = isAdaptiveEraseMode
                                             )
                                         )
                                     } else {
@@ -632,7 +698,7 @@ fun PageCanvasEditorDialog(
                                     )
                                     Text(
                                         text = if (zoomScale > 1.05f) {
-                                            "${String.format("%.1f", zoomScale)}x • ${stringResource(R.string.editor_reset_zoom)}"
+                                            "${String.format(Locale.US, "%.1f", zoomScale)}x • ${stringResource(R.string.editor_reset_zoom)}"
                                         } else {
                                             stringResource(R.string.editor_zoom_pan_hint)
                                         },
@@ -719,42 +785,48 @@ fun PageCanvasEditorDialog(
                                         )
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(savedSignatures, key = { it.absolutePath }) { sigFile ->
-                                                Box(
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .height(48.dp)
-                                                        .width(104.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clip(RoundedCornerShape(10.dp))
                                                         .background(Color.White)
-                                                        .border(1.dp, ext.border, RoundedCornerShape(8.dp))
-                                                        .clickable {
-                                                            onStampSavedSignature(activePage.id, sigFile)
-                                                        }
-                                                        .testTag("saved_sig_item_${sigFile.name}")
+                                                        .border(1.dp, ext.border, RoundedCornerShape(10.dp))
                                                 ) {
-                                                    AsyncImage(
-                                                        model = sigFile,
-                                                        contentDescription = stringResource(R.string.editor_saved_signatures_title),
-                                                        contentScale = ContentScale.Fit,
+                                                    Box(
                                                         modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .padding(4.dp)
-                                                    )
-                                                    if (onDeleteSavedSignature != null) {
-                                                        Box(
+                                                            .height(48.dp)
+                                                            .width(96.dp)
+                                                            .clickable {
+                                                                if (hasAnyPageStrokes) {
+                                                                    pendingStampSignature = sigFile
+                                                                } else {
+                                                                    onStampSavedSignature(activePage.id, sigFile)
+                                                                }
+                                                            }
+                                                            .testTag("saved_sig_item_${sigFile.name}")
+                                                    ) {
+                                                        AsyncImage(
+                                                            model = sigFile,
+                                                            contentDescription = stringResource(R.string.editor_saved_signatures_title),
+                                                            contentScale = ContentScale.Fit,
                                                             modifier = Modifier
-                                                                .align(Alignment.TopEnd)
-                                                                .padding(2.dp)
-                                                                .size(18.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color.Black.copy(alpha = 0.55f))
-                                                                .clickable { onDeleteSavedSignature(sigFile) },
-                                                            contentAlignment = Alignment.Center
+                                                                .fillMaxSize()
+                                                                .padding(4.dp)
+                                                        )
+                                                    }
+                                                    if (onDeleteSavedSignature != null) {
+                                                        IconButton(
+                                                            onClick = { onDeleteSavedSignature(sigFile) },
+                                                            modifier = Modifier
+                                                                .size(48.dp)
+                                                                .testTag("delete_saved_sig_${sigFile.name}")
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Default.Close,
+                                                                imageVector = Icons.Default.DeleteOutline,
                                                                 contentDescription = stringResource(R.string.action_delete),
-                                                                tint = Color.White,
-                                                                modifier = Modifier.size(12.dp)
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                                modifier = Modifier.size(18.dp)
                                                             )
                                                         }
                                                     }
@@ -862,5 +934,54 @@ fun PageCanvasEditorDialog(
                 }
             }
         }
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.editor_discard_title)) },
+            text = { Text(stringResource(R.string.editor_discard_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.editor_discard_confirm),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    pendingStampSignature?.let { sigFile ->
+        AlertDialog(
+            onDismissRequest = { pendingStampSignature = null },
+            title = { Text(stringResource(R.string.editor_discard_title)) },
+            text = { Text(stringResource(R.string.editor_stamp_discard_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingStampSignature = null
+                        onStampSavedSignature?.invoke(activePage.id, sigFile)
+                    }
+                ) {
+                    Text(stringResource(R.string.editor_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStampSignature = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

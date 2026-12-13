@@ -47,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.scanner.NormalizedCropRect
+import com.example.scanner.NormalizedQuad
 import com.example.scanner.ScanFilterEngine
 import com.example.scanner.ScanPageFilter
 import com.example.scanner.ScanReviewMath
@@ -97,6 +98,7 @@ fun ScanReviewScreen(
     isSaving: Boolean,
     filterEngine: ScanFilterEngine,
     snackbarHostState: SnackbarHostState,
+    isAppendMode: Boolean = false,
     onNavigateBackToCamera: () -> Unit,
     onAddPage: () -> Unit,
     onRetakePage: (Int) -> Unit,
@@ -105,7 +107,8 @@ fun ScanReviewScreen(
     onUpdatePageFilter: (Int, ScanPageFilter, Float, Float, Boolean) -> Unit,
     onCommitFilterAdjustments: () -> Unit = {},
     onApplyFilterToAll: (ScanPageFilter, Float, Float) -> Unit,
-    onUpdatePageCrop: (Int, NormalizedCropRect) -> Unit,
+    onUpdatePageCrop: (Int, NormalizedQuad) -> Unit,
+    onAutoDetectCrop: suspend (CapturedReviewPage) -> NormalizedQuad,
     onUpdateTitle: (String) -> Unit,
     onConfirmSave: () -> Unit
 ) {
@@ -121,7 +124,7 @@ fun ScanReviewScreen(
     var applyFilterToAll by remember { mutableStateOf(false) }
     var showAdjustSliders by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
-    var draftCropRect by remember { mutableStateOf(NormalizedCropRect.FULL) }
+    var draftCropQuad by remember { mutableStateOf(NormalizedQuad.FULL) }
 
     val currentPagerIndex = pagerState.currentPage
     val isAddPageCard = currentPagerIndex >= pages.size
@@ -153,22 +156,30 @@ fun ScanReviewScreen(
         initialValue = emptyMap(),
         key1 = isFilterPanelOpen,
         key2 = activePage?.id,
-        key3 = Pair(activePage?.rotationDegrees, activePage?.cropRect)
+        key3 = Pair(activePage?.rotationDegrees, activePage?.cropQuad)
     ) {
         val page = activePage
         value = if (isFilterPanelOpen && page != null) {
             filterEngine.renderFilterThumbnails(
                 originalFile = page.originalFile,
                 rotationDegrees = page.rotationDegrees,
-                cropRect = page.cropRect,
+                cropQuad = page.cropQuad,
                 thumbSizePx = 180
             )
         } else {
             emptyMap()
         }
     }
+    DisposableEffect(filterThumbnails) {
+        val currentMap = filterThumbnails
+        onDispose {
+            currentMap.values.forEach { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
 
-    // Uncropped rotated bitmap specifically for interactive Crop mode
+    // Uncropped rotated bitmap specifically for interactive 4-corner perspective Crop mode
     val cropSourceBitmap by produceState<Bitmap?>(
         initialValue = null,
         key1 = bottomMode == ReviewBottomPanelMode.CROP,
@@ -180,14 +191,20 @@ fun ScanReviewScreen(
             filterEngine.renderPreviewBitmap(
                 originalFile = page.originalFile,
                 rotationDegrees = page.rotationDegrees,
-                cropRect = NormalizedCropRect.FULL,
-                filter = page.filter,
-                brightness = page.brightness,
-                contrast = page.contrast,
+                cropQuad = NormalizedQuad.FULL,
+                filter = ScanPageFilter.ORIGINAL,
+                brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
+                contrast = ScanReviewMath.DEFAULT_CONTRAST,
                 maxEdgePx = 1280
             )
         } else {
             null
+        }
+    }
+    DisposableEffect(cropSourceBitmap) {
+        val bmp = cropSourceBitmap
+        onDispose {
+            if (bmp != null && !bmp.isRecycled) bmp.recycle()
         }
     }
 
@@ -244,36 +261,38 @@ fun ScanReviewScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isSaving) { showRenameDialog = true }
+                            .clickable(enabled = !isSaving && !isAppendMode) { showRenameDialog = true }
                             .padding(vertical = 6.dp, horizontal = 4.dp)
                             .testTag("review_title_btn")
                     ) {
                         Text(
-                            text = documentTitle,
+                            text = if (isAppendMode) stringResource(R.string.scan_adding_pages_title) else documentTitle,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Medium,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth(0.88f)
-                                .height(2.dp)
-                        ) {
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.55f),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, 0f),
-                                strokeWidth = 1.2.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                            )
+                        if (!isAppendMode) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.88f)
+                                    .height(2.dp)
+                            ) {
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    start = Offset(0f, 0f),
+                                    end = Offset(size.width, 0f),
+                                    strokeWidth = 1.2.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Center Workspace: Interactive Crop Canvas OR Swipeable Page Pager + Add Page Card
+                // Center Workspace: Interactive 4-Corner Perspective Crop Canvas OR Swipeable Page Pager
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -281,8 +300,9 @@ fun ScanReviewScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val cropBmp = cropSourceBitmap
-                    if (bottomMode == ReviewBottomPanelMode.CROP && cropBmp != null) {
-                        val aspect = (cropBmp.width.toFloat() / cropBmp.height.toFloat()).coerceIn(0.45f, 1.8f)
+                    if (bottomMode == ReviewBottomPanelMode.CROP && cropBmp != null && !cropBmp.isRecycled) {
+                        // V7-MED-09: Wide aspect bounds so tall receipts never distort
+                        val aspect = (cropBmp.width.toFloat() / cropBmp.height.toFloat()).coerceIn(0.22f, 4.0f)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -291,8 +311,8 @@ fun ScanReviewScreen(
                         ) {
                             ReviewCropEditorOverlay(
                                 bitmap = cropBmp,
-                                cropRect = draftCropRect,
-                                onCropRectChange = { draftCropRect = it },
+                                cropQuad = draftCropQuad,
+                                onCropQuadChange = { draftCropQuad = it },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(aspect, matchHeightConstraintsFirst = true)
@@ -413,7 +433,7 @@ fun ScanReviewScreen(
                                     },
                                     onOpenCrop = {
                                         if (activePage != null) {
-                                            draftCropRect = activePage.cropRect
+                                            draftCropQuad = activePage.cropQuad
                                             bottomMode = ReviewBottomPanelMode.CROP
                                         }
                                     },
@@ -488,12 +508,18 @@ fun ScanReviewScreen(
                                     onCancel = {
                                         bottomMode = ReviewBottomPanelMode.PRIMARY
                                     },
+                                    onAutoDetect = {
+                                        val page = activePage ?: return@ReviewCropBottomBar
+                                        scope.launch {
+                                            draftCropQuad = onAutoDetectCrop(page)
+                                        }
+                                    },
                                     onReset = {
-                                        draftCropRect = NormalizedCropRect.FULL
+                                        draftCropQuad = NormalizedQuad.FULL
                                     },
                                     onConfirmCrop = {
                                         if (activePage != null) {
-                                            onUpdatePageCrop(currentPagerIndex, draftCropRect)
+                                            onUpdatePageCrop(currentPagerIndex, draftCropQuad)
                                         }
                                         bottomMode = ReviewBottomPanelMode.PRIMARY
                                     }
@@ -573,18 +599,24 @@ private fun ReviewPageCard(
     // Render base preset bitmap once per geometry/preset change; apply brightness/contrast live on GPU!
     val basePreviewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        key1 = Triple(page.id, page.rotationDegrees, page.cropRect),
+        key1 = Triple(page.id, page.rotationDegrees, page.cropQuad),
         key2 = if (showOriginalCompare) ScanPageFilter.ORIGINAL else page.filter
     ) {
         value = filterEngine.renderPreviewBitmap(
             originalFile = page.originalFile,
             rotationDegrees = page.rotationDegrees,
-            cropRect = page.cropRect,
+            cropQuad = page.cropQuad,
             filter = if (showOriginalCompare) ScanPageFilter.ORIGINAL else page.filter,
             brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
             contrast = ScanReviewMath.DEFAULT_CONTRAST,
             maxEdgePx = 1280
         )
+    }
+    DisposableEffect(basePreviewBitmap) {
+        val bmp = basePreviewBitmap
+        onDispose {
+            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+        }
     }
 
     val liveAdjustmentFilter = remember(showOriginalCompare, page.brightness, page.contrast) {
@@ -661,7 +693,7 @@ private fun ReviewPageCard(
                     .background(Color(0xFF1D2024))
             ) {
                 val bmp = basePreviewBitmap
-                if (bmp != null) {
+                if (bmp != null && !bmp.isRecycled) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = stringResource(R.string.review_page_preview_cd),

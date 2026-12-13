@@ -76,6 +76,7 @@ enum class HomeMessageKey {
     SCAN_FAILED,
     DOCUMENTS_DELETED,
     DOCUMENTS_MOVED,
+    DOCUMENT_RENAMED,
     FOLDER_CREATED,
     NO_BARCODE_FOUND,
     EXPORT_FAILED
@@ -313,6 +314,16 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun renameDocument(documentId: Long, newTitle: String) {
+        val cleaned = newTitle.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            documentRepository.renameDocument(documentId, cleaned)
+            clearSelection()
+            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENT_RENAMED))
+        }
+    }
+
     fun deleteSelectedDocuments() {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
@@ -373,10 +384,11 @@ class HomeViewModel @Inject constructor(
     fun importGalleryUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val maxPages = settingsRepository.settingsFlow.first().scanPageLimit
+            val settings = settingsRepository.settingsFlow.first()
+            if (!settings.allowGalleryImport) return@launch
             importScannedPayload(
                 ScannedPayload(
-                    pageUris = uris.take(maxPages),
+                    pageUris = uris.take(settings.scanPageLimit.coerceAtLeast(1)),
                     pdfUri = null
                 )
             )

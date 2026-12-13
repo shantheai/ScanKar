@@ -52,8 +52,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,7 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.scanner.CropHandle
-import com.example.scanner.NormalizedCropRect
+import com.example.scanner.NormalizedQuad
 import com.example.scanner.ScanPageFilter
 import com.example.scanner.ScanReviewMath
 import kotlin.math.hypot
@@ -504,15 +509,15 @@ fun ReviewFilterStudioPanel(
 @Composable
 fun ReviewCropEditorOverlay(
     bitmap: Bitmap,
-    cropRect: NormalizedCropRect,
-    onCropRectChange: (NormalizedCropRect) -> Unit,
+    cropQuad: NormalizedQuad,
+    onCropQuadChange: (NormalizedQuad) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val teal = MaterialTheme.colorScheme.primary
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeHandle by remember { mutableStateOf<CropHandle?>(null) }
-    val latestCrop by rememberUpdatedState(cropRect)
-    val latestOnChange by rememberUpdatedState(onCropRectChange)
+    val latestQuad by rememberUpdatedState(cropQuad)
+    val latestOnChange by rememberUpdatedState(onCropQuadChange)
 
     Box(
         modifier = modifier
@@ -528,7 +533,7 @@ fun ReviewCropEditorOverlay(
         )
 
         val density = androidx.compose.ui.platform.LocalDensity.current
-        val hitRadiusPx = with(density) { 48.dp.toPx() }
+        val hitRadiusPx = with(density) { 52.dp.toPx() }
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -538,12 +543,12 @@ fun ReviewCropEditorOverlay(
                             if (canvasSize.width <= 0 || canvasSize.height <= 0) return@detectDragGestures
                             val w = canvasSize.width.toFloat()
                             val h = canvasSize.height.toFloat()
-                            val c = latestCrop
+                            val q = latestQuad
                             val corners = listOf(
-                                CropHandle.TOP_LEFT to Offset(c.left * w, c.top * h),
-                                CropHandle.TOP_RIGHT to Offset(c.right * w, c.top * h),
-                                CropHandle.BOTTOM_LEFT to Offset(c.left * w, c.bottom * h),
-                                CropHandle.BOTTOM_RIGHT to Offset(c.right * w, c.bottom * h)
+                                CropHandle.TOP_LEFT to Offset(q.tlX * w, q.tlY * h),
+                                CropHandle.TOP_RIGHT to Offset(q.trX * w, q.trY * h),
+                                CropHandle.BOTTOM_RIGHT to Offset(q.brX * w, q.brY * h),
+                                CropHandle.BOTTOM_LEFT to Offset(q.blX * w, q.blY * h)
                             )
                             val nearest = corners
                                 .map { (handle, pt) -> handle to hypot(start.x - pt.x, start.y - pt.y) }
@@ -562,54 +567,71 @@ fun ReviewCropEditorOverlay(
                             if (canvasSize.width <= 0 || canvasSize.height <= 0) return@detectDragGestures
                             val dx = dragAmount.x / canvasSize.width.toFloat()
                             val dy = dragAmount.y / canvasSize.height.toFloat()
-                            latestOnChange(latestCrop.moveHandle(handle, dx, dy))
+                            latestOnChange(latestQuad.moveHandle(handle, dx, dy))
                         }
                     )
                 }
         ) {
-            val l = cropRect.left * size.width
-            val t = cropRect.top * size.height
-            val r = cropRect.right * size.width
-            val b = cropRect.bottom * size.height
-            val cropW = (r - l).coerceAtLeast(1f)
-            val cropH = (b - t).coerceAtLeast(1f)
+            val tl = Offset(cropQuad.tlX * size.width, cropQuad.tlY * size.height)
+            val tr = Offset(cropQuad.trX * size.width, cropQuad.trY * size.height)
+            val br = Offset(cropQuad.brX * size.width, cropQuad.brY * size.height)
+            val bl = Offset(cropQuad.blX * size.width, cropQuad.blY * size.height)
 
-            val scrim = Color.Black.copy(alpha = 0.56f)
-            // Top, Bottom, Left, Right exterior scrim
-            drawRect(scrim, Offset(0f, 0f), Size(size.width, t))
-            drawRect(scrim, Offset(0f, b), Size(size.width, (size.height - b).coerceAtLeast(0f)))
-            drawRect(scrim, Offset(0f, t), Size(l, cropH))
-            drawRect(scrim, Offset(r, t), Size((size.width - r).coerceAtLeast(0f), cropH))
+            // Even-Odd exterior scrim dimming everything outside the perspective quadrilateral
+            val scrimPath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, size.width, size.height))
+                moveTo(tl.x, tl.y)
+                lineTo(tr.x, tr.y)
+                lineTo(br.x, br.y)
+                lineTo(bl.x, bl.y)
+                close()
+            }
+            drawPath(path = scrimPath, color = Color.Black.copy(alpha = 0.58f))
 
-            // Crop outline
-            drawRect(
-                color = teal,
-                topLeft = Offset(l, t),
-                size = Size(cropW, cropH),
-                style = Stroke(width = 2.5.dp.toPx())
-            )
-
-            // Subtle 3x3 guide lines
-            val gridColor = Color.White.copy(alpha = 0.35f)
+            // Perspective 3x3 guide grid
+            val gridColor = Color.White.copy(alpha = 0.34f)
             val gridStroke = 1.dp.toPx()
             for (i in 1..2) {
-                val gx = l + cropW * (i / 3f)
-                val gy = t + cropH * (i / 3f)
-                drawLine(gridColor, Offset(gx, t), Offset(gx, b), gridStroke)
-                drawLine(gridColor, Offset(l, gy), Offset(r, gy), gridStroke)
+                val t = i / 3f
+                val topPt = Offset(tl.x + (tr.x - tl.x) * t, tl.y + (tr.y - tl.y) * t)
+                val botPt = Offset(bl.x + (br.x - bl.x) * t, bl.y + (br.y - bl.y) * t)
+                val leftPt = Offset(tl.x + (bl.x - tl.x) * t, tl.y + (bl.y - tl.y) * t)
+                val rightPt = Offset(tr.x + (br.x - tr.x) * t, tr.y + (br.y - tr.y) * t)
+                drawLine(gridColor, topPt, botPt, gridStroke)
+                drawLine(gridColor, leftPt, rightPt, gridStroke)
             }
 
-            // Draggable circular corner handles
-            val radius = 11.dp.toPx()
-            val corners = listOf(
-                Offset(l, t),
-                Offset(r, t),
-                Offset(l, b),
-                Offset(r, b)
+            // Quad perimeter outline
+            val outlinePath = Path().apply {
+                moveTo(tl.x, tl.y)
+                lineTo(tr.x, tr.y)
+                lineTo(br.x, br.y)
+                lineTo(bl.x, bl.y)
+                close()
+            }
+            drawPath(
+                path = outlinePath,
+                color = teal,
+                style = Stroke(
+                    width = 2.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
             )
-            corners.forEach { center ->
-                drawCircle(color = Color.White, radius = radius, center = center)
-                drawCircle(color = teal, radius = radius - 3.dp.toPx(), center = center)
+
+            // Draggable circular corner pins (enlarged highlight on active handle)
+            val baseRadius = 11.dp.toPx()
+            val corners = listOf(
+                CropHandle.TOP_LEFT to tl,
+                CropHandle.TOP_RIGHT to tr,
+                CropHandle.BOTTOM_RIGHT to br,
+                CropHandle.BOTTOM_LEFT to bl
+            )
+            corners.forEach { (handle, center) ->
+                val r = if (handle == activeHandle) baseRadius * 1.28f else baseRadius
+                drawCircle(color = Color.White, radius = r, center = center)
+                drawCircle(color = teal, radius = r - 3.dp.toPx(), center = center)
             }
         }
     }
@@ -618,6 +640,7 @@ fun ReviewCropEditorOverlay(
 @Composable
 fun ReviewCropBottomBar(
     onCancel: () -> Unit,
+    onAutoDetect: () -> Unit,
     onReset: () -> Unit,
     onConfirmCrop: () -> Unit
 ) {
@@ -625,7 +648,7 @@ fun ReviewCropBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(ReviewToolbarSurface)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -637,8 +660,15 @@ fun ReviewCropBottomBar(
             tag = "review_crop_cancel_btn"
         )
         ReviewToolbarItem(
+            icon = Icons.Default.AutoAwesome,
+            label = stringResource(R.string.review_crop_auto_detect),
+            enabled = true,
+            onClick = onAutoDetect,
+            tag = "review_crop_auto_detect_btn"
+        )
+        ReviewToolbarItem(
             icon = Icons.Default.Refresh,
-            label = stringResource(R.string.review_action_reset),
+            label = stringResource(R.string.review_crop_full_frame),
             enabled = true,
             onClick = onReset,
             tag = "review_crop_reset_btn"

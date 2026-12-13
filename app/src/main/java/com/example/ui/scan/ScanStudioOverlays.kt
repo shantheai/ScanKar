@@ -49,7 +49,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.IdCardSubType
 import com.example.data.model.ScanStudioMode
+import com.example.scanner.NormalizedQuad
 
 private data class FeatureGridEntry(
     val mode: ScanStudioMode,
@@ -81,9 +85,17 @@ fun ModeGuidanceOverlay(
     capturedIdSideCount: Int,
     onSelectIdCardSubType: (IdCardSubType) -> Unit,
     liveFeedbackText: String? = null,
+    liveDetectedQuad: NormalizedQuad? = null,
+    liveStabilityProgress: Float = 0f,
+    autoCaptureEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val teal = MaterialTheme.colorScheme.primary
+    val showLiveQuad = liveDetectedQuad != null &&
+        mode != ScanStudioMode.SCAN_CODE &&
+        mode != ScanStudioMode.ID_CARDS &&
+        mode != ScanStudioMode.BOOK &&
+        mode != ScanStudioMode.RESTORE_PHOTO
 
     Box(modifier = modifier.fillMaxSize()) {
         // Optional 3x3 framing grid
@@ -98,6 +110,14 @@ fun ModeGuidanceOverlay(
                     drawLine(strokeColor, Offset(0f, y), Offset(size.width, y), sw)
                 }
             }
+        }
+
+        if (showLiveQuad && liveDetectedQuad != null) {
+            LiveDocumentQuadOverlay(
+                quad = liveDetectedQuad,
+                stabilityProgress = if (autoCaptureEnabled) liveStabilityProgress else 0f,
+                accentColor = teal
+            )
         }
 
         when (mode) {
@@ -280,7 +300,9 @@ fun ModeGuidanceOverlay(
             }
 
             ScanStudioMode.BATCH -> {
-                CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
+                if (!showLiveQuad) {
+                    CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
+                }
                 GuidanceHintPill(
                     text = stringResource(R.string.scan_hint_batch),
                     modifier = Modifier
@@ -290,7 +312,9 @@ fun ModeGuidanceOverlay(
             }
 
             ScanStudioMode.SINGLE -> {
-                CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
+                if (!showLiveQuad) {
+                    CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
+                }
             }
         }
 
@@ -300,6 +324,69 @@ fun ModeGuidanceOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveDocumentQuadOverlay(
+    quad: NormalizedQuad,
+    stabilityProgress: Float,
+    accentColor: Color
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val tl = Offset(quad.tlX * w, quad.tlY * h)
+        val tr = Offset(quad.trX * w, quad.trY * h)
+        val br = Offset(quad.brX * w, quad.brY * h)
+        val bl = Offset(quad.blX * w, quad.blY * h)
+
+        val quadPath = Path().apply {
+            moveTo(tl.x, tl.y)
+            lineTo(tr.x, tr.y)
+            lineTo(br.x, br.y)
+            lineTo(bl.x, bl.y)
+            close()
+        }
+
+        val fillAlpha = 0.14f + (stabilityProgress.coerceIn(0f, 1f) * 0.14f)
+        drawPath(path = quadPath, color = accentColor.copy(alpha = fillAlpha))
+        drawPath(
+            path = quadPath,
+            color = accentColor,
+            style = Stroke(
+                width = 2.8.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+
+        val pinOuter = 6.dp.toPx()
+        val pinInner = 3.5.dp.toPx()
+        listOf(tl, tr, br, bl).forEach { corner ->
+            drawCircle(color = Color.White, radius = pinOuter, center = corner)
+            drawCircle(color = accentColor, radius = pinInner, center = corner)
+        }
+
+        if (stabilityProgress > 0.05f) {
+            val cx = (tl.x + tr.x + br.x + bl.x) * 0.25f
+            val cy = (tl.y + tr.y + br.y + bl.y) * 0.25f
+            val ringRadius = 22.dp.toPx()
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.45f),
+                radius = ringRadius + 4.dp.toPx(),
+                center = Offset(cx, cy)
+            )
+            drawArc(
+                color = accentColor,
+                startAngle = -90f,
+                sweepAngle = 360f * stabilityProgress.coerceIn(0f, 1f),
+                useCenter = false,
+                topLeft = Offset(cx - ringRadius, cy - ringRadius),
+                size = Size(ringRadius * 2f, ringRadius * 2f),
+                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
             )
         }
     }

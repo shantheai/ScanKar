@@ -178,10 +178,20 @@ class DocumentViewerViewModel @Inject constructor(
         }
     }
 
+    val unlockedDocumentIds: StateFlow<Set<Long>> = appLockSessionManager.unlockedDocumentIds
+
     suspend fun verifyDocumentPin(pin: String): AppPinVerifyResult =
         appLockSessionManager.verifyPin(pin)
 
     fun isInitiallyUnlocked(): Boolean = appLockSessionManager.isDocumentUnlocked(documentId)
+
+    suspend fun remainingLockoutSeconds(): Long = appLockSessionManager.remainingLockoutSeconds()
+
+    suspend fun onBiometricUnlockVerified(): Boolean {
+        val ok = appLockSessionManager.onBiometricUnlockVerified()
+        if (ok) appLockSessionManager.markDocumentUnlocked(documentId)
+        return ok
+    }
 
     fun markDocumentUnlocked() {
         appLockSessionManager.markDocumentUnlocked(documentId)
@@ -193,6 +203,10 @@ class DocumentViewerViewModel @Inject constructor(
 
     fun beginExternalIntentFlow() {
         appLockSessionManager.beginExternalIntentFlow()
+    }
+
+    fun endExternalIntentFlow() {
+        appLockSessionManager.endExternalIntentFlow()
     }
 
     private val busyFlow = combine(
@@ -548,7 +562,9 @@ class DocumentViewerViewModel @Inject constructor(
     }
 
     private suspend fun persistTextBlocksInternal() {
-        val details = uiState.value.documentDetails ?: return
+        val details = documentRepository.getDocumentSnapshot(documentId)
+            ?: uiState.value.documentDetails
+            ?: return
         val pages = details.orderedPages
         if (pages.isEmpty()) return
         val allBlocks = _editableBlocks.value
@@ -666,10 +682,16 @@ class DocumentViewerViewModel @Inject constructor(
 
     fun appendPages(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val settings = uiState.value.settings
+        if (!settings.allowGalleryImport) return
+        val currentCount = uiState.value.documentDetails?.orderedPages?.size ?: 0
+        val remaining = (settings.scanPageLimit - currentCount).coerceAtLeast(0)
+        val allowedUris = if (remaining > 0) uris.take(remaining) else emptyList()
+        if (allowedUris.isEmpty()) return
         viewModelScope.launch {
             _isMutatingPage.value = true
             try {
-                val added = documentRepository.appendPagesToDocument(documentId, uris)
+                val added = documentRepository.appendPagesToDocument(documentId, allowedUris)
                 if (added > 0) {
                     _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_ADDED, added.toString()))
                 }

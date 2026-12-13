@@ -121,6 +121,28 @@ class SettingsViewModel @Inject constructor(
         appLockSessionManager.beginExternalIntentFlow()
     }
 
+    fun endExternalIntentFlow() {
+        appLockSessionManager.endExternalIntentFlow()
+    }
+
+    fun cancelExternalIntentFlow() {
+        appLockSessionManager.cancelExternalIntentFlow()
+    }
+
+    suspend fun hasLockedDocumentsLive(): Boolean {
+        val hasLocked = documentRepository.hasLockedDocuments()
+        _hasLockedDocuments.value = hasLocked
+        return hasLocked
+    }
+
+    suspend fun remainingLockoutSeconds(): Long {
+        return appLockSessionManager.remainingLockoutSeconds()
+    }
+
+    suspend fun onBiometricUnlockVerified(): Boolean {
+        return appLockSessionManager.onBiometricUnlockVerified()
+    }
+
     fun refreshStorageStats() {
         viewModelScope.launch {
             _storageStats.value = documentRepository.computeStorageStats()
@@ -237,6 +259,12 @@ class SettingsViewModel @Inject constructor(
     fun setBiometricUnlockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setBiometricUnlockEnabled(enabled)
+        }
+    }
+
+    fun setScreenshotProtectionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setScreenshotProtectionEnabled(enabled)
         }
     }
 

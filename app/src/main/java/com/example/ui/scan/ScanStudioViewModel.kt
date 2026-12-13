@@ -20,9 +20,11 @@ import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
 import com.example.ocr.StructureEngine
 import com.example.scanner.BarcodeScannerEngine
+import com.example.scanner.DocumentEdgeDetector
 import com.example.scanner.DocumentScannerManager
 import com.example.scanner.ExportFileResult
 import com.example.scanner.NormalizedCropRect
+import com.example.scanner.NormalizedQuad
 import com.example.scanner.ScanFilterEngine
 import com.example.scanner.ScanPageFilter
 import com.example.scanner.ScanReviewMath
@@ -30,6 +32,7 @@ import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -59,7 +63,7 @@ data class CapturedReviewPage(
     val filter: ScanPageFilter = ScanPageFilter.ENHANCE,
     val brightness: Float = ScanReviewMath.DEFAULT_BRIGHTNESS,
     val contrast: Float = ScanReviewMath.DEFAULT_CONTRAST,
-    val cropRect: NormalizedCropRect = NormalizedCropRect.FULL
+    val cropQuad: NormalizedQuad = NormalizedQuad.FULL
 )
 
 @Serializable
@@ -70,10 +74,14 @@ private data class PersistedReviewPage(
     val filterName: String,
     val brightness: Float,
     val contrast: Float,
-    val left: Float,
-    val top: Float,
-    val right: Float,
-    val bottom: Float
+    val tlX: Float = 0f,
+    val tlY: Float = 0f,
+    val trX: Float = 1f,
+    val trY: Float = 0f,
+    val brX: Float = 1f,
+    val brY: Float = 1f,
+    val blX: Float = 0f,
+    val blY: Float = 1f
 )
 
 sealed interface ScanStudioEvent {
@@ -106,7 +114,8 @@ class ScanStudioViewModel @Inject constructor(
     private val structureEngine: StructureEngine,
     private val barcodeScannerEngine: BarcodeScannerEngine,
     val scannerManager: DocumentScannerManager,
-    val filterEngine: ScanFilterEngine
+    val filterEngine: ScanFilterEngine,
+    val edgeDetector: DocumentEdgeDetector
 ) : ViewModel() {
 
     private val sessionJson = Json { ignoreUnknownKeys = true }
@@ -119,8 +128,27 @@ class ScanStudioViewModel @Inject constructor(
         initialValue = AppSettings()
     )
 
+    private val _appendToDocumentId = MutableStateFlow<Long?>(
+        savedStateHandle.get<Long>(KEY_APPEND_DOC_ID)?.takeIf { it > 0L }
+    )
+    val appendToDocumentId: StateFlow<Long?> = _appendToDocumentId.asStateFlow()
+
+    fun setAppendTarget(documentId: Long?) {
+        val valid = documentId?.takeIf { it > 0L }
+        _appendToDocumentId.value = valid
+        savedStateHandle[KEY_APPEND_DOC_ID] = valid
+    }
+
     fun beginExternalIntentFlow() {
         appLockSessionManager.beginExternalIntentFlow()
+    }
+
+    fun endExternalIntentFlow() {
+        appLockSessionManager.endExternalIntentFlow()
+    }
+
+    fun cancelExternalIntentFlow() {
+        appLockSessionManager.cancelExternalIntentFlow()
     }
 
     private val _reviewPages = MutableStateFlow<List<CapturedReviewPage>>(emptyList())
@@ -176,7 +204,16 @@ class ScanStudioViewModel @Inject constructor(
                     filter = filter,
                     brightness = ScanReviewMath.clampBrightness(item.brightness),
                     contrast = ScanReviewMath.clampContrast(item.contrast),
-                    cropRect = NormalizedCropRect(item.left, item.top, item.right, item.bottom).clamped()
+                    cropQuad = NormalizedQuad(
+                        tlX = item.tlX,
+                        tlY = item.tlY,
+                        trX = item.trX,
+                        trY = item.trY,
+                        brX = item.brX,
+                        brY = item.brY,
+                        blX = item.blX,
+                        blY = item.blY
+                    ).clamped().let { if (it.isValidConvex()) it else NormalizedQuad.FULL }
                 )
             }
             if (restored.isNotEmpty()) {
@@ -207,10 +244,14 @@ class ScanStudioViewModel @Inject constructor(
                 filterName = p.filter.name,
                 brightness = p.brightness,
                 contrast = p.contrast,
-                left = p.cropRect.left,
-                top = p.cropRect.top,
-                right = p.cropRect.right,
-                bottom = p.cropRect.bottom
+                tlX = p.cropQuad.tlX,
+                tlY = p.cropQuad.tlY,
+                trX = p.cropQuad.trX,
+                trY = p.cropQuad.trY,
+                brX = p.cropQuad.brX,
+                brY = p.cropQuad.brY,
+                blX = p.cropQuad.blX,
+                blY = p.cropQuad.blY
             )
         }
         savedStateHandle[KEY_REVIEW_PAGES] = runCatching { sessionJson.encodeToString(serialized) }.getOrDefault("")
@@ -318,7 +359,14 @@ class ScanStudioViewModel @Inject constructor(
         if (index !in current.indices) return
         _reviewPages.value = current.mapIndexed { i, page ->
             if (i == index) {
-                page.copy(rotationDegrees = ScanReviewMath.rotateLeftDegrees(page.rotationDegrees))
+                page.copy(
+                    rotationDegrees = ScanReviewMath.rotateLeftDegrees(page.rotationDegrees),
+                    cropQuad = if (page.cropQuad.isFullFrame()) {
+                        NormalizedQuad.FULL
+                    } else {
+                        page.cropQuad.rotatedCcw90()
+                    }
+                )
             } else {
                 page
             }
@@ -369,14 +417,18 @@ class ScanStudioViewModel @Inject constructor(
         }
     }
 
-    fun updatePageCrop(index: Int, cropRect: NormalizedCropRect) {
+    fun updatePageCropQuad(index: Int, cropQuad: NormalizedQuad) {
         val current = _reviewPages.value
         if (index !in current.indices) return
-        val clamped = cropRect.clamped()
+        val clamped = cropQuad.clamped().let { if (it.isValidConvex()) it else NormalizedQuad.FULL }
         _reviewPages.value = current.mapIndexed { i, page ->
-            if (i == index) page.copy(cropRect = clamped) else page
+            if (i == index) page.copy(cropQuad = clamped) else page
         }
         persistSessionState()
+    }
+
+    suspend fun detectQuadForPage(page: CapturedReviewPage): NormalizedQuad = withContext(Dispatchers.Default) {
+        edgeDetector.detectQuadFromFile(page.originalFile, page.rotationDegrees) ?: NormalizedQuad.FULL
     }
 
     fun updateDocumentTitle(title: String) {
@@ -391,28 +443,39 @@ class ScanStudioViewModel @Inject constructor(
         capturedFile: File,
         mode: ScanStudioMode,
         idCardSubType: IdCardSubType,
-        autoEnhance: Boolean
+        autoEnhance: Boolean,
+        hintQuad: NormalizedQuad? = null
     ) {
         val retakeIdx = _retakePageIndex.value
         if (retakeIdx != null && retakeIdx in _reviewPages.value.indices) {
             val oldPage = _reviewPages.value[retakeIdx]
-            runCatching { oldPage.originalFile.delete() }
-            val replacement = CapturedReviewPage(
-                id = pageIdCounter.getAndIncrement(),
-                originalFile = capturedFile,
-                rotationDegrees = 0,
-                filter = oldPage.filter,
-                brightness = oldPage.brightness,
-                contrast = oldPage.contrast,
-                cropRect = NormalizedCropRect.FULL
-            )
-            _reviewPages.value = _reviewPages.value.mapIndexed { i, p ->
-                if (i == retakeIdx) replacement else p
+            viewModelScope.launch {
+                _isProcessing.value = true
+                try {
+                    val detected = withContext(Dispatchers.Default) {
+                        edgeDetector.detectQuadFromFile(capturedFile)
+                    } ?: hintQuad?.takeIf { it.isValidConvex() && !it.isFullFrame() } ?: NormalizedQuad.FULL
+                    runCatching { oldPage.originalFile.delete() }
+                    val replacement = CapturedReviewPage(
+                        id = pageIdCounter.getAndIncrement(),
+                        originalFile = capturedFile,
+                        rotationDegrees = 0,
+                        filter = oldPage.filter,
+                        brightness = oldPage.brightness,
+                        contrast = oldPage.contrast,
+                        cropQuad = detected
+                    )
+                    _reviewPages.value = _reviewPages.value.mapIndexed { i, p ->
+                        if (i == retakeIdx) replacement else p
+                    }
+                    _retakePageIndex.value = null
+                    _preferredReviewIndex.value = retakeIdx
+                    _stage.value = ScanStudioStage.REVIEW
+                    persistSessionState()
+                } finally {
+                    _isProcessing.value = false
+                }
             }
-            _retakePageIndex.value = null
-            _preferredReviewIndex.value = retakeIdx
-            _stage.value = ScanStudioStage.REVIEW
-            persistSessionState()
             return
         }
 
@@ -428,17 +491,28 @@ class ScanStudioViewModel @Inject constructor(
                     }
                     return
                 }
-                if (_reviewPages.value.isEmpty()) {
-                    _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+                viewModelScope.launch {
+                    _isProcessing.value = true
+                    try {
+                        val detected = withContext(Dispatchers.Default) {
+                            edgeDetector.detectQuadFromFile(capturedFile)
+                        } ?: hintQuad?.takeIf { it.isValidConvex() && !it.isFullFrame() } ?: NormalizedQuad.FULL
+                        if (_reviewPages.value.isEmpty()) {
+                            _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+                        }
+                        val newPage = CapturedReviewPage(
+                            id = pageIdCounter.getAndIncrement(),
+                            originalFile = capturedFile,
+                            filter = initialFilter,
+                            cropQuad = detected
+                        )
+                        _reviewPages.value = _reviewPages.value + newPage
+                        _preferredReviewIndex.value = _reviewPages.value.lastIndex
+                        persistSessionState()
+                    } finally {
+                        _isProcessing.value = false
+                    }
                 }
-                val newPage = CapturedReviewPage(
-                    id = pageIdCounter.getAndIncrement(),
-                    originalFile = capturedFile,
-                    filter = initialFilter
-                )
-                _reviewPages.value = _reviewPages.value + newPage
-                _preferredReviewIndex.value = _reviewPages.value.lastIndex
-                persistSessionState()
             }
             ScanStudioMode.SINGLE -> {
                 if (_reviewPages.value.size >= maxPages) {
@@ -448,19 +522,30 @@ class ScanStudioViewModel @Inject constructor(
                     }
                     return
                 }
-                if (_reviewPages.value.isEmpty()) {
-                    _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+                viewModelScope.launch {
+                    _isProcessing.value = true
+                    try {
+                        val detected = withContext(Dispatchers.Default) {
+                            edgeDetector.detectQuadFromFile(capturedFile)
+                        } ?: hintQuad?.takeIf { it.isValidConvex() && !it.isFullFrame() } ?: NormalizedQuad.FULL
+                        if (_reviewPages.value.isEmpty()) {
+                            _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+                        }
+                        val newPage = CapturedReviewPage(
+                            id = pageIdCounter.getAndIncrement(),
+                            originalFile = capturedFile,
+                            filter = initialFilter,
+                            cropQuad = detected
+                        )
+                        _reviewPages.value = _reviewPages.value + newPage
+                        _preferredReviewIndex.value = _reviewPages.value.lastIndex
+                        returningFromAddPage = false
+                        _stage.value = ScanStudioStage.REVIEW
+                        persistSessionState()
+                    } finally {
+                        _isProcessing.value = false
+                    }
                 }
-                val newPage = CapturedReviewPage(
-                    id = pageIdCounter.getAndIncrement(),
-                    originalFile = capturedFile,
-                    filter = initialFilter
-                )
-                _reviewPages.value = _reviewPages.value + newPage
-                _preferredReviewIndex.value = _reviewPages.value.lastIndex
-                returningFromAddPage = false
-                _stage.value = ScanStudioStage.REVIEW
-                persistSessionState()
             }
             ScanStudioMode.ID_CARDS -> {
                 val front = _idCardFrontFile.value
@@ -483,7 +568,8 @@ class ScanStudioViewModel @Inject constructor(
                 commitFiles(
                     files = listOf(capturedFile),
                     mode = mode,
-                    autoEnhance = autoEnhance
+                    autoEnhance = autoEnhance,
+                    hintQuad = hintQuad
                 )
             }
         }
@@ -495,6 +581,7 @@ class ScanStudioViewModel @Inject constructor(
         val titleToSave = _documentTitle.value.trim().ifEmpty {
             ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
         }
+        val targetAppendId = _appendToDocumentId.value
 
         viewModelScope.launch {
             _isProcessing.value = true
@@ -507,7 +594,7 @@ class ScanStudioViewModel @Inject constructor(
                         originalFile = page.originalFile,
                         outputFile = outFile,
                         rotationDegrees = page.rotationDegrees,
-                        cropRect = page.cropRect,
+                        cropQuad = page.cropQuad,
                         filter = page.filter,
                         brightness = page.brightness,
                         contrast = page.contrast
@@ -524,22 +611,35 @@ class ScanStudioViewModel @Inject constructor(
                     return@launch
                 }
 
-                val settings = settingsRepository.settingsFlow.first()
-                val tagsCsv = if (pages.size > 1 || sourceMode == ScanStudioMode.BATCH) "Batch" else ""
-                val docId = toolsRepository.importLocalFilesAsDocument(
-                    imageFiles = bakedFiles,
-                    titlePrefix = context.getString(R.string.app_name),
-                    tagsCsv = tagsCsv,
-                    defaultOcrLanguage = settings.defaultOcrLanguage,
-                    autoEnhance = false,
-                    customTitle = titleToSave
-                )
-
-                if (docId != null) {
-                    clearSession()
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                if (targetAppendId != null) {
+                    val added = documentRepository.appendLocalFilesToDocument(
+                        documentId = targetAppendId,
+                        sourceFiles = bakedFiles
+                    )
+                    if (added > 0) {
+                        clearSession()
+                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId))
+                    } else {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    }
                 } else {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    val settings = settingsRepository.settingsFlow.first()
+                    val tagsCsv = if (pages.size > 1 || sourceMode == ScanStudioMode.BATCH) "Batch" else ""
+                    val docId = toolsRepository.importLocalFilesAsDocument(
+                        imageFiles = bakedFiles,
+                        titlePrefix = context.getString(R.string.app_name),
+                        tagsCsv = tagsCsv,
+                        defaultOcrLanguage = settings.defaultOcrLanguage,
+                        autoEnhance = false,
+                        customTitle = titleToSave
+                    )
+
+                    if (docId != null) {
+                        clearSession()
+                        _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    } else {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -614,36 +714,85 @@ class ScanStudioViewModel @Inject constructor(
     private fun commitFiles(
         files: List<File>,
         mode: ScanStudioMode,
-        autoEnhance: Boolean
+        autoEnhance: Boolean,
+        hintQuad: NormalizedQuad? = null
     ) {
         viewModelScope.launch {
             _isProcessing.value = true
+            val warpedFiles = mutableListOf<File>()
             try {
+                // Auto-crop and straighten single-page document capture modes before committing
+                val shouldAutoWarp = mode != ScanStudioMode.BOOK && mode != ScanStudioMode.RESTORE_PHOTO
+                val readyFiles = if (shouldAutoWarp) {
+                    val warpDir = File(context.cacheDir, "scan_studio_warped").apply { mkdirs() }
+                    files.mapIndexed { idx, src ->
+                        val detected = withContext(Dispatchers.Default) {
+                            edgeDetector.detectQuadFromFile(src)
+                        } ?: hintQuad?.takeIf { it.isValidConvex() && !it.isFullFrame() }
+                        if (detected != null && !detected.isFullFrame()) {
+                            val warped = File(warpDir, "warped_${idx}_${System.currentTimeMillis()}.jpg")
+                            val ok = filterEngine.bakePageToFile(
+                                originalFile = src,
+                                outputFile = warped,
+                                rotationDegrees = 0,
+                                cropQuad = detected,
+                                filter = ScanPageFilter.ORIGINAL,
+                                brightness = ScanReviewMath.DEFAULT_BRIGHTNESS,
+                                contrast = ScanReviewMath.DEFAULT_CONTRAST
+                            )
+                            if (ok && warped.exists()) {
+                                warpedFiles.add(warped)
+                                warped
+                            } else {
+                                src
+                            }
+                        } else {
+                            src
+                        }
+                    }
+                } else {
+                    files
+                }
+
+                val targetAppendId = _appendToDocumentId.value
+                if (targetAppendId != null && mode != ScanStudioMode.TO_WORD && mode != ScanStudioMode.TO_EXCEL) {
+                    val added = documentRepository.appendLocalFilesToDocument(
+                        documentId = targetAppendId,
+                        sourceFiles = readyFiles
+                    )
+                    if (added > 0) {
+                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId, initialTab = 0))
+                    } else {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    }
+                    return@launch
+                }
+
                 val settings = settingsRepository.settingsFlow.first()
                 val docId: Long? = when (mode) {
                     ScanStudioMode.WHITEBOARD -> toolsRepository.importWhiteboardOrSlidesFiles(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         isSlides = false,
                         defaultOcrLanguage = settings.defaultOcrLanguage
                     )
                     ScanStudioMode.SLIDES -> toolsRepository.importWhiteboardOrSlidesFiles(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         isSlides = true,
                         defaultOcrLanguage = settings.defaultOcrLanguage
                     )
                     ScanStudioMode.QUESTION_SET -> toolsRepository.importQuestionSetFiles(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         defaultOcrLanguage = settings.defaultOcrLanguage
                     )
                     ScanStudioMode.BOOK -> toolsRepository.importLocalFilesAsDocument(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         titlePrefix = context.getString(R.string.tool_book),
                         tagsCsv = "Book",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         bookSplit = true
                     )
                     ScanStudioMode.TIMESTAMP -> toolsRepository.importLocalFilesAsDocument(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         titlePrefix = context.getString(R.string.tool_timestamp),
                         tagsCsv = "Timestamp",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
@@ -651,21 +800,21 @@ class ScanStudioViewModel @Inject constructor(
                         timestamp = true
                     )
                     ScanStudioMode.RESTORE_PHOTO -> toolsRepository.importLocalFilesAsDocument(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         titlePrefix = context.getString(R.string.tool_restore_photo),
                         tagsCsv = "Photo",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         restorePhoto = true
                     )
                     ScanStudioMode.EXTRACT_TEXT -> toolsRepository.importLocalFilesAsDocument(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         titlePrefix = context.getString(R.string.tool_extract_text),
                         tagsCsv = "OCR",
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         autoEnhance = autoEnhance
                     )
                     else -> toolsRepository.importLocalFilesAsDocument(
-                        imageFiles = files,
+                        imageFiles = readyFiles,
                         titlePrefix = if (mode == ScanStudioMode.BATCH) {
                             context.getString(R.string.scan_mode_batch)
                         } else {
@@ -742,6 +891,7 @@ class ScanStudioViewModel @Inject constructor(
                 _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 files.forEach { runCatching { it.delete() } }
+                warpedFiles.forEach { runCatching { it.delete() } }
                 _isProcessing.value = false
             }
         }
@@ -750,16 +900,57 @@ class ScanStudioViewModel @Inject constructor(
     fun importGalleryImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
+            val settings = settingsRepository.settingsFlow.first()
+            if (!settings.allowGalleryImport) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.GALLERY_IMPORT_DISABLED))
+                return@launch
+            }
+            val limit = settings.scanPageLimit.coerceAtLeast(1)
+            val remaining = (limit - _reviewPages.value.size).coerceAtLeast(0)
+            if (remaining <= 0) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
+                return@launch
+            }
+            val cappedUris = if (uris.size > remaining) {
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
+                uris.take(remaining)
+            } else {
+                uris
+            }
+
             _isProcessing.value = true
             try {
-                val settings = settingsRepository.settingsFlow.first()
-                val docId = documentRepository.importScanResult(
-                    pageUris = uris,
-                    pdfUri = null,
-                    defaultOcrLanguage = settings.defaultOcrLanguage
-                )
-                if (docId != null) {
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                // Copy gallery images into review session with automatic document edge detection & straighten
+                val addedPages = withContext(Dispatchers.IO) {
+                    cappedUris.mapNotNull { uri ->
+                        val tempFile = createCaptureTempFile()
+                        val copied = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                tempFile.outputStream().use { out -> input.copyTo(out) }
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                        if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
+                            runCatching { tempFile.delete() }
+                            return@mapNotNull null
+                        }
+                        val detected = edgeDetector.detectQuadFromFile(tempFile) ?: NormalizedQuad.FULL
+                        CapturedReviewPage(
+                            id = pageIdCounter.getAndIncrement(),
+                            originalFile = tempFile,
+                            filter = ScanPageFilter.ENHANCE,
+                            cropQuad = detected
+                        )
+                    }
+                }
+                if (addedPages.isNotEmpty()) {
+                    if (_reviewPages.value.isEmpty()) {
+                        _documentTitle.value = ScanReviewMath.formatDefaultScanTitle(System.currentTimeMillis())
+                    }
+                    _reviewPages.value = _reviewPages.value + addedPages
+                    _preferredReviewIndex.value = (_reviewPages.value.size - addedPages.size).coerceAtLeast(0)
+                    _stage.value = ScanStudioStage.REVIEW
+                    persistSessionState()
                 } else {
                     _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
@@ -802,6 +993,19 @@ class ScanStudioViewModel @Inject constructor(
         viewModelScope.launch {
             _isProcessing.value = true
             try {
+                val targetAppendId = _appendToDocumentId.value
+                if (targetAppendId != null) {
+                    val added = documentRepository.appendPagesToDocument(
+                        documentId = targetAppendId,
+                        pageUris = payload.pageUris
+                    )
+                    if (added > 0) {
+                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId))
+                    } else {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    }
+                    return@launch
+                }
                 val settings = settingsRepository.settingsFlow.first()
                 val docId = documentRepository.importScanResult(
                     pageUris = payload.pageUris,
@@ -834,5 +1038,6 @@ class ScanStudioViewModel @Inject constructor(
         const val KEY_DOC_TITLE = "scan_studio_doc_title"
         const val KEY_PREFERRED_INDEX = "scan_studio_pref_index"
         const val KEY_ID_FRONT_PATH = "scan_studio_id_front_path"
+        const val KEY_APPEND_DOC_ID = "scan_studio_append_doc_id"
     }
 }

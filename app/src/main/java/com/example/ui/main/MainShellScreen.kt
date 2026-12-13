@@ -80,6 +80,7 @@ import com.example.ui.common.MoveToFolderBottomSheet
 import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.common.QuickScanActionsSheet
+import com.example.ui.common.RenameDocumentDialog
 import com.example.ui.files.DevicePdfManagerSheet
 import com.example.ui.home.HomeEvent
 import com.example.ui.home.HomeMessageKey
@@ -177,8 +178,11 @@ fun MainShellScreen(
     var protectTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var unlockPdfUri by remember { mutableStateOf<Uri?>(null) }
     var canvasEditorState by remember { mutableStateOf<Pair<DocumentWithDetails, PageEditMode>?>(null) }
+    var renameTargetDoc by remember { mutableStateOf<DocumentWithDetails?>(null) }
     var pendingPinAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var pinDialogError by remember { mutableStateOf<String?>(null) }
+    var pinLockoutSeconds by remember { mutableStateOf(0L) }
+    var isVerifyingPin by remember { mutableStateOf(false) }
     var showPinSetupForLockIds by remember { mutableStateOf<List<Long>?>(null) }
     var pdfInfoSummary by remember { mutableStateOf<PdfInfoSummary?>(null) }
 
@@ -193,24 +197,28 @@ fun MainShellScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
+        toolsViewModel.endExternalIntentFlow()
         if (uris.isNotEmpty()) homeViewModel.importGalleryUris(uris)
     }
 
     val imagesToPdfPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
+        toolsViewModel.endExternalIntentFlow()
         if (uris.isNotEmpty()) toolsViewModel.importImagesAsPdf(uris, uiState.selectedFolderId)
     }
 
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        toolsViewModel.endExternalIntentFlow()
         if (uri != null) toolsViewModel.importPdf(uri, uiState.selectedFolderId)
     }
 
     val toolImportPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        toolsViewModel.endExternalIntentFlow()
         val tool = pendingImportForTool
         pendingImportForTool = null
         if (uri != null && tool != null) {
@@ -221,6 +229,7 @@ fun MainShellScreen(
     val mergeImportPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        toolsViewModel.endExternalIntentFlow()
         if (uri != null) {
             toolsViewModel.importPdfForMerge(uri, uiState.selectedFolderId)
         }
@@ -229,20 +238,41 @@ fun MainShellScreen(
     val unlockPdfPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        toolsViewModel.endExternalIntentFlow()
         if (uri != null) {
             unlockPdfUri = uri
         }
     }
 
+    fun resolveSelectedDocs(ids: Set<Long>): Pair<List<DocumentWithDetails>, Boolean> {
+        val byId = LinkedHashMap<Long, DocumentWithDetails>()
+        allDocuments.forEach { byId[it.document.id] = it }
+        uiState.documents.forEach { if (!byId.containsKey(it.document.id)) byId[it.document.id] = it }
+        uiState.recentDocuments.forEach { if (!byId.containsKey(it.document.id)) byId[it.document.id] = it }
+        val resolved = ids.mapNotNull { byId[it] }
+        return resolved to (resolved.size < ids.size)
+    }
+
     fun runWithPinGateIfLocked(
         items: List<DocumentWithDetails>,
         subtitle: String,
+        forcePinGate: Boolean = false,
+        allIdsForUnlock: List<Long> = emptyList(),
         action: () -> Unit
     ) {
-        val hasLocked = items.any { it.document.isLocked }
-        if (hasLocked && loadedAppSettings.hasPinConfigured) {
+        val lockedIds = items.filter { it.document.isLocked }.map { it.document.id }
+        val unlockIds = (lockedIds + allIdsForUnlock).distinct()
+        if ((lockedIds.isNotEmpty() || forcePinGate) && loadedAppSettings.hasPinConfigured) {
             pinDialogError = null
-            pendingPinAction = subtitle to action
+            scope.launch {
+                pinLockoutSeconds = toolsViewModel.remainingLockoutSeconds()
+            }
+            pendingPinAction = subtitle to {
+                if (unlockIds.isNotEmpty()) {
+                    toolsViewModel.markDocumentsUnlocked(unlockIds)
+                }
+                action()
+            }
         } else {
             action()
         }
@@ -326,6 +356,7 @@ fun MainShellScreen(
     }
 
     fun dispatchTool(tool: ScanKaroToolId) {
+        if (isToolBusy) return
         when (tool) {
             ScanKaroToolId.SMART_SCAN -> onOpenScanStudio(ScanStudioMode.SINGLE)
             ScanKaroToolId.MEGA_SCAN -> onOpenScanStudio(ScanStudioMode.BATCH)
@@ -408,9 +439,14 @@ fun MainShellScreen(
     }
 
     fun handleMultiSelectMerge() {
-        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
         val ids = uiState.selectedDocumentIds
-        runWithPinGateIfLocked(selectedDocs, context.getString(R.string.tool_merge_files)) {
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(ids)
+        runWithPinGateIfLocked(
+            items = selectedDocs,
+            subtitle = context.getString(R.string.tool_merge_files),
+            forcePinGate = hasMissing,
+            allIdsForUnlock = if (hasMissing) ids.toList() else emptyList()
+        ) {
             mergePreselectedIds = ids
             homeViewModel.clearSelection()
             showMergeSheet = true
@@ -418,27 +454,40 @@ fun MainShellScreen(
     }
 
     fun handleMultiSelectMove() {
-        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
-        runWithPinGateIfLocked(selectedDocs, context.getString(R.string.action_move)) {
+        val ids = uiState.selectedDocumentIds
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(ids)
+        runWithPinGateIfLocked(
+            items = selectedDocs,
+            subtitle = context.getString(R.string.action_move),
+            forcePinGate = hasMissing,
+            allIdsForUnlock = if (hasMissing) ids.toList() else emptyList()
+        ) {
             showMoveSheet = true
         }
     }
 
     fun handleMultiSelectExport() {
-        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
-        val ids = selectedDocs.map { it.document.id }
+        val selectedIds = uiState.selectedDocumentIds
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(selectedIds)
+        val ids = if (hasMissing) selectedIds.toList() else selectedDocs.map { it.document.id }
         if (ids.isEmpty()) return
-        runWithPinGateIfLocked(selectedDocs, context.getString(R.string.action_export)) {
+        runWithPinGateIfLocked(
+            items = selectedDocs,
+            subtitle = context.getString(R.string.action_export),
+            forcePinGate = hasMissing,
+            allIdsForUnlock = if (hasMissing) ids else emptyList()
+        ) {
             homeViewModel.clearSelection()
             toolsViewModel.exportDirectMultiple(ids, ExportFormat.PDF)
         }
     }
 
     fun handleMultiSelectLock() {
-        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
-        val ids = selectedDocs.map { it.document.id }
+        val selectedIds = uiState.selectedDocumentIds
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(selectedIds)
+        val ids = if (hasMissing) selectedIds.toList() else selectedDocs.map { it.document.id }
         if (ids.isEmpty()) return
-        val shouldLock = selectedDocs.any { !it.document.isLocked }
+        val shouldLock = !hasMissing && selectedDocs.any { !it.document.isLocked }
         if (shouldLock) {
             if (!loadedAppSettings.hasPinConfigured) {
                 homeViewModel.clearSelection()
@@ -448,7 +497,12 @@ fun MainShellScreen(
                 toolsViewModel.setDocumentsLocked(ids, locked = true)
             }
         } else {
-            runWithPinGateIfLocked(selectedDocs, context.getString(R.string.tool_lock)) {
+            runWithPinGateIfLocked(
+                items = selectedDocs,
+                subtitle = context.getString(R.string.tool_lock),
+                forcePinGate = hasMissing,
+                allIdsForUnlock = ids
+            ) {
                 homeViewModel.clearSelection()
                 toolsViewModel.setDocumentsLocked(ids, locked = false)
             }
@@ -456,9 +510,47 @@ fun MainShellScreen(
     }
 
     fun handleMultiSelectDelete() {
-        val selectedDocs = allDocuments.filter { it.document.id in uiState.selectedDocumentIds }
-        runWithPinGateIfLocked(selectedDocs, context.getString(R.string.action_delete)) {
+        val ids = uiState.selectedDocumentIds
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(ids)
+        runWithPinGateIfLocked(
+            items = selectedDocs,
+            subtitle = context.getString(R.string.action_delete),
+            forcePinGate = hasMissing,
+            allIdsForUnlock = if (hasMissing) ids.toList() else emptyList()
+        ) {
             showDeleteConfirm = true
+        }
+    }
+
+    fun handleMultiSelectRename() {
+        val ids = uiState.selectedDocumentIds
+        if (ids.size != 1) return
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(ids)
+        val target = selectedDocs.firstOrNull() ?: return
+        runWithPinGateIfLocked(
+            items = listOf(target),
+            subtitle = target.document.title,
+            forcePinGate = hasMissing,
+            allIdsForUnlock = listOf(target.document.id)
+        ) {
+            homeViewModel.clearSelection()
+            renameTargetDoc = target
+        }
+    }
+
+    fun handleMultiSelectShare() {
+        val ids = uiState.selectedDocumentIds
+        if (ids.size != 1) return
+        val (selectedDocs, hasMissing) = resolveSelectedDocs(ids)
+        val target = selectedDocs.firstOrNull() ?: return
+        runWithPinGateIfLocked(
+            items = listOf(target),
+            subtitle = target.document.title,
+            forcePinGate = hasMissing,
+            allIdsForUnlock = listOf(target.document.id)
+        ) {
+            homeViewModel.clearSelection()
+            toolsViewModel.shareDocumentPdf(target.document.id, target.document.title)
         }
     }
 
@@ -494,6 +586,7 @@ fun MainShellScreen(
                         HomeMessageKey.SCAN_FAILED -> context.getString(R.string.home_scan_failed)
                         HomeMessageKey.DOCUMENTS_DELETED -> context.getString(R.string.home_deleted_message)
                         HomeMessageKey.DOCUMENTS_MOVED -> context.getString(R.string.home_moved_message)
+                        HomeMessageKey.DOCUMENT_RENAMED -> context.getString(R.string.viewer_renamed)
                         HomeMessageKey.FOLDER_CREATED -> context.getString(R.string.home_folder_created, event.detail)
                         HomeMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
                         HomeMessageKey.EXPORT_FAILED -> context.getString(R.string.viewer_export_failed)
@@ -755,6 +848,8 @@ fun MainShellScreen(
                             onToggleLockSelected = ::handleMultiSelectLock,
                             onExportSelected = ::handleMultiSelectExport,
                             onRequestDeleteSelected = ::handleMultiSelectDelete,
+                            onRequestRenameSelected = ::handleMultiSelectRename,
+                            onRequestShareSelected = ::handleMultiSelectShare,
                             onShareDocument = { item ->
                                 runWithPinGateIfLocked(listOf(item), item.document.title) {
                                     toolsViewModel.shareDocumentPdf(item.document.id, item.document.title)
@@ -786,7 +881,9 @@ fun MainShellScreen(
                             onRequestDeleteSelected = ::handleMultiSelectDelete,
                             onRequestMergeSelected = ::handleMultiSelectMerge,
                             onExportSelected = ::handleMultiSelectExport,
-                            onToggleLockSelected = ::handleMultiSelectLock
+                            onToggleLockSelected = ::handleMultiSelectLock,
+                            onRequestRenameSelected = ::handleMultiSelectRename,
+                            onRequestShareSelected = ::handleMultiSelectShare
                         )
 
                         MainTab.TOOLS -> ToolsTabContent(
@@ -1045,7 +1142,9 @@ fun MainShellScreen(
     }
 
     pendingPinAction?.let { (subtitle, action) ->
-        val biometricAllowed = loadedAppSettings.biometricUnlockEnabled && BiometricHelper.canAuthenticate(context)
+        val biometricAllowed = loadedAppSettings.biometricUnlockEnabled &&
+            BiometricHelper.canAuthenticate(context) &&
+            pinLockoutSeconds <= 0L
         val biometricClick: (() -> Unit)? = if (biometricAllowed) {
             {
                 val activity = BiometricHelper.findFragmentActivity(context)
@@ -1056,9 +1155,18 @@ fun MainShellScreen(
                         subtitle = subtitle,
                         negativeButtonText = context.getString(R.string.biometric_use_pin),
                         onSuccess = {
-                            pendingPinAction = null
-                            pinDialogError = null
-                            action()
+                            scope.launch {
+                                if (toolsViewModel.onBiometricUnlockVerified()) {
+                                    pendingPinAction = null
+                                    pinDialogError = null
+                                    pinLockoutSeconds = 0L
+                                    action()
+                                } else {
+                                    val rem = toolsViewModel.remainingLockoutSeconds()
+                                    pinLockoutSeconds = rem
+                                    pinDialogError = context.getString(R.string.pin_lockout_error, rem)
+                                }
+                            }
                         },
                         onError = { err -> pinDialogError = err }
                     )
@@ -1072,30 +1180,59 @@ fun MainShellScreen(
             subtitle = subtitle,
             allowDismiss = true,
             errorMessage = pinDialogError,
+            lockoutRemainingSeconds = pinLockoutSeconds,
+            isVerifying = isVerifyingPin,
+            onLockoutExpired = {
+                pinLockoutSeconds = 0L
+                pinDialogError = null
+            },
             onBiometricClick = biometricClick,
             onDismiss = {
                 pendingPinAction = null
                 pinDialogError = null
+                pinLockoutSeconds = 0L
             },
             onSubmitPin = { enteredPin ->
+                if (isVerifyingPin) return@PinEntryDialog
                 scope.launch {
-                    when (val outcome = toolsViewModel.verifyPinWithLockout(enteredPin)) {
-                        PinVerifyOutcome.Success -> {
-                            pendingPinAction = null
-                            pinDialogError = null
-                            action()
+                    isVerifyingPin = true
+                    try {
+                        when (val outcome = toolsViewModel.verifyPinWithLockout(enteredPin)) {
+                            PinVerifyOutcome.Success -> {
+                                pendingPinAction = null
+                                pinDialogError = null
+                                pinLockoutSeconds = 0L
+                                action()
+                            }
+                            is PinVerifyOutcome.Incorrect -> {
+                                pinDialogError = context.getString(R.string.pin_wrong_error)
+                            }
+                            is PinVerifyOutcome.LockedOut -> {
+                                pinLockoutSeconds = outcome.remainingSeconds
+                                pinDialogError = context.getString(
+                                    R.string.pin_lockout_error,
+                                    outcome.remainingSeconds
+                                )
+                            }
+                            PinVerifyOutcome.KeystoreCorrupted -> {
+                                pinDialogError = context.getString(R.string.security_keystore_corrupted_error)
+                            }
                         }
-                        is PinVerifyOutcome.Incorrect -> {
-                            pinDialogError = context.getString(R.string.pin_wrong_error)
-                        }
-                        is PinVerifyOutcome.LockedOut -> {
-                            pinDialogError = context.getString(
-                                R.string.pin_lockout_error,
-                                outcome.remainingSeconds
-                            )
-                        }
+                    } finally {
+                        isVerifyingPin = false
                     }
                 }
+            }
+        )
+    }
+
+    renameTargetDoc?.let { doc ->
+        RenameDocumentDialog(
+            currentTitle = doc.document.title,
+            onDismiss = { renameTargetDoc = null },
+            onSave = { newTitle ->
+                renameTargetDoc = null
+                homeViewModel.renameDocument(doc.document.id, newTitle)
             }
         )
     }
@@ -1136,6 +1273,8 @@ fun MainShellScreen(
     if (showIdPhotoSheet) {
         IdPhotoMakerSheet(
             onDismiss = { showIdPhotoSheet = false },
+            onBeginExternalIntent = toolsViewModel::beginExternalIntentFlow,
+            onEndExternalIntent = toolsViewModel::endExternalIntentFlow,
             onCreateSheet = { uri, format, title ->
                 showIdPhotoSheet = false
                 toolsViewModel.createIdPhotoSheet(uri, format, title)

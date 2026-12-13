@@ -275,6 +275,7 @@ jobs:
           set -uo pipefail
           BUILD_OUTCOME="${{ steps.build.outcome }}"
           VERIFY_OUTCOME="${{ steps.verify.outcome }}"
+          VERIFY_RELEASE_OUTCOME="${{ steps.verify_release.outcome }}"
           UPLOAD_OUTCOME="${{ steps.upload.outcome }}"
           RELEASE_OUTCOME="${{ steps.publish_release.outcome }}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
@@ -290,6 +291,7 @@ jobs:
               echo "- **Release:** [${TAG}](${RELEASE_URL})"
               echo "- **APK Asset:** \`${ASSET_NAME}\`"
               echo "- **Branch:** \`${GITHUB_REF_NAME:-unknown}\`"
+              echo "- **R8 Release Verify:** \`${VERIFY_RELEASE_OUTCOME}\`"
               echo ""
               echo "Download the APK directly from the **Assets** section of the Latest release."
               echo "A backup copy is also available under this run's \`app-debug-apk\` artifact."
@@ -299,6 +301,8 @@ jobs:
               HEADLINE="## APK Build FAILED"
             elif [ "$VERIFY_OUTCOME" != "success" ]; then
               HEADLINE="## APK Verification FAILED"
+            elif [ "$VERIFY_RELEASE_OUTCOME" != "success" ]; then
+              HEADLINE="## R8 Release Build Verification FAILED"
             elif [ "$UPLOAD_OUTCOME" != "success" ]; then
               HEADLINE="## APK Build Succeeded — Artifact Upload FAILED"
             else
@@ -311,6 +315,7 @@ jobs:
               echo "|---|---|"
               echo "| Build | $BUILD_OUTCOME |"
               echo "| APK verify | $VERIFY_OUTCOME |"
+              echo "| R8 release verify | $VERIFY_RELEASE_OUTCOME |"
               echo "| Artifact upload | $UPLOAD_OUTCOME |"
               echo "| Release publish | $RELEASE_OUTCOME |"
               echo ""

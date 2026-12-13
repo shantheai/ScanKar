@@ -1,8 +1,10 @@
 package com.example.ui.home
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,7 +57,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +91,8 @@ fun HomeTabContent(
     onOpenDocument: (DocumentWithDetails) -> Unit,
     onToggleSelect: (Long) -> Unit,
     onClearSelection: () -> Unit,
+    onRequestRenameSelected: () -> Unit,
+    onRequestShareSelected: () -> Unit,
     onRequestMergeSelected: () -> Unit,
     onRequestMoveSelected: () -> Unit,
     onToggleLockSelected: () -> Unit,
@@ -191,6 +197,8 @@ fun HomeTabContent(
                 FilesSelectionBar(
                     selectedCount = uiState.selectedDocumentIds.size,
                     onClear = onClearSelection,
+                    onRename = onRequestRenameSelected,
+                    onShare = onRequestShareSelected,
                     onMerge = onRequestMergeSelected,
                     onMove = onRequestMoveSelected,
                     onLock = onToggleLockSelected,
@@ -441,6 +449,7 @@ fun CompactSearchPill(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentDocumentCard(
     item: DocumentWithDetails,
@@ -453,6 +462,7 @@ private fun RecentDocumentCard(
     onView: () -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val haptic = LocalHapticFeedback.current
     val doc = item.document
     val formattedDate = remember(doc.updatedAt) {
         SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
@@ -460,12 +470,18 @@ private fun RecentDocumentCard(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
         border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleSelect()
+                }
+            )
             .testTag("home_doc_card_${doc.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

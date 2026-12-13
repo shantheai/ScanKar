@@ -10,8 +10,13 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.ScanKarDatabase
 import com.example.data.repository.DocumentRepository
+import com.example.data.repository.SettingsRepository
+import com.example.data.security.AppLockSessionManager
 import com.example.data.security.BackupRestoreResult
 import com.example.data.security.EncryptedBackupManager
+import com.example.data.security.KeystoreCryptoHelper
+import com.example.data.security.OrganizationUnlockManager
+import com.example.data.security.PinLockManager
 import com.example.data.storage.FileStorageManager
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -166,6 +171,12 @@ class PdfBoxAndBackupTest {
         try {
             val fileStorage = FileStorageManager(context)
             val pdfGen = PdfGenerator(context, imageProcessor)
+            val settingsRepo = SettingsRepository(
+                context = context,
+                cryptoHelper = KeystoreCryptoHelper(),
+                organizationUnlockManager = OrganizationUnlockManager(context)
+            )
+            val lockSession = AppLockSessionManager(settingsRepo, PinLockManager())
             val sourceRepo = DocumentRepository(
                 database = dbSource,
                 documentDao = dbSource.documentDao(),
@@ -176,7 +187,8 @@ class PdfBoxAndBackupTest {
                 pdfBoxEngine = pdfBoxEngine,
                 ooxmlExporter = OoxmlExporter(),
                 pptxExporter = PptxExporter(),
-                idCardComposer = IdCardComposer(imageProcessor)
+                idCardComposer = IdCardComposer(imageProcessor),
+                appLockSessionManager = lockSession
             )
             sourceRepo.ensurePresetFoldersSeeded()
             val pageImg = createSampleJpeg("backup_page.jpg", 400, 500)
@@ -196,6 +208,7 @@ class PdfBoxAndBackupTest {
                 imageProcessor = imageProcessor
             )
             val archiveFile = File(workDir, "vault_backup.scankaro")
+            assertFalse(sourceBackupMgr.createEncryptedBackup("short7", archiveFile))
             assertTrue(sourceBackupMgr.createEncryptedBackup("StrongPass99", archiveFile))
             assertTrue(archiveFile.exists() && archiveFile.length() > 64L)
 

@@ -20,6 +20,7 @@ import com.example.data.model.FilesViewMode
 import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfQuality
 import com.example.data.model.ScannerCleanupMode
+import com.example.data.security.CryptoResult
 import com.example.data.security.KeystoreCryptoHelper
 import com.example.data.security.OrganizationUnlockManager
 import com.example.data.security.OrganizationUnlockResult
@@ -53,7 +54,9 @@ data class AppSettings(
     val pinSalt: String = "",
     val appLockEnabled: Boolean = false,
     val biometricUnlockEnabled: Boolean = false,
+    val screenshotProtectionEnabled: Boolean = false,
     val appLockGracePeriod: AppLockGracePeriod = AppLockGracePeriod.IMMEDIATE,
+    val keystoreDecryptionFailed: Boolean = false,
     val failedPinAttempts: Int = 0,
     val pinLockoutUntilElapsedMs: Long = 0L,
     val pinLockoutBootCount: Int = -1,
@@ -62,7 +65,7 @@ data class AppSettings(
     val defaultSearchablePdf: Boolean = true,
     val filesViewMode: FilesViewMode = FilesViewMode.LIST
 ) {
-    val hasPinConfigured: Boolean get() = pinHash.isNotBlank() && pinSalt.isNotBlank()
+    val hasPinConfigured: Boolean get() = (pinHash.isNotBlank() && pinSalt.isNotBlank()) || keystoreDecryptionFailed
 
     /** Back-compat alias kept for existing callers expecting lockout timestamp. */
     val pinLockoutUntilMs: Long get() = pinLockoutUntilElapsedMs
@@ -102,8 +105,12 @@ class SettingsRepository @Inject constructor(
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_ENABLED_ENC = stringPreferencesKey("app_lock_enabled_enc")
         val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
+        val BIOMETRIC_UNLOCK_ENABLED_ENC = stringPreferencesKey("biometric_unlock_enabled_enc")
+        val SCREENSHOT_PROTECTION_ENC = stringPreferencesKey("screenshot_protection_enc")
         val APP_LOCK_GRACE_PERIOD = stringPreferencesKey("app_lock_grace_period")
+        val APP_LOCK_GRACE_PERIOD_ENC = stringPreferencesKey("app_lock_grace_period_enc")
         val FAILED_PIN_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
         val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
         val LOCKOUT_STATE_ENC = stringPreferencesKey("lockout_state_enc")
@@ -121,12 +128,29 @@ class SettingsRepository @Inject constructor(
             }
         }
         .map { prefs ->
-            val pinHash = cryptoHelper.decrypt(prefs[Keys.PIN_HASH])
-            val pinSalt = cryptoHelper.decrypt(prefs[Keys.PIN_SALT])
-            val boundToken = cryptoHelper.decrypt(prefs[Keys.ORG_BOUND_TOKEN])
+            val pinHashRes = cryptoHelper.decryptResult(prefs[Keys.PIN_HASH], AAD_PIN_HASH)
+            val pinSaltRes = cryptoHelper.decryptResult(prefs[Keys.PIN_SALT], AAD_PIN_SALT)
+            val tokenRes = cryptoHelper.decryptResult(prefs[Keys.ORG_BOUND_TOKEN], AAD_ORG_TOKEN)
+            val appLockRes = cryptoHelper.decryptResult(prefs[Keys.APP_LOCK_ENABLED_ENC], AAD_APP_LOCK)
+            val bioRes = cryptoHelper.decryptResult(prefs[Keys.BIOMETRIC_UNLOCK_ENABLED_ENC], AAD_BIOMETRIC)
+            val screenshotRes = cryptoHelper.decryptResult(prefs[Keys.SCREENSHOT_PROTECTION_ENC], AAD_SCREENSHOT)
+            val graceRes = cryptoHelper.decryptResult(prefs[Keys.APP_LOCK_GRACE_PERIOD_ENC], AAD_GRACE)
 
-            // Derive effective organization mode strictly by cryptographically verifying the bound token
-            // rather than blindly trusting a plaintext boolean flag.
+            val pinHash = pinHashRes.valueOrEmpty()
+            val pinSalt = pinSaltRes.valueOrEmpty()
+            val boundToken = tokenRes.valueOrEmpty()
+
+            val (lockout, lockoutDecryptFailed) = decodeLockoutState(
+                encryptedPayload = prefs[Keys.LOCKOUT_STATE_ENC],
+                legacyAttempts = prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0
+            )
+
+            // Fail CLOSED if any encrypted security preference fails Keystore/GCM decryption
+            val securityDecryptFailed = pinHashRes is CryptoResult.DecryptionFailed ||
+                pinSaltRes is CryptoResult.DecryptionFailed ||
+                appLockRes is CryptoResult.DecryptionFailed ||
+                lockoutDecryptFailed
+
             val verifiedOrg = if (boundToken.isNotBlank()) {
                 organizationUnlockManager.validateAndBind(boundToken) as? OrganizationUnlockResult.Activated
             } else {
@@ -136,10 +160,39 @@ class SettingsRepository @Inject constructor(
             val effectiveOrgLabel = verifiedOrg?.profile?.orgLabel ?: ""
             val effectiveOrgSupport = verifiedOrg?.profile?.supportContact ?: ""
 
-            val lockout = decodeLockoutState(
-                encryptedPayload = prefs[Keys.LOCKOUT_STATE_ENC],
-                legacyAttempts = prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0
-            )
+            val rawAppLock = when (appLockRes) {
+                is CryptoResult.Success -> appLockRes.plaintext == "1"
+                is CryptoResult.LegacyPlaintext -> appLockRes.plaintext == "1" || appLockRes.plaintext.equals("true", true)
+                CryptoResult.DecryptionFailed -> true
+                CryptoResult.Empty -> prefs[Keys.APP_LOCK_ENABLED] ?: false
+            }
+
+            val rawBio = when (bioRes) {
+                is CryptoResult.Success -> bioRes.plaintext == "1"
+                is CryptoResult.LegacyPlaintext -> bioRes.plaintext == "1" || bioRes.plaintext.equals("true", true)
+                CryptoResult.DecryptionFailed -> false
+                CryptoResult.Empty -> prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false
+            }
+
+            val rawScreenshot = when (screenshotRes) {
+                is CryptoResult.Success -> screenshotRes.plaintext == "1"
+                is CryptoResult.LegacyPlaintext -> screenshotRes.plaintext == "1" || screenshotRes.plaintext.equals("true", true)
+                CryptoResult.DecryptionFailed -> true
+                CryptoResult.Empty -> false
+            }
+
+            val rawGrace = when (graceRes) {
+                is CryptoResult.Success -> AppLockGracePeriod.fromKey(graceRes.plaintext)
+                is CryptoResult.LegacyPlaintext -> AppLockGracePeriod.fromKey(graceRes.plaintext)
+                CryptoResult.DecryptionFailed -> AppLockGracePeriod.IMMEDIATE
+                CryptoResult.Empty -> AppLockGracePeriod.fromKey(prefs[Keys.APP_LOCK_GRACE_PERIOD])
+            }
+
+            val effectiveAppLock = if (securityDecryptFailed) {
+                true
+            } else {
+                rawAppLock && pinHash.isNotBlank() && pinSalt.isNotBlank()
+            }
 
             AppSettings(
                 appLanguage = AppLanguage.fromTag(prefs[Keys.APP_LANGUAGE]),
@@ -156,9 +209,11 @@ class SettingsRepository @Inject constructor(
                 organizationSupportContact = effectiveOrgSupport,
                 pinHash = pinHash,
                 pinSalt = pinSalt,
-                appLockEnabled = (prefs[Keys.APP_LOCK_ENABLED] ?: false) && pinHash.isNotBlank() && pinSalt.isNotBlank(),
-                biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
-                appLockGracePeriod = AppLockGracePeriod.fromKey(prefs[Keys.APP_LOCK_GRACE_PERIOD]),
+                appLockEnabled = effectiveAppLock,
+                biometricUnlockEnabled = rawBio && !securityDecryptFailed,
+                screenshotProtectionEnabled = rawScreenshot || securityDecryptFailed,
+                appLockGracePeriod = rawGrace,
+                keystoreDecryptionFailed = securityDecryptFailed,
                 failedPinAttempts = lockout.failedAttempts.coerceAtLeast(0),
                 pinLockoutUntilElapsedMs = lockout.lockoutUntilElapsedMs.coerceAtLeast(0L),
                 pinLockoutBootCount = lockout.lockoutBootCount,
@@ -210,10 +265,10 @@ class SettingsRepository @Inject constructor(
         context.scanKaroDataStore.edit { it[Keys.FILES_VIEW_MODE] = mode.storageKey }
     }
 
-    suspend fun savePinCredentials(hash: String, salt: String) {
-        val encHash = cryptoHelper.encrypt(hash)
-        val encSalt = cryptoHelper.encrypt(salt)
-        val encZeroLockout = encodeLockoutState(LockoutSnapshot())
+    suspend fun savePinCredentials(hash: String, salt: String): Boolean {
+        val encHash = cryptoHelper.encrypt(hash, AAD_PIN_HASH) ?: return false
+        val encSalt = cryptoHelper.encrypt(salt, AAD_PIN_SALT) ?: return false
+        val encZeroLockout = encodeLockoutState(LockoutSnapshot()) ?: return false
         context.scanKaroDataStore.edit {
             it[Keys.PIN_HASH] = encHash
             it[Keys.PIN_SALT] = encSalt
@@ -221,36 +276,58 @@ class SettingsRepository @Inject constructor(
             it.remove(Keys.FAILED_PIN_ATTEMPTS)
             it.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
         }
+        return true
     }
 
     suspend fun clearPinCredentials() {
+        val encFalseApp = cryptoHelper.encrypt("0", AAD_APP_LOCK)
+        val encFalseBio = cryptoHelper.encrypt("0", AAD_BIOMETRIC)
         context.scanKaroDataStore.edit {
             it.remove(Keys.PIN_HASH)
             it.remove(Keys.PIN_SALT)
-            it[Keys.APP_LOCK_ENABLED] = false
-            it[Keys.BIOMETRIC_UNLOCK_ENABLED] = false
+            it.remove(Keys.APP_LOCK_ENABLED)
+            it.remove(Keys.BIOMETRIC_UNLOCK_ENABLED)
+            if (encFalseApp != null) it[Keys.APP_LOCK_ENABLED_ENC] = encFalseApp else it.remove(Keys.APP_LOCK_ENABLED_ENC)
+            if (encFalseBio != null) it[Keys.BIOMETRIC_UNLOCK_ENABLED_ENC] = encFalseBio else it.remove(Keys.BIOMETRIC_UNLOCK_ENABLED_ENC)
             it.remove(Keys.LOCKOUT_STATE_ENC)
             it.remove(Keys.FAILED_PIN_ATTEMPTS)
             it.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
         }
     }
 
-    suspend fun setAppLockEnabled(enabled: Boolean) {
+    suspend fun setAppLockEnabled(enabled: Boolean): Boolean {
+        val enc = cryptoHelper.encrypt(if (enabled) "1" else "0", AAD_APP_LOCK) ?: return false
         context.scanKaroDataStore.edit {
-            it[Keys.APP_LOCK_ENABLED] = enabled
+            it[Keys.APP_LOCK_ENABLED_ENC] = enc
+            it.remove(Keys.APP_LOCK_ENABLED)
         }
+        return true
     }
 
-    suspend fun setBiometricUnlockEnabled(enabled: Boolean) {
+    suspend fun setBiometricUnlockEnabled(enabled: Boolean): Boolean {
+        val enc = cryptoHelper.encrypt(if (enabled) "1" else "0", AAD_BIOMETRIC) ?: return false
         context.scanKaroDataStore.edit {
-            it[Keys.BIOMETRIC_UNLOCK_ENABLED] = enabled
+            it[Keys.BIOMETRIC_UNLOCK_ENABLED_ENC] = enc
+            it.remove(Keys.BIOMETRIC_UNLOCK_ENABLED)
         }
+        return true
     }
 
-    suspend fun setAppLockGracePeriod(period: AppLockGracePeriod) {
+    suspend fun setScreenshotProtectionEnabled(enabled: Boolean): Boolean {
+        val enc = cryptoHelper.encrypt(if (enabled) "1" else "0", AAD_SCREENSHOT) ?: return false
         context.scanKaroDataStore.edit {
-            it[Keys.APP_LOCK_GRACE_PERIOD] = period.storageKey
+            it[Keys.SCREENSHOT_PROTECTION_ENC] = enc
         }
+        return true
+    }
+
+    suspend fun setAppLockGracePeriod(period: AppLockGracePeriod): Boolean {
+        val enc = cryptoHelper.encrypt(period.storageKey, AAD_GRACE) ?: return false
+        context.scanKaroDataStore.edit {
+            it[Keys.APP_LOCK_GRACE_PERIOD_ENC] = enc
+            it.remove(Keys.APP_LOCK_GRACE_PERIOD)
+        }
+        return true
     }
 
     suspend fun recordFailedPinAttempt(
@@ -259,7 +336,7 @@ class SettingsRepository @Inject constructor(
     ): LockoutSnapshot {
         var result = LockoutSnapshot()
         context.scanKaroDataStore.edit { prefs ->
-            val current = decodeLockoutState(
+            val (current, _) = decodeLockoutState(
                 encryptedPayload = prefs[Keys.LOCKOUT_STATE_ENC],
                 legacyAttempts = prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0
             )
@@ -272,7 +349,10 @@ class SettingsRepository @Inject constructor(
                 lockoutBootCount = if (durationMs > 0L) currentBootCount else -1,
                 lockoutDurationMs = durationMs
             )
-            prefs[Keys.LOCKOUT_STATE_ENC] = encodeLockoutState(result)
+            val encoded = encodeLockoutState(result)
+            if (encoded != null) {
+                prefs[Keys.LOCKOUT_STATE_ENC] = encoded
+            }
             prefs.remove(Keys.FAILED_PIN_ATTEMPTS)
             prefs.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
         }
@@ -282,7 +362,9 @@ class SettingsRepository @Inject constructor(
     suspend fun resetPinAttempts() {
         val encZero = encodeLockoutState(LockoutSnapshot())
         context.scanKaroDataStore.edit { prefs ->
-            prefs[Keys.LOCKOUT_STATE_ENC] = encZero
+            if (encZero != null) {
+                prefs[Keys.LOCKOUT_STATE_ENC] = encZero
+            }
             prefs.remove(Keys.FAILED_PIN_ATTEMPTS)
             prefs.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
         }
@@ -292,14 +374,15 @@ class SettingsRepository @Inject constructor(
         boundToken: String,
         orgLabel: String,
         supportContact: String
-    ) {
-        val encToken = cryptoHelper.encrypt(boundToken)
+    ): Boolean {
+        val encToken = cryptoHelper.encrypt(boundToken, AAD_ORG_TOKEN) ?: return false
         context.scanKaroDataStore.edit {
             it.remove(Keys.ORG_MODE_ENABLED)
             it[Keys.ORG_BOUND_TOKEN] = encToken
             it[Keys.ORG_LABEL] = orgLabel
             it[Keys.ORG_SUPPORT_CONTACT] = supportContact
         }
+        return true
     }
 
     suspend fun clearOrganizationActivation() {
@@ -319,27 +402,42 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    private fun encodeLockoutState(snapshot: LockoutSnapshot): String {
+    private fun encodeLockoutState(snapshot: LockoutSnapshot): String? {
         val raw = "${snapshot.failedAttempts}|${snapshot.lockoutUntilElapsedMs}|${snapshot.lockoutBootCount}|${snapshot.lockoutDurationMs}"
-        return cryptoHelper.encrypt(raw)
+        return cryptoHelper.encrypt(raw, AAD_LOCKOUT)
     }
 
     private fun decodeLockoutState(
         encryptedPayload: String?,
         legacyAttempts: Int
-    ): LockoutSnapshot {
+    ): Pair<LockoutSnapshot, Boolean> {
         if (!encryptedPayload.isNullOrBlank()) {
-            val decrypted = cryptoHelper.decrypt(encryptedPayload)
-            val parts = decrypted.split('|')
+            val res = cryptoHelper.decryptResult(encryptedPayload, AAD_LOCKOUT)
+            if (res is CryptoResult.DecryptionFailed) {
+                // Fail conservatively: treat corrupted lockout state as maxed attempts rather than resetting to 0
+                return LockoutSnapshot(failedAttempts = 5) to true
+            }
+            val parts = res.valueOrEmpty().split('|')
             if (parts.size == 4) {
                 return LockoutSnapshot(
                     failedAttempts = parts[0].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                     lockoutUntilElapsedMs = parts[1].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
                     lockoutBootCount = parts[2].toIntOrNull() ?: -1,
                     lockoutDurationMs = parts[3].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                )
+                ) to false
             }
         }
-        return LockoutSnapshot(failedAttempts = legacyAttempts.coerceAtLeast(0))
+        return LockoutSnapshot(failedAttempts = legacyAttempts.coerceAtLeast(0)) to false
+    }
+
+    companion object {
+        private const val AAD_PIN_HASH = "sk_pin_hash"
+        private const val AAD_PIN_SALT = "sk_pin_salt"
+        private const val AAD_ORG_TOKEN = "sk_org_token"
+        private const val AAD_APP_LOCK = "sk_app_lock"
+        private const val AAD_BIOMETRIC = "sk_biometric"
+        private const val AAD_SCREENSHOT = "sk_screenshot_prot"
+        private const val AAD_GRACE = "sk_grace_period"
+        private const val AAD_LOCKOUT = "sk_lockout_state"
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Description
@@ -23,13 +24,18 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -95,6 +101,7 @@ fun ExportBottomSheet(
     var protectWithPassword by remember { mutableStateOf(false) }
     var pdfPassword by remember { mutableStateOf("") }
     var pdfPasswordConfirm by remember { mutableStateOf("") }
+    var pdfPasswordVisible by remember { mutableStateOf(false) }
     var fromPageText by remember(pageCount) { mutableStateOf("1") }
     var toPageText by remember(pageCount) { mutableStateOf(pageCount.coerceAtLeast(1).toString()) }
 
@@ -352,7 +359,23 @@ fun ExportBottomSheet(
                                 onValueChange = { pdfPassword = it },
                                 label = { Text(stringResource(R.string.protect_pdf_password_label)) },
                                 singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false
+                                ),
+                                visualTransformation = if (pdfPasswordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { pdfPasswordVisible = !pdfPasswordVisible }) {
+                                        Icon(
+                                            imageVector = if (pdfPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                                        )
+                                    }
+                                },
                                 isError = pdfPassword.isNotEmpty() && pdfPassword.length < 4,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -364,7 +387,15 @@ fun ExportBottomSheet(
                                 onValueChange = { pdfPasswordConfirm = it },
                                 label = { Text(stringResource(R.string.protect_pdf_confirm_label)) },
                                 singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false
+                                ),
+                                visualTransformation = if (pdfPasswordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
                                 isError = pdfPasswordConfirm.isNotEmpty() && pdfPasswordConfirm != pdfPassword,
                                 modifier = Modifier
                                     .fillMaxWidth()

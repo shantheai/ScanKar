@@ -15,15 +15,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +54,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,8 +65,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -79,11 +88,16 @@ import com.example.ui.common.PinSetupDialog
 import com.example.ui.theme.ScanKaroTheme
 import kotlinx.coroutines.launch
 
-private enum class PendingSecurityAction {
-    DISABLE_APP_LOCK,
-    CHANGE_PIN,
-    REMOVE_PIN,
-    CLEAR_ALL_HISTORY
+private sealed interface PendingSecurityAction {
+    data object DisableAppLock : PendingSecurityAction
+    data object ChangePin : PendingSecurityAction
+    data object RemovePin : PendingSecurityAction
+    data object ClearAllHistory : PendingSecurityAction
+    data object CreateBackup : PendingSecurityAction
+    data object RestoreBackup : PendingSecurityAction
+    data class SetBiometric(val enabled: Boolean) : PendingSecurityAction
+    data class SetGracePeriod(val period: AppLockGracePeriod) : PendingSecurityAction
+    data object DisableScreenshotProtection : PendingSecurityAction
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,6 +123,8 @@ fun MoreSettingsScreen(
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var pendingSecurityAction by remember { mutableStateOf<PendingSecurityAction?>(null) }
     var securityPinError by remember { mutableStateOf<String?>(null) }
+    var securityLockoutSeconds by remember { mutableLongStateOf(0L) }
+    var isVerifyingSecurityPin by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showOcrSheet by remember { mutableStateOf(false) }
@@ -119,7 +135,10 @@ fun MoreSettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            viewModel.endExternalIntentFlow()
             restoreBackupUri = uri
+        } else {
+            viewModel.cancelExternalIntentFlow()
         }
     }
 
@@ -317,6 +336,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -387,6 +407,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -401,6 +422,40 @@ fun MoreSettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.textMuted
                 )
+
+                // Standalone Screenshot Protection toggle (V7-MED-07)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.security_screenshot_protection_title),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.security_screenshot_protection_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textMuted
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.screenshotProtectionEnabled || uiState.settings.appLockEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                viewModel.setScreenshotProtectionEnabled(true)
+                            } else if (uiState.settings.hasPinConfigured) {
+                                securityPinError = null
+                                pendingSecurityAction = PendingSecurityAction.DisableScreenshotProtection
+                            } else {
+                                viewModel.setScreenshotProtectionEnabled(false)
+                            }
+                        },
+                        enabled = !uiState.settings.appLockEnabled,
+                        modifier = Modifier.testTag("security_screenshot_switch")
+                    )
+                }
 
                 if (uiState.settings.hasPinConfigured) {
                     Row(
@@ -426,7 +481,7 @@ fun MoreSettingsScreen(
                                     viewModel.setAppLockEnabled(true)
                                 } else {
                                     securityPinError = null
-                                    pendingSecurityAction = PendingSecurityAction.DISABLE_APP_LOCK
+                                    pendingSecurityAction = PendingSecurityAction.DisableAppLock
                                 }
                             },
                             modifier = Modifier.testTag("security_app_lock_switch")
@@ -452,7 +507,10 @@ fun MoreSettingsScreen(
                             }
                             Switch(
                                 checked = uiState.settings.biometricUnlockEnabled,
-                                onCheckedChange = viewModel::setBiometricUnlockEnabled,
+                                onCheckedChange = { enable ->
+                                    securityPinError = null
+                                    pendingSecurityAction = PendingSecurityAction.SetBiometric(enable)
+                                },
                                 modifier = Modifier.testTag("security_biometric_switch")
                             )
                         }
@@ -469,13 +527,23 @@ fun MoreSettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { viewModel.setAppLockGracePeriod(period) }
+                                    .clickable {
+                                        if (uiState.settings.appLockGracePeriod != period) {
+                                            securityPinError = null
+                                            pendingSecurityAction = PendingSecurityAction.SetGracePeriod(period)
+                                        }
+                                    }
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
                                     selected = uiState.settings.appLockGracePeriod == period,
-                                    onClick = { viewModel.setAppLockGracePeriod(period) }
+                                    onClick = {
+                                        if (uiState.settings.appLockGracePeriod != period) {
+                                            securityPinError = null
+                                            pendingSecurityAction = PendingSecurityAction.SetGracePeriod(period)
+                                        }
+                                    }
                                 )
                                 Text(
                                     text = stringResource(
@@ -500,7 +568,7 @@ fun MoreSettingsScreen(
                             onClick = {
                                 showSecuritySheet = false
                                 securityPinError = null
-                                pendingSecurityAction = PendingSecurityAction.CHANGE_PIN
+                                pendingSecurityAction = PendingSecurityAction.ChangePin
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -510,7 +578,7 @@ fun MoreSettingsScreen(
                             onClick = {
                                 showSecuritySheet = false
                                 securityPinError = null
-                                pendingSecurityAction = PendingSecurityAction.REMOVE_PIN
+                                pendingSecurityAction = PendingSecurityAction.RemovePin
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -546,6 +614,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -562,7 +631,12 @@ fun MoreSettingsScreen(
                 Button(
                     onClick = {
                         showBackupSheet = false
-                        showCreateBackupDialog = true
+                        if (uiState.settings.hasPinConfigured) {
+                            securityPinError = null
+                            pendingSecurityAction = PendingSecurityAction.CreateBackup
+                        } else {
+                            showCreateBackupDialog = true
+                        }
                     },
                     enabled = !uiState.isBackupBusy && uiState.documentCount > 0,
                     modifier = Modifier
@@ -574,8 +648,13 @@ fun MoreSettingsScreen(
                 OutlinedButton(
                     onClick = {
                         showBackupSheet = false
-                        viewModel.beginExternalIntentFlow()
-                        restoreBackupPicker.launch(arrayOf("*/*"))
+                        if (uiState.settings.hasPinConfigured) {
+                            securityPinError = null
+                            pendingSecurityAction = PendingSecurityAction.RestoreBackup
+                        } else {
+                            viewModel.beginExternalIntentFlow()
+                            restoreBackupPicker.launch(arrayOf("*/*"))
+                        }
                     },
                     enabled = !uiState.isBackupBusy,
                     modifier = Modifier
@@ -592,9 +671,13 @@ fun MoreSettingsScreen(
     if (showCreateBackupDialog) {
         var password by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        val tooShort = password.isNotEmpty() && password.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH
+        val mismatch = confirm.isNotEmpty() && confirm != password
         val valid = password.length >= EncryptedBackupManager.MIN_PASSWORD_LENGTH && password == confirm
         AlertDialog(
             onDismissRequest = { showCreateBackupDialog = false },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text(stringResource(R.string.backup_create_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -608,8 +691,23 @@ fun MoreSettingsScreen(
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.backup_password_label)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        isError = password.isNotEmpty() && password.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                                )
+                            }
+                        },
+                        supportingText = if (tooShort) {
+                            { Text(stringResource(R.string.backup_password_min_error, EncryptedBackupManager.MIN_PASSWORD_LENGTH)) }
+                        } else null,
+                        isError = tooShort,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -617,8 +715,15 @@ fun MoreSettingsScreen(
                         onValueChange = { confirm = it },
                         label = { Text(stringResource(R.string.backup_confirm_password_label)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        isError = confirm.isNotEmpty() && confirm != password,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        supportingText = if (mismatch) {
+                            { Text(stringResource(R.string.backup_password_mismatch_error)) }
+                        } else null,
+                        isError = mismatch,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -644,8 +749,10 @@ fun MoreSettingsScreen(
 
     restoreBackupUri?.let { uri ->
         var password by remember(uri) { mutableStateOf("") }
+        var showPassword by remember(uri) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { restoreBackupUri = null },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text(stringResource(R.string.backup_restore_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -659,7 +766,19 @@ fun MoreSettingsScreen(
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.backup_password_label)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -684,17 +803,22 @@ fun MoreSettingsScreen(
     }
 
     pendingSecurityAction?.let { action ->
+        LaunchedEffect(action) {
+            securityLockoutSeconds = viewModel.remainingLockoutSeconds()
+        }
+
         fun executeVerifiedAction() {
             pendingSecurityAction = null
             securityPinError = null
+            securityLockoutSeconds = 0L
             when (action) {
-                PendingSecurityAction.DISABLE_APP_LOCK -> {
+                PendingSecurityAction.DisableAppLock -> {
                     viewModel.setAppLockEnabled(false)
                 }
-                PendingSecurityAction.CHANGE_PIN -> {
+                PendingSecurityAction.ChangePin -> {
                     showPinSetupDialog = true
                 }
-                PendingSecurityAction.REMOVE_PIN -> {
+                PendingSecurityAction.RemovePin -> {
                     viewModel.removePin()
                     showSecuritySheet = false
                     scope.launch {
@@ -703,24 +827,58 @@ fun MoreSettingsScreen(
                         )
                     }
                 }
-                PendingSecurityAction.CLEAR_ALL_HISTORY -> {
+                PendingSecurityAction.ClearAllHistory -> {
                     showClearHistoryConfirm = true
+                }
+                PendingSecurityAction.CreateBackup -> {
+                    showCreateBackupDialog = true
+                }
+                PendingSecurityAction.RestoreBackup -> {
+                    viewModel.beginExternalIntentFlow()
+                    restoreBackupPicker.launch(arrayOf("*/*"))
+                }
+                is PendingSecurityAction.SetBiometric -> {
+                    viewModel.setBiometricUnlockEnabled(action.enabled)
+                }
+                is PendingSecurityAction.SetGracePeriod -> {
+                    viewModel.setAppLockGracePeriod(action.period)
+                }
+                PendingSecurityAction.DisableScreenshotProtection -> {
+                    viewModel.setScreenshotProtectionEnabled(false)
                 }
             }
         }
 
         val biometricClick: (() -> Unit)? = if (uiState.settings.biometricUnlockEnabled && canUseBiometric) {
             {
-                val activity = BiometricHelper.findFragmentActivity(context)
-                if (activity != null) {
-                    BiometricHelper.authenticate(
-                        activity = activity,
-                        title = context.getString(R.string.security_verify_pin_title),
-                        subtitle = context.getString(R.string.security_verify_pin_subtitle),
-                        negativeButtonText = context.getString(R.string.biometric_use_pin),
-                        onSuccess = { executeVerifiedAction() },
-                        onError = { err -> securityPinError = err }
-                    )
+                scope.launch {
+                    val remaining = viewModel.remainingLockoutSeconds()
+                    if (remaining > 0L) {
+                        securityLockoutSeconds = remaining
+                        securityPinError = context.getString(R.string.pin_lockout_error, remaining)
+                        return@launch
+                    }
+                    val activity = BiometricHelper.findFragmentActivity(context)
+                    if (activity != null) {
+                        BiometricHelper.authenticate(
+                            activity = activity,
+                            title = context.getString(R.string.security_verify_pin_title),
+                            subtitle = context.getString(R.string.security_verify_pin_subtitle),
+                            negativeButtonText = context.getString(R.string.biometric_use_pin),
+                            onSuccess = {
+                                scope.launch {
+                                    if (viewModel.onBiometricUnlockVerified()) {
+                                        executeVerifiedAction()
+                                    } else {
+                                        val rem = viewModel.remainingLockoutSeconds()
+                                        securityLockoutSeconds = rem
+                                        securityPinError = context.getString(R.string.pin_lockout_error, rem)
+                                    }
+                                }
+                            },
+                            onError = { err -> securityPinError = err }
+                        )
+                    }
                 }
             }
         } else {
@@ -732,24 +890,43 @@ fun MoreSettingsScreen(
             subtitle = stringResource(R.string.security_verify_pin_subtitle),
             allowDismiss = true,
             errorMessage = securityPinError,
+            lockoutRemainingSeconds = securityLockoutSeconds,
+            isVerifying = isVerifyingSecurityPin,
+            onLockoutExpired = {
+                securityLockoutSeconds = 0L
+                securityPinError = null
+            },
             onBiometricClick = biometricClick,
             onDismiss = {
                 pendingSecurityAction = null
                 securityPinError = null
+                securityLockoutSeconds = 0L
             },
             onSubmitPin = { enteredPin ->
+                if (isVerifyingSecurityPin) return@PinEntryDialog
                 scope.launch {
-                    when (val result = viewModel.verifyCurrentPinWithLockout(enteredPin)) {
-                        AppPinVerifyResult.Success -> executeVerifiedAction()
-                        is AppPinVerifyResult.Incorrect -> {
-                            securityPinError = context.getString(R.string.pin_wrong_error)
+                    isVerifyingSecurityPin = true
+                    try {
+                        when (val result = viewModel.verifyCurrentPinWithLockout(enteredPin)) {
+                            AppPinVerifyResult.Success -> executeVerifiedAction()
+                            is AppPinVerifyResult.Incorrect -> {
+                                securityLockoutSeconds = 0L
+                                securityPinError = context.getString(R.string.pin_wrong_error)
+                            }
+                            is AppPinVerifyResult.LockedOut -> {
+                                securityLockoutSeconds = result.remainingSeconds
+                                securityPinError = context.getString(
+                                    R.string.pin_lockout_error,
+                                    result.remainingSeconds
+                                )
+                            }
+                            AppPinVerifyResult.KeystoreCorrupted -> {
+                                securityLockoutSeconds = 0L
+                                securityPinError = context.getString(R.string.security_keystore_corrupted_error)
+                            }
                         }
-                        is AppPinVerifyResult.LockedOut -> {
-                            securityPinError = context.getString(
-                                R.string.pin_lockout_error,
-                                result.remainingSeconds
-                            )
-                        }
+                    } finally {
+                        isVerifyingSecurityPin = false
                     }
                 }
             }
@@ -780,6 +957,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -812,11 +990,15 @@ fun MoreSettingsScreen(
                 Button(
                     onClick = {
                         showFreeUpSpaceSheet = false
-                        if (uiState.settings.hasPinConfigured && uiState.hasLockedDocuments) {
-                            securityPinError = null
-                            pendingSecurityAction = PendingSecurityAction.CLEAR_ALL_HISTORY
-                        } else {
-                            showClearHistoryConfirm = true
+                        // V7-MED-06: Query live locked state before deciding whether PIN is required
+                        scope.launch {
+                            val hasLocked = viewModel.hasLockedDocumentsLive()
+                            if (uiState.settings.hasPinConfigured && (hasLocked || uiState.settings.appLockEnabled)) {
+                                securityPinError = null
+                                pendingSecurityAction = PendingSecurityAction.ClearAllHistory
+                            } else {
+                                showClearHistoryConfirm = true
+                            }
                         }
                     },
                     enabled = !uiState.isClearingStorage && uiState.documentCount > 0,
@@ -867,6 +1049,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -916,6 +1099,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -992,6 +1176,7 @@ fun MoreSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

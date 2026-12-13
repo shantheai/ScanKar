@@ -45,6 +45,7 @@ sealed interface PinVerifyOutcome {
     data object Success : PinVerifyOutcome
     data class Incorrect(val failedAttempts: Int) : PinVerifyOutcome
     data class LockedOut(val remainingSeconds: Long) : PinVerifyOutcome
+    data object KeystoreCorrupted : PinVerifyOutcome
 }
 
 sealed interface ToolsEvent {
@@ -130,9 +131,25 @@ class ToolsViewModel @Inject constructor(
         appLockSessionManager.beginExternalIntentFlow()
     }
 
+    fun endExternalIntentFlow() {
+        appLockSessionManager.endExternalIntentFlow()
+    }
+
+    fun cancelExternalIntentFlow() {
+        appLockSessionManager.cancelExternalIntentFlow()
+    }
+
     fun markDocumentUnlocked(documentId: Long) {
         appLockSessionManager.markDocumentUnlocked(documentId)
     }
+
+    fun markDocumentsUnlocked(documentIds: Collection<Long>) {
+        documentIds.forEach { appLockSessionManager.markDocumentUnlocked(it) }
+    }
+
+    suspend fun remainingLockoutSeconds(): Long = appLockSessionManager.remainingLockoutSeconds()
+
+    suspend fun onBiometricUnlockVerified(): Boolean = appLockSessionManager.onBiometricUnlockVerified()
 
     fun refreshSavedSignatures() {
         viewModelScope.launch {
@@ -300,6 +317,7 @@ class ToolsViewModel @Inject constructor(
             is AppPinVerifyResult.Success -> PinVerifyOutcome.Success
             is AppPinVerifyResult.Incorrect -> PinVerifyOutcome.Incorrect(result.failedAttempts)
             is AppPinVerifyResult.LockedOut -> PinVerifyOutcome.LockedOut(result.remainingSeconds)
+            is AppPinVerifyResult.KeystoreCorrupted -> PinVerifyOutcome.KeystoreCorrupted
         }
     }
 
@@ -439,9 +457,13 @@ class ToolsViewModel @Inject constructor(
             val settings = settingsRepository.settingsFlow.first()
             when (val res = toolsRepository.unlockEncryptedPdfUri(pdfUri, password, settings.defaultOcrLanguage)) {
                 is UnlockPdfOutcome.Success -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_UNLOCKED))
-                    res.exportedFile?.let { _events.emit(ToolsEvent.ExportReady(it)) }
-                    _events.emit(ToolsEvent.OpenDocument(res.documentId))
+                    // V7-HIGH-11b: Keep ExportReady snackbar visible instead of immediately navigating away
+                    if (res.exportedFile != null) {
+                        _events.emit(ToolsEvent.ExportReady(res.exportedFile))
+                    } else {
+                        _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_UNLOCKED))
+                        _events.emit(ToolsEvent.OpenDocument(res.documentId))
+                    }
                 }
                 is UnlockPdfOutcome.WrongPassword -> {
                     _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_WRONG_PASSWORD))
@@ -760,9 +782,11 @@ class ToolsViewModel @Inject constructor(
                     pdfQuality = settings.defaultPdfQuality
                 )
                 if (res != null) {
+                    // V7-HIGH-11b: Preserve ExportReady snackbar with Share action instead of discarding via immediate navigation
                     _events.emit(ToolsEvent.ExportReady(res))
+                } else {
+                    _events.emit(ToolsEvent.OpenDocument(docId))
                 }
-                _events.emit(ToolsEvent.OpenDocument(docId))
             } else {
                 _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
