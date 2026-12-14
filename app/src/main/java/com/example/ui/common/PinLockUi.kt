@@ -22,15 +22,20 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +60,19 @@ import com.example.data.security.PinLockManager
 import com.example.ui.theme.ScanKaroTheme
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PinSetupDialog(
+    initialPinLength: Int = PinLockManager.DEFAULT_PIN_LENGTH,
     onDismiss: () -> Unit,
     onPinCreated: (String) -> Unit
 ) {
+    val startLength = if (initialPinLength in PinLockManager.ALLOWED_PIN_LENGTHS) {
+        initialPinLength
+    } else {
+        PinLockManager.DEFAULT_PIN_LENGTH
+    }
+    var selectedLength by remember { mutableIntStateOf(startLength) }
     var firstPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var isConfirmStep by remember { mutableStateOf(false) }
@@ -88,22 +101,88 @@ fun PinSetupDialog(
                 subtitle = stringResource(
                     if (isConfirmStep) R.string.pin_confirm_subtitle else R.string.pin_create_subtitle
                 ),
+                pinLength = selectedLength,
                 enteredCount = activePin.length,
                 errorText = if (mismatchError) stringResource(R.string.pin_mismatch_error) else null,
                 inputEnabled = true,
                 isVerifying = false,
+                headerContent = if (!isConfirmStep) {
+                    {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pin_length_selector")
+                            ) {
+                                SegmentedButton(
+                                    selected = selectedLength == PinLockManager.PIN_LENGTH_6,
+                                    onClick = {
+                                        if (selectedLength != PinLockManager.PIN_LENGTH_6) {
+                                            selectedLength = PinLockManager.PIN_LENGTH_6
+                                            firstPin = ""
+                                            confirmPin = ""
+                                            mismatchError = false
+                                        }
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    modifier = Modifier.testTag("pin_length_option_6")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.pin_length_6_recommended),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                                SegmentedButton(
+                                    selected = selectedLength == PinLockManager.PIN_LENGTH_4,
+                                    onClick = {
+                                        if (selectedLength != PinLockManager.PIN_LENGTH_4) {
+                                            selectedLength = PinLockManager.PIN_LENGTH_4
+                                            firstPin = ""
+                                            confirmPin = ""
+                                            mismatchError = false
+                                        }
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    modifier = Modifier.testTag("pin_length_option_4")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.pin_length_4),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (selectedLength == PinLockManager.PIN_LENGTH_4) {
+                                Text(
+                                    text = stringResource(R.string.pin_length_4_warning),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("pin_length_4_warning")
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onDigit = { digit ->
                     mismatchError = false
                     if (!isConfirmStep) {
-                        val next = (firstPin + digit).take(PinLockManager.PIN_LENGTH)
+                        val next = (firstPin + digit).take(selectedLength)
                         firstPin = next
-                        if (next.length == PinLockManager.PIN_LENGTH) {
+                        if (next.length == selectedLength) {
                             isConfirmStep = true
                         }
                     } else {
-                        val next = (confirmPin + digit).take(PinLockManager.PIN_LENGTH)
+                        val next = (confirmPin + digit).take(selectedLength)
                         confirmPin = next
-                        if (next.length == PinLockManager.PIN_LENGTH) {
+                        if (next.length == selectedLength) {
                             if (next == firstPin) {
                                 onPinCreated(next)
                             } else {
@@ -132,6 +211,7 @@ fun PinSetupDialog(
 fun PinEntryDialog(
     title: String,
     subtitle: String,
+    expectedPinLength: Int = PinLockManager.PIN_LENGTH_4,
     allowDismiss: Boolean = true,
     errorMessage: String? = null,
     lockoutRemainingSeconds: Long = 0L,
@@ -141,7 +221,12 @@ fun PinEntryDialog(
     onDismiss: () -> Unit = {},
     onSubmitPin: (String) -> Unit
 ) {
-    var enteredPin by remember { mutableStateOf("") }
+    val pinLength = if (expectedPinLength in PinLockManager.ALLOWED_PIN_LENGTHS) {
+        expectedPinLength
+    } else {
+        PinLockManager.PIN_LENGTH_4
+    }
+    var enteredPin by remember(pinLength) { mutableStateOf("") }
     var liveLockoutSeconds by remember(lockoutRemainingSeconds) {
         mutableLongStateOf(lockoutRemainingSeconds.coerceAtLeast(0L))
     }
@@ -181,14 +266,15 @@ fun PinEntryDialog(
                 PinPadContent(
                     title = title,
                     subtitle = subtitle,
+                    pinLength = pinLength,
                     enteredCount = enteredPin.length,
                     errorText = effectiveErrorText,
                     inputEnabled = inputEnabled,
                     isVerifying = isVerifying,
                     onDigit = { digit ->
                         if (!inputEnabled) return@PinPadContent
-                        val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
-                        if (next.length == PinLockManager.PIN_LENGTH) {
+                        val next = (enteredPin + digit).take(pinLength)
+                        if (next.length == pinLength) {
                             enteredPin = ""
                             onSubmitPin(next)
                         } else {
@@ -222,14 +308,15 @@ fun PinEntryDialog(
                 PinPadContent(
                     title = title,
                     subtitle = subtitle,
+                    pinLength = pinLength,
                     enteredCount = enteredPin.length,
                     errorText = effectiveErrorText,
                     inputEnabled = inputEnabled,
                     isVerifying = isVerifying,
                     onDigit = { digit ->
                         if (!inputEnabled) return@PinPadContent
-                        val next = (enteredPin + digit).take(PinLockManager.PIN_LENGTH)
-                        if (next.length == PinLockManager.PIN_LENGTH) {
+                        val next = (enteredPin + digit).take(pinLength)
+                        if (next.length == pinLength) {
                             enteredPin = ""
                             onSubmitPin(next)
                         } else {
@@ -252,10 +339,12 @@ fun PinEntryDialog(
 private fun PinPadContent(
     title: String,
     subtitle: String,
+    pinLength: Int = PinLockManager.PIN_LENGTH_4,
     enteredCount: Int,
     errorText: String?,
     inputEnabled: Boolean,
     isVerifying: Boolean,
+    headerContent: (@Composable () -> Unit)? = null,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onCancel: (() -> Unit)?,
@@ -265,7 +354,7 @@ private fun PinPadContent(
     val dotsDescription = stringResource(
         R.string.cd_pin_dots_progress,
         enteredCount,
-        PinLockManager.PIN_LENGTH
+        pinLength
     )
     Column(
         modifier = Modifier
@@ -310,20 +399,22 @@ private fun PinPadContent(
             textAlign = TextAlign.Center
         )
 
-        // 4 PIN Dots with TalkBack progress semantics
+        headerContent?.invoke()
+
+        // PIN Dots with TalkBack progress semantics (4 or 6 digits)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (pinLength >= 6) 12.dp else 16.dp),
             modifier = Modifier
                 .padding(vertical = 8.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = dotsDescription
                 }
         ) {
-            repeat(PinLockManager.PIN_LENGTH) { idx ->
+            repeat(pinLength) { idx ->
                 val filled = idx < enteredCount
                 Box(
                     modifier = Modifier
-                        .size(16.dp)
+                        .size(if (pinLength >= 6) 14.dp else 16.dp)
                         .clip(CircleShape)
                         .background(if (filled) MaterialTheme.colorScheme.primary else ext.surfacePill)
                         .border(

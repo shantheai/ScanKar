@@ -19,6 +19,7 @@ import com.example.data.security.AppLockSessionManager
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
 import com.example.ocr.StructureEngine
+import com.example.scanner.BarcodeScanResult
 import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.DocumentEdgeDetector
 import com.example.scanner.DocumentScannerManager
@@ -93,6 +94,7 @@ sealed interface ScanStudioEvent {
 enum class ScanStudioMessageKey {
     CAPTURE_FAILED,
     NO_BARCODE_FOUND,
+    BARCODE_SCAN_FAILED,
     ID_FRONT_CAPTURED,
     SAVE_FAILED,
     PDF_IMPORTED,
@@ -665,16 +667,22 @@ class ScanStudioViewModel @Inject constructor(
         viewModelScope.launch {
             _isProcessing.value = true
             try {
-                val detections = barcodeScannerEngine.scanImageFile(file)
-                if (detections.isEmpty()) {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.NO_BARCODE_FOUND))
-                } else {
-                    _barcodeResults.value = detections
+                when (val result = barcodeScannerEngine.scanImageFile(file)) {
+                    is BarcodeScanResult.Success -> {
+                        if (result.detections.isEmpty()) {
+                            _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.NO_BARCODE_FOUND))
+                        } else {
+                            _barcodeResults.value = result.detections
+                        }
+                    }
+                    is BarcodeScanResult.Error -> {
+                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.CAPTURE_FAILED))
+                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
             } finally {
                 runCatching { file.delete() }
                 _isProcessing.value = false
@@ -847,11 +855,7 @@ class ScanStudioViewModel @Inject constructor(
                             searchablePdf = settings.defaultSearchablePdf,
                             pdfQuality = settings.defaultPdfQuality
                         )
-                        if (exportRes != null) {
-                            _events.emit(ScanStudioEvent.ExportReady(exportRes, docId))
-                        } else {
-                            _events.emit(ScanStudioEvent.OpenDocument(docId))
-                        }
+                        _events.emit(resolveDirectExportEvent(exportRes, docId))
                     }
                     ScanStudioMode.EXTRACT_TEXT -> {
                         // Run OCR directly on pages and persist in Room without writing an orphan .txt export
@@ -1000,10 +1004,17 @@ class ScanStudioViewModel @Inject constructor(
             try {
                 val targetAppendId = _appendToDocumentId.value
                 if (targetAppendId != null) {
-                    val added = documentRepository.appendPagesToDocument(
-                        documentId = targetAppendId,
-                        pageUris = payload.pageUris
-                    )
+                    val added = when {
+                        payload.pageUris.isNotEmpty() -> documentRepository.appendPagesToDocument(
+                            documentId = targetAppendId,
+                            pageUris = payload.pageUris
+                        )
+                        payload.pdfUri != null -> toolsRepository.appendPdfUriToDocument(
+                            documentId = targetAppendId,
+                            pdfUri = payload.pdfUri
+                        )
+                        else -> 0
+                    }
                     if (added > 0) {
                         _events.emit(ScanStudioEvent.OpenDocument(targetAppendId))
                     } else {
@@ -1012,11 +1023,19 @@ class ScanStudioViewModel @Inject constructor(
                     return@launch
                 }
                 val settings = settingsRepository.settingsFlow.first()
-                val docId = documentRepository.importScanResult(
-                    pageUris = payload.pageUris,
-                    pdfUri = payload.pdfUri,
-                    defaultOcrLanguage = settings.defaultOcrLanguage
-                )
+                // ENG-07: Accept PDF-only scanner payloads via the existing PDF import path
+                val docId = if (payload.pageUris.isEmpty() && payload.pdfUri != null) {
+                    toolsRepository.importPdfDocument(
+                        pdfUri = payload.pdfUri,
+                        defaultOcrLanguage = settings.defaultOcrLanguage
+                    )
+                } else {
+                    documentRepository.importScanResult(
+                        pageUris = payload.pageUris,
+                        pdfUri = payload.pdfUri,
+                        defaultOcrLanguage = settings.defaultOcrLanguage
+                    )
+                }
                 if (docId != null) {
                     _events.emit(ScanStudioEvent.OpenDocument(docId))
                 } else {
@@ -1037,12 +1056,24 @@ class ScanStudioViewModel @Inject constructor(
         clearSession()
     }
 
-    private companion object {
+    internal companion object {
         const val KEY_REVIEW_PAGES = "scan_review_pages_json"
         const val KEY_STAGE = "scan_studio_stage"
         const val KEY_DOC_TITLE = "scan_studio_doc_title"
         const val KEY_PREFERRED_INDEX = "scan_studio_pref_index"
         const val KEY_ID_FRONT_PATH = "scan_studio_id_front_path"
         const val KEY_APPEND_DOC_ID = "scan_studio_append_doc_id"
+
+        /**
+         * NEW-01: Never report false success by navigating to OpenDocument when a direct export
+         * (Word/Excel/PDF/etc.) returns null; always emit SAVE_FAILED.
+         */
+        fun resolveDirectExportEvent(exportRes: ExportFileResult?, documentId: Long): ScanStudioEvent {
+            return if (exportRes != null) {
+                ScanStudioEvent.ExportReady(exportRes, documentId)
+            } else {
+                ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED)
+            }
+        }
     }
 }

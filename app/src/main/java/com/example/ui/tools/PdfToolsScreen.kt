@@ -145,6 +145,7 @@ fun PdfToolsScreen(
     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val allDocuments by toolsViewModel.allDocuments.collectAsStateWithLifecycle()
     val isBusy by toolsViewModel.isBusy.collectAsStateWithLifecycle()
+    val operationProgress by toolsViewModel.operationProgress.collectAsStateWithLifecycle()
     val estimatedDocBytes by toolsViewModel.estimatedDocBytes.collectAsStateWithLifecycle()
     val devicePdfs by toolsViewModel.devicePdfs.collectAsStateWithLifecycle()
     val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
@@ -369,6 +370,8 @@ fun PdfToolsScreen(
                         ToolMessageKey.PAGES_REMOVED -> context.getString(R.string.tool_pages_removed_msg)
                         ToolMessageKey.PAGES_ROTATED -> context.getString(R.string.tool_pages_rotated_msg)
                         ToolMessageKey.PAGE_NUMBERS_ADDED -> context.getString(R.string.tool_page_numbers_msg)
+                        ToolMessageKey.PAGE_NUMBERS_ALREADY_APPLIED -> context.getString(R.string.tool_page_numbers_already_applied)
+                        ToolMessageKey.PAGE_NUMBERS_PARTIAL_FAILED -> context.getString(R.string.tool_page_numbers_partial_failed, event.detail)
                         ToolMessageKey.GRAYSCALE_APPLIED -> context.getString(R.string.tool_grayscale_applied_msg)
                         ToolMessageKey.EDIT_SAVED -> context.getString(R.string.tool_edit_saved_msg)
                         ToolMessageKey.WATERMARK_APPLIED -> context.getString(R.string.tool_watermark_applied_msg)
@@ -380,6 +383,7 @@ fun PdfToolsScreen(
                         ToolMessageKey.SIGNATURE_SAVED -> context.getString(R.string.editor_signature_saved_msg)
                         ToolMessageKey.GALLERY_IMPORT_DISABLED -> context.getString(R.string.gallery_import_disabled_msg)
                         ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
+                        ToolMessageKey.OPERATION_CANCELLED -> context.getString(R.string.tool_operation_cancelled)
                         else -> context.getString(R.string.tool_operation_failed)
                     }
                     scope.launch {
@@ -501,18 +505,11 @@ fun PdfToolsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isBusy) {
-                val workingCd = stringResource(R.string.a11y_working)
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics {
-                            contentDescription = workingCd
-                            liveRegion = LiveRegionMode.Polite
-                        },
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            com.example.ui.common.ToolOperationProgressBanner(
+                progress = operationProgress,
+                isBusy = isBusy,
+                onCancel = toolsViewModel::cancelActiveOperation
+            )
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -880,6 +877,7 @@ fun PdfToolsScreen(
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
+            expectedPinLength = homeState.settings.pinLength,
             errorMessage = pinDialogError,
             lockoutRemainingSeconds = pinLockoutSeconds,
             isVerifying = isVerifyingPin,

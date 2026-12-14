@@ -60,8 +60,11 @@ object DocumentPrintHelper {
             if (range == PageRange.ALL_PAGES) {
                 return (0 until totalPages).toList()
             }
-            val start = range.start.coerceIn(0, totalPages - 1)
-            val end = range.end.coerceIn(start, totalPages - 1)
+            if (range.start >= totalPages || range.end < 0 || range.end < range.start) {
+                continue
+            }
+            val start = range.start.coerceAtLeast(0)
+            val end = range.end.coerceAtMost(totalPages - 1)
             for (idx in start..end) {
                 selected.add(idx)
             }

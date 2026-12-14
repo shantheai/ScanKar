@@ -81,6 +81,7 @@ import com.example.data.model.OcrLanguage
 import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BackupDuplicatePolicy
 import com.example.data.security.BiometricHelper
 import com.example.data.security.EncryptedBackupManager
 import com.example.scanner.ShareIntentHelper
@@ -191,9 +192,17 @@ fun MoreSettingsScreen(
                     }
                 }
                 is SettingsEvent.BackupRestored -> scope.launch {
-                    snackbarHostState.showSnackbar(
+                    val msg = if (event.skippedCount > 0 || event.replacedCount > 0) {
+                        context.getString(
+                            R.string.backup_restored_with_skips_msg,
+                            event.documentCount,
+                            event.replacedCount,
+                            event.skippedCount
+                        )
+                    } else {
                         context.getString(R.string.backup_restored_msg, event.documentCount, event.folderCount)
-                    )
+                    }
+                    snackbarHostState.showSnackbar(msg)
                 }
                 SettingsEvent.BackupWrongPassword -> scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.backup_wrong_password_msg))
@@ -846,6 +855,57 @@ fun MoreSettingsScreen(
         )
     }
 
+    // BKUP-02: Let user choose Skip, Replace, or Keep Both when repeat restore detects duplicates.
+    uiState.pendingBackupRestore?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPendingBackupRestore,
+            title = { Text(stringResource(R.string.backup_conflict_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(
+                            R.string.backup_conflict_message,
+                            pending.summary.duplicateCount,
+                            pending.summary.totalDocuments
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.textMuted
+                    )
+                    Button(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.SKIP) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_skip_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_skip))
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.REPLACE) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_replace_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_replace))
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.KEEP_BOTH) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_keep_both_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_keep_both))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPendingBackupRestore) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     pendingSecurityAction?.let { action ->
         LaunchedEffect(action) {
             securityLockoutSeconds = viewModel.remainingLockoutSeconds()
@@ -927,6 +987,7 @@ fun MoreSettingsScreen(
         PinEntryDialog(
             title = stringResource(R.string.security_verify_pin_title),
             subtitle = stringResource(R.string.security_verify_pin_subtitle),
+            expectedPinLength = uiState.settings.pinLength,
             allowDismiss = true,
             errorMessage = securityPinError,
             lockoutRemainingSeconds = securityLockoutSeconds,

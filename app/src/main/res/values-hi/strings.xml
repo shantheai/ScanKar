@@ -4,8 +4,6 @@
 
     <!-- Navigation -->
     <string name="nav_home">होम</string>
-    <string name="nav_library">लाइब्रेरी</string>
-    <string name="nav_settings">सेटिंग्स</string>
 
     <!-- Common Actions & Content Descriptions -->
     <string name="action_cancel">रद्द करें</string>
@@ -22,7 +20,6 @@
     <string name="action_undo">पूर्ववत करें</string>
     <string name="action_redo">पुनः करें</string>
     <string name="action_import_photos">फ़ोटो चुनें</string>
-    <string name="action_update_play_services">Play Services अपडेट करें</string>
     <string name="cd_navigate_back">वापस जाएं</string>
     <string name="cd_more_options">अधिक विकल्प</string>
     <string name="cd_toggle_theme">लाइट या डार्क थीम बदलें</string>
@@ -43,35 +40,19 @@
     <string name="onboarding_body_3">न कोई खाता, न क्लाउड अपलोड, न अतिरिक्त स्टोरेज अनुमति। हर स्कैन केवल आपके फ़ोन में रहता है।</string>
 
     <!-- Home (S1) -->
-    <string name="home_greeting">नमस्ते</string>
-    <string name="home_tagline">ऑफ़लाइन स्कैनर • टेबल • खोजने योग्य PDF</string>
-    <string name="home_search_hint">दस्तावेज़, पाठ या टेबल खोजें</string>
-    <string name="home_cta_scan_title">दस्तावेज़ स्कैन करें</string>
-    <string name="home_cta_scan_subtitle">ऑटो-क्रॉप • हिंदी व अंग्रेज़ी OCR • बिना वॉटरमार्क</string>
-    <string name="home_chip_id_card">आईडी कार्ड</string>
-    <string name="home_chip_qr">QR कोड</string>
-    <string name="home_chip_import">फ़ोटो</string>
-    <string name="home_recent_title">हाल के स्कैन</string>
-    <string name="home_search_results_title">खोज परिणाम</string>
-    <string name="home_see_all">सभी देखें</string>
     <string name="home_empty_title">अभी कोई दस्तावेज़ नहीं है</string>
     <string name="home_empty_subtitle">अपना पहला पृष्ठ स्कैन करने के लिए कैमरा बटन या ऊपर दिए कार्ड पर टैप करें।</string>
-    <string name="home_empty_search_title">कोई मिलता दस्तावेज़ नहीं मिला</string>
-    <string name="home_empty_search_subtitle">शीर्षक, टैग, टेबल या निकाले गए पाठ का कोई अन्य शब्द आज़माएं।</string>
-    <string name="home_folder_all">सभी</string>
     <string name="home_folder_unfiled">बिना फ़ोल्डर</string>
     <string name="home_folder_new">नया फ़ोल्डर</string>
     <string name="home_folder_preset_ids">पहचान पत्र</string>
     <string name="home_folder_preset_bills">बिल</string>
     <string name="home_folder_preset_notes">नोट्स</string>
     <string name="home_folder_preset_receipts">रसीदें</string>
-    <string name="home_selected_count">%1$d चयनित</string>
     <string name="home_scan_saved">स्कैन सहेजा गया</string>
     <string name="home_scan_failed">स्कैन सहेजा नहीं जा सका</string>
     <string name="home_deleted_message">दस्तावेज़ हटाए गए</string>
     <string name="home_moved_message">फ़ोल्डर में ले जाया गया</string>
     <string name="home_folder_created">फ़ोल्डर \"%1$s\" बनाया गया</string>
-    <string name="doc_page_count">%1$d पृष्ठ</string>
 
     <!-- Document Type Badges -->
     <string name="doc_type_table">टेबल</string>
@@ -80,17 +61,6 @@
     <string name="doc_type_document">स्कैन</string>
 
     <!-- Library (S6) -->
-    <string name="library_filter_all">सभी</string>
-    <string name="library_filter_tables">टेबल</string>
-    <string name="library_filter_text">पाठ</string>
-    <string name="library_filter_starred">स्टार</string>
-    <string name="library_filter_week">इस सप्ताह</string>
-    <string name="library_sort_cd">क्रमबद्ध करें</string>
-    <string name="library_sort_recent">नवीनतम</string>
-    <string name="library_sort_name">नाम (A–Z)</string>
-    <string name="library_sort_pages">अधिक पृष्ठ</string>
-    <string name="library_empty_title">इस श्रेणी में कोई फ़ाइल नहीं</string>
-    <string name="library_empty_subtitle">कोई अन्य फ़िल्टर चुनें या नया दस्तावेज़ स्कैन करें।</string>
     <string name="library_deleted_undo_msg">\"%1$s\" हटाया गया</string>
 
     <!-- Quick Actions, ID Card & QR -->
@@ -123,7 +93,6 @@
     <string name="viewer_reorder">क्रम बदलें</string>
     <string name="viewer_delete_page">पृष्ठ हटाएं</string>
     <string name="viewer_add_pages">फ़ोटो से पृष्ठ जोड़ें</string>
-    <string name="viewer_export_pdf">PDF सहेजें</string>
     <string name="viewer_ocr_copy">कॉपी करें</string>
     <string name="viewer_ocr_done">पाठ निकाला और खोज योग्य बनाया गया</string>
     <string name="viewer_ocr_no_text">इस पृष्ठ पर पढ़ने योग्य पाठ नहीं मिला</string>
@@ -208,58 +177,12 @@
     <string name="dialog_tags_empty">अभी कोई टैग नहीं जोड़ा गया है।</string>
 
     <!-- Scanner Fallback -->
-    <string name="scanner_fallback_dialog_title">गैलरी से फ़ोटो चुनें</string>
     <string name="scanner_fallback_dialog_message">कैमरा स्कैनर अभी पूरा नहीं हो सका। आप सीधे अपनी गैलरी से दस्तावेज़ फ़ोटो आयात कर सकते हैं।</string>
-    <string name="scanner_low_ram_message">इस डिवाइस में लाइव स्कैनर के लिए मेमोरी कम है। आप गैलरी से सीधे फ़ोटो चुन सकते हैं।</string>
-    <string name="scanner_play_services_title">Google Play Services आवश्यक</string>
-    <string name="scanner_play_services_unavailable">लाइव कैमरा स्कैनर के लिए Google Play Services अपडेट करें या गैलरी से फ़ोटो चुनें।</string>
 
     <!-- Settings (S7) & Organization Mode (S9) -->
-    <string name="settings_title">सेटिंग्स</string>
-    <string name="settings_section_appearance">रूप-रंग</string>
-    <string name="settings_theme_system">सिस्टम</string>
-    <string name="settings_theme_light">लाइट</string>
-    <string name="settings_theme_dark">डार्क</string>
-    <string name="settings_section_language">भाषा</string>
-    <string name="settings_lang_system">सिस्टम</string>
     <string name="settings_lang_english">English</string>
     <string name="settings_lang_hindi">हिंदी</string>
-    <string name="settings_section_scanning">स्कैनिंग</string>
-    <string name="settings_page_limit_label">प्रति स्कैन पृष्ठ सीमा: %1$d</string>
-    <string name="settings_gallery_import_title">गैलरी आयात की अनुमति दें</string>
-    <string name="settings_gallery_import_subtitle">अपने फ़ोन से मौजूदा दस्तावेज़ फ़ोटो चुनें</string>
-    <string name="settings_cleanup_mode_label">डिफ़ॉल्ट स्कैन सुधार</string>
-    <string name="settings_cleanup_full">पूर्ण सुधार</string>
-    <string name="settings_cleanup_base">सामान्य फ़िल्टर</string>
-    <string name="settings_section_ocr">पाठ पहचान (OCR)</string>
-    <string name="settings_default_ocr_subtitle">नए स्कैन से पाठ निकालने की डिफ़ॉल्ट भाषा</string>
-    <string name="settings_section_storage">स्थानीय संग्रहण</string>
-    <string name="settings_storage_docs_label">सहेजे गए दस्तावेज़ (%1$d)</string>
-    <string name="settings_storage_cache_label">अस्थायी कैश</string>
-    <string name="settings_clear_cache_cta">कैश साफ़ करें</string>
-    <string name="settings_clear_history_cta">इतिहास मिटाएं</string>
-    <string name="settings_cache_cleared">%1$s अस्थायी कैश साफ़ किया गया</string>
-    <string name="settings_history_cleared">%1$d दस्तावेज़ हटाए गए, %2$s स्थान खाली हुआ</string>
     <string name="settings_clear_history_confirm_title">सारा स्कैन इतिहास मिटाएं?</string>
-    <string name="settings_clear_history_confirm_body">इससे सभी %1$d दस्तावेज़ (%2$s) और उनकी स्थानीय फ़ाइलें स्थायी रूप से हट जाएंगी।</string>
-    <string name="org_activate_row_title">संगठन मोड सक्रिय करें</string>
-    <string name="org_activate_row_sub">Excel-प्राथमिकता व फ़ीडर शीट टेम्पलेट हेतु एक्सेस कोड दर्ज करें</string>
-    <string name="org_sheet_title">संगठन एक्सेस</string>
-    <string name="org_sheet_subtitle">अपना डिवाइस-आधारित संगठन एक्सेस कोड दर्ज करें। कोड की जांच ऑफ़लाइन होती है और इसे कभी लॉग नहीं किया जाता।</string>
-    <string name="org_device_fingerprint">डिवाइस आईडी: %1$s</string>
-    <string name="org_code_label">एक्सेस कोड</string>
-    <string name="org_code_placeholder">संगठन कोड दर्ज करें</string>
-    <string name="org_code_invalid">यह एक्सेस कोड इस डिवाइस के लिए मान्य नहीं है।</string>
-    <string name="org_activate_cta">सक्रिय करें</string>
-    <string name="org_mode_active_title">संगठन मोड सक्रिय है</string>
-    <string name="org_mode_active_desc">इस डिवाइस पर Excel-प्रथम निर्यात और फ़ीडर शीट टेबल टेम्पलेट सक्रिय हैं।</string>
-    <string name="org_support_contact">सहायता: %1$s</string>
-    <string name="org_deactivate_cta">संगठन मोड बंद करें</string>
-    <string name="org_activated_toast">संगठन मोड सक्रिय: %1$s</string>
-    <string name="org_deactivated_toast">सामान्य ScanKaro सेटिंग्स बहाल की गईं</string>
-    <string name="settings_section_about">ScanKaro के बारे में</string>
-    <string name="settings_about_version">ScanKaro v%1$s</string>
-    <string name="settings_privacy_notice" formatted="false">100% ऑफ़लाइन प्रोसेसिंग। आपके दस्तावेज़, टेबल, OCR पाठ और बारकोड कभी आपके डिवाइस से बाहर नहीं जाते।</string>
 
     <!-- v0.0.3 4-Tab Navigation & Home/Files -->
     <string name="nav_files">फ़ाइलें</string>
@@ -280,7 +203,6 @@
     <string name="cd_offline_badge">ऑफ़लाइन निजी स्टोरेज</string>
     <string name="cd_sort_documents">दस्तावेज़ क्रमबद्ध करें</string>
     <string name="cd_toggle_view_mode">ग्रिड या सूची दृश्य बदलें</string>
-    <string name="cd_multiselect_toggle">बहु-चयन चालू या बंद करें</string>
     <string name="cd_pin_active">पिन लॉक सक्रिय</string>
     <string name="cd_backspace">बैकस्पेस</string>
 
@@ -468,9 +390,6 @@
     <string name="device_files_search_hint">डिवाइस PDF खोजें…</string>
     <string name="device_files_scanning">PDF फ़ाइलों के लिए स्टोरेज स्कैन हो रहा है…</string>
     <string name="device_files_empty">डाउनलोड या दस्तावेज़ फ़ोल्डर में कोई PDF नहीं मिली।</string>
-    <string name="file_access_prompt_title">डिवाइस PDF ब्राउज़ करें</string>
-    <string name="file_access_prompt_desc" formatted="false">डाउनलोड और दस्तावेज़ फ़ोल्डर की PDF फ़ाइलें देखें या किसी भी PDF को आयात करने के लिए सिस्टम फ़ाइल पिकर खोलें — 100% ऑफ़लाइन।</string>
-    <string name="file_access_grant_cta">फ़ाइल सेटिंग्स खोलें</string>
     <string name="file_access_system_picker_cta">सिस्टम पिकर से चुनें</string>
     <string name="settings_file_access_row">स्थानीय फ़ाइल एक्सेस</string>
     <string name="file_access_status_granted">अनुमति प्राप्त</string>
@@ -545,7 +464,6 @@
     <string name="scan_hide_grid">ग्रिड छिपाएं</string>
     <string name="scan_use_auto_crop">स्मार्ट ऑटो-क्रॉप स्कैनर</string>
     <string name="scan_discard_last_page">अंतिम कैप्चर पेज हटाएं</string>
-    <string name="scan_batch_done">पूर्ण (%1$d)</string>
     <string name="scan_import_images_short">फ़ोटो</string>
     <string name="scan_import_files_short">फ़ाइलें</string>
     <string name="scan_capture_failed">फ़ोटो कैप्चर नहीं हो सकी। कृपया फिर प्रयास करें।</string>
@@ -778,6 +696,27 @@
     <string name="tool_extracted_suffix">(निकाला गया)</string>
     <string name="studio_cleanup_full_badge">पूर्ण क्लीनअप</string>
     <string name="studio_cleanup_basic_badge">बेसिक क्लीनअप</string>
+
+    <!-- v0.1.0 Re-Audit Fixes -->
+    <string name="action_copy">कॉपी करें</string>
+    <string name="barcode_scan_failed">बारकोड पहचान विफल रही। कृपया कोई अन्य फ़ोटो आज़माएँ।</string>
+    <string name="tool_progress_compressing">PDF संपीड़ित हो रहा है (स्तर %1$d/%2$d · पेज %3$d/%4$d)…</string>
+    <string name="tool_progress_ocr">OCR चल रहा है (पेज %1$d / %2$d)…</string>
+    <string name="tool_page_numbers_already_applied">इस दस्तावेज़ पर पेज नंबर पहले से लगे हैं।</string>
+    <string name="tool_page_numbers_partial_failed">%1$s पर पेज नंबर लगाना विफल रहा। कोई बदलाव सहेजा नहीं गया।</string>
+    <string name="tool_operation_cancelled">प्रक्रिया रद्द की गई।</string>
+    <string name="files_load_more">और लोड करें</string>
+    <string name="pin_length_6_recommended">6 अंक (श्रेष्ठ)</string>
+    <string name="pin_length_4">4 अंक</string>
+    <string name="pin_length_4_warning">4 अंकों का पिन 6 अंकों के पिन की तुलना में कम सुरक्षित होता है।</string>
+    <string name="backup_conflict_title">मौजूदा दस्तावेज़ मिले</string>
+    <string name="backup_conflict_message">इस बैकअप के %2$d में से %1$d दस्तावेज़ आपके डिवाइस पर पहले से मौजूद हैं। ScanKaro डुप्लिकेट के साथ क्या करे?</string>
+    <string name="backup_policy_skip">डुप्लिकेट छोड़ें (अनुशंसित)</string>
+    <string name="backup_policy_replace">मौजूदा दस्तावेज़ बदलें</string>
+    <string name="backup_policy_keep_both">दोनों प्रतियाँ रखें</string>
+    <string name="backup_restored_with_skips_msg">बैकअप पूर्ण: %1$d जोड़े गए, %2$d बदले गए, %3$d छोड़े गए।</string>
+    <string name="settings_org_activation_row">संगठन सक्रियण</string>
+    <string name="settings_org_device_code_copied">डिवाइस कोड कॉपी किया गया।</string>
 </resources>
 
 

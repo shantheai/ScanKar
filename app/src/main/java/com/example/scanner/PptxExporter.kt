@@ -149,8 +149,7 @@ class PptxExporter @Inject constructor(
         }
 
         writeFileEntry(zip, entryName, slide.imageFile)
-        val measured = runCatching { imageProcessor.readImageDimensions(slide.imageFile) }
-            .getOrDefault(0 to 0)
+        val measured = ImageProcessor.readImageDimensions(slide.imageFile)
         val finalW = if (measured.first > 0) measured.first else slide.widthPx
         val finalH = if (measured.second > 0) measured.second else slide.heightPx
         return finalW to finalH

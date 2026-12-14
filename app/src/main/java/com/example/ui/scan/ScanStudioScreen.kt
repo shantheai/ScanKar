@@ -283,6 +283,7 @@ fun ScanStudioScreen(
                     val msg = when (event.key) {
                         ScanStudioMessageKey.CAPTURE_FAILED -> context.getString(R.string.scan_capture_failed)
                         ScanStudioMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
+                        ScanStudioMessageKey.BARCODE_SCAN_FAILED -> context.getString(R.string.barcode_scan_failed)
                         ScanStudioMessageKey.ID_FRONT_CAPTURED -> context.getString(R.string.scan_id_front_saved_next_back)
                         ScanStudioMessageKey.SAVE_FAILED -> context.getString(R.string.home_scan_failed)
                         ScanStudioMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)

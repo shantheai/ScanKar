@@ -17,6 +17,11 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+sealed interface BarcodeScanResult {
+    data class Success(val detections: List<BarcodeDetection>) : BarcodeScanResult
+    data class Error(val cause: Throwable? = null) : BarcodeScanResult
+}
+
 /**
  * 100% offline on-device QR and barcode detector powered by bundled ML Kit Barcode Scanning.
  * Supports explicit resource cleanup on memory pressure while lazily re-opening on next scan.
@@ -39,26 +44,28 @@ class BarcodeScannerEngine @Inject constructor(
         }
     }
 
-    suspend fun scanImageFile(file: File): List<BarcodeDetection> = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext emptyList()
+    suspend fun scanImageFile(file: File): BarcodeScanResult = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() <= 0L) {
+            return@withContext BarcodeScanResult.Error(IllegalArgumentException("Image file missing or empty"))
+        }
         try {
             val image = InputImage.fromFilePath(context, Uri.fromFile(file))
-            scanInputImage(image)
+            BarcodeScanResult.Success(scanInputImage(image))
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            BarcodeScanResult.Error(e)
         }
     }
 
-    suspend fun scanUri(uri: Uri): List<BarcodeDetection> = withContext(Dispatchers.IO) {
+    suspend fun scanUri(uri: Uri): BarcodeScanResult = withContext(Dispatchers.IO) {
         try {
             val image = InputImage.fromFilePath(context, uri)
-            scanInputImage(image)
+            BarcodeScanResult.Success(scanInputImage(image))
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            BarcodeScanResult.Error(e)
         }
     }
 

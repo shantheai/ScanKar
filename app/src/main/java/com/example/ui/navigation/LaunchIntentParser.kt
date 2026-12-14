@@ -14,6 +14,7 @@ sealed class PendingLaunchAction {
     data object ScanIdCard : PendingLaunchAction()
     data object ImportToPdf : PendingLaunchAction()
     data class OpenDocument(val documentId: Long) : PendingLaunchAction()
+    data class OrganizationActivation(val prefillCode: String = "") : PendingLaunchAction()
     data class SharedImages(val uris: List<Uri>) : PendingLaunchAction()
     data class SharedPdf(val uri: Uri) : PendingLaunchAction()
 }
@@ -25,6 +26,8 @@ object LaunchIntentParser {
 
     private const val DEEP_LINK_SCHEME = "scankaro"
     private const val DEEP_LINK_HOST_DOC = "doc"
+    private const val DEEP_LINK_HOST_ORG = "org"
+    private val SAFE_ORG_CODE_REGEX = Regex("^[A-Za-z0-9_\\-:.]{0,96}$")
 
     fun parse(intent: Intent?): PendingLaunchAction? {
         if (intent == null) return null
@@ -70,12 +73,21 @@ object LaunchIntentParser {
         }
     }
 
-    internal fun parseDeepLink(uri: Uri?): PendingLaunchAction.OpenDocument? {
+    internal fun parseDeepLink(uri: Uri?): PendingLaunchAction? {
         if (uri == null) return null
         if (!uri.scheme.equals(DEEP_LINK_SCHEME, ignoreCase = true)) return null
-        if (!uri.host.equals(DEEP_LINK_HOST_DOC, ignoreCase = true)) return null
-        val idSegment = uri.pathSegments.firstOrNull()?.trim().orEmpty()
-        val docId = idSegment.toLongOrNull()?.takeIf { it > 0L } ?: return null
-        return PendingLaunchAction.OpenDocument(docId)
+        return when {
+            uri.host.equals(DEEP_LINK_HOST_DOC, ignoreCase = true) -> {
+                val idSegment = uri.pathSegments.firstOrNull()?.trim().orEmpty()
+                val docId = idSegment.toLongOrNull()?.takeIf { it > 0L } ?: return null
+                PendingLaunchAction.OpenDocument(docId)
+            }
+            uri.host.equals(DEEP_LINK_HOST_ORG, ignoreCase = true) -> {
+                val rawCode = uri.getQueryParameter("code")?.trim().orEmpty()
+                val safeCode = if (SAFE_ORG_CODE_REGEX.matches(rawCode)) rawCode else ""
+                PendingLaunchAction.OrganizationActivation(prefillCode = safeCode)
+            }
+            else -> null
+        }
     }
 }

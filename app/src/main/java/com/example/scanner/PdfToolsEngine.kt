@@ -228,12 +228,32 @@ class PdfToolsEngine @Inject constructor(
                 }
             }
         }
+        // QLY-01: Lossless EXIF rotation for orthogonal JPEG turns (zero pixel re-encode)
+        if (normalized % 90 == 0 && ImageProcessor.isJpegFile(sourceFile)) {
+            return try {
+                if (sourceFile.canonicalPath == targetFile.canonicalPath) {
+                    imageProcessor.rotateImageLosslessExif(targetFile, normalized)
+                } else {
+                    targetFile.parentFile?.mkdirs()
+                    val temp = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+                    sourceFile.copyTo(temp, overwrite = true)
+                    if (imageProcessor.rotateImageLosslessExif(temp, normalized)) {
+                        ImageProcessor.replaceFileAtomically(temp, targetFile)
+                    } else {
+                        temp.delete()
+                        false
+                    }
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
         val src = decodeMutableBitmap(sourceFile) ?: return false
         var rotated: Bitmap? = null
         return try {
             val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
             rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
-            ImageProcessor.writeBitmapAtomically(rotated, targetFile, quality = 92)
+            ImageProcessor.writeBitmapAtomically(rotated, targetFile, quality = 95)
         } catch (_: OutOfMemoryError) {
             false
         } finally {

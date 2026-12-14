@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,16 +57,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,13 +128,31 @@ fun LibraryTabContent(
     onRequestDeleteSelected: () -> Unit,
     onRequestMergeSelected: () -> Unit,
     onExportSelected: () -> Unit,
-    onToggleLockSelected: () -> Unit
+    onToggleLockSelected: () -> Unit,
+    onLoadMore: () -> Unit = {}
 ) {
     val ext = ScanKaroTheme.extendedColors
+    val isGrid = uiState.settings.filesViewMode == FilesViewMode.GRID
+    val gridState = rememberLazyGridState()
     val allVisibleSelected = uiState.documents.isNotEmpty() &&
         uiState.documents.all { it.document.id in uiState.selectedDocumentIds }
     var showFolderMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(gridState, uiState.hasMoreDocuments, uiState.documents.size) {
+        if (!uiState.hasMoreDocuments) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = info.totalItemsCount
+            totalItems > 0 && lastVisible >= totalItems - 6
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                onLoadMore()
+            }
+    }
 
     val headerScopeTitle = when {
         uiState.selectedFolderId != null -> {
@@ -140,7 +166,9 @@ fun LibraryTabContent(
         else -> stringResource(R.string.filter_all)
     }
 
-    LazyColumn(
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(if (isGrid) 2 else 1),
+        state = gridState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
@@ -150,10 +178,11 @@ fun LibraryTabContent(
             top = ScanKaroSpacing.md,
             bottom = 104.dp
         ),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md)
     ) {
         // Top Bar: Offline Shield + Search Pill (or Selection Action Bar)
-        item(key = "files_top_bar") {
+        item(key = "files_top_bar", span = { GridItemSpan(maxLineSpan) }) {
             if (uiState.isSelectionMode) {
                 FilesSelectionBar(
                     selectedCount = uiState.selectedDocumentIds.size,
@@ -202,7 +231,7 @@ fun LibraryTabContent(
         }
 
         // 3 Equal Quick Action Cards (Import Files | Import Images | Create Folder)
-        item(key = "files_action_cards") {
+        item(key = "files_action_cards", span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -241,7 +270,7 @@ fun LibraryTabContent(
         }
 
         // Device PDFs / All Files Access Quick Entry
-        item(key = "files_device_pdfs_banner") {
+        item(key = "files_device_pdfs_banner", span = { GridItemSpan(maxLineSpan) }) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -298,7 +327,7 @@ fun LibraryTabContent(
         }
 
         // Filter Dropdown + Sort / Grid-List / Multi-Select Icons
-        item(key = "files_filter_header") {
+        item(key = "files_filter_header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -314,7 +343,7 @@ fun LibraryTabContent(
                             .testTag("files_folder_dropdown")
                     ) {
                         Text(
-                            text = "$headerScopeTitle (${uiState.documents.size})",
+                            text = "$headerScopeTitle (${uiState.totalDocumentCount.coerceAtLeast(uiState.documents.size)})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground
@@ -468,7 +497,7 @@ fun LibraryTabContent(
 
         // Document List or Grid
         if (uiState.documents.isEmpty()) {
-            item(key = "files_empty") {
+            item(key = "files_empty", span = { GridItemSpan(maxLineSpan) }) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -501,33 +530,24 @@ fun LibraryTabContent(
                     }
                 }
             }
-        } else if (uiState.settings.filesViewMode == FilesViewMode.GRID) {
-            val chunked = uiState.documents.chunked(2)
+        } else if (isGrid) {
+            // UI-03: Stable per-item keys inside LazyVerticalGrid so deletes never re-chunk downstream rows.
             items(
-                items = chunked,
-                key = { row -> "grid_row_${row.first().document.id}" }
-            ) { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowItems.forEach { item ->
-                        val isSelected = item.document.id in uiState.selectedDocumentIds
-                        FileGridCard(
-                            item = item,
-                            isSelected = isSelected,
-                            onClick = {
-                                if (uiState.isSelectionMode) onToggleSelect(item.document.id)
-                                else onOpenDocument(item)
-                            },
-                            onToggleSelect = { onToggleSelect(item.document.id) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (rowItems.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
+                items = uiState.documents,
+                key = { item -> "grid_cell_${item.document.id}" }
+            ) { item ->
+                val isSelected = item.document.id in uiState.selectedDocumentIds
+                FileGridCard(
+                    item = item,
+                    verifiedThumbnailPath = uiState.verifiedThumbnails[item.document.id],
+                    isSelected = isSelected,
+                    onClick = {
+                        if (uiState.isSelectionMode) onToggleSelect(item.document.id)
+                        else onOpenDocument(item)
+                    },
+                    onToggleSelect = { onToggleSelect(item.document.id) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         } else {
             items(
@@ -568,6 +588,7 @@ fun LibraryTabContent(
                 ) {
                     FileListCard(
                         item = item,
+                        verifiedThumbnailPath = uiState.verifiedThumbnails[item.document.id],
                         isSelected = isSelected,
                         onClick = {
                             if (uiState.isSelectionMode) onToggleSelect(item.document.id)
@@ -575,6 +596,24 @@ fun LibraryTabContent(
                         },
                         onToggleSelect = { onToggleSelect(item.document.id) }
                     )
+                }
+            }
+        }
+
+        if (uiState.hasMoreDocuments) {
+            item(key = "files_load_more", span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    OutlinedButton(
+                        onClick = onLoadMore,
+                        modifier = Modifier.testTag("files_load_more_btn")
+                    ) {
+                        Text(text = stringResource(R.string.files_load_more))
+                    }
                 }
             }
         }
@@ -803,6 +842,7 @@ private fun SelectionActionChip(
 @Composable
 private fun FileListCard(
     item: DocumentWithDetails,
+    verifiedThumbnailPath: String?,
     isSelected: Boolean,
     onClick: () -> Unit,
     onToggleSelect: () -> Unit
@@ -851,7 +891,7 @@ private fun FileListCard(
                         modifier = Modifier.size(24.dp)
                     )
                 } else {
-                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    val thumb = verifiedThumbnailPath?.let { File(it) }
                     if (thumb != null) {
                         AsyncImage(
                             model = thumb,
@@ -943,6 +983,7 @@ private fun FileListCard(
 @Composable
 private fun FileGridCard(
     item: DocumentWithDetails,
+    verifiedThumbnailPath: String?,
     isSelected: Boolean,
     onClick: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -986,7 +1027,7 @@ private fun FileGridCard(
                         modifier = Modifier.size(38.dp)
                     )
                 } else {
-                    val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    val thumb = verifiedThumbnailPath?.let { File(it) }
                     if (thumb != null) {
                         AsyncImage(
                             model = thumb,

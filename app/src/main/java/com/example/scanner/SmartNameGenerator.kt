@@ -144,8 +144,22 @@ object SmartNameGenerator {
             .replace(Regex("\\s+"), "_")
             .replace(Regex("_+"), "_")
             .trim('_', '.')
-            .take(64)
-        return cleaned.ifBlank { "ScanKaro_Document" }
+        val truncated = truncateByCodePoints(cleaned, 64).trim('_', '.')
+        return truncated.ifBlank { "ScanKaro_Document" }
+    }
+
+    internal fun truncateByCodePoints(input: String, maxCodePoints: Int): String {
+        if (maxCodePoints <= 0 || input.isEmpty()) return ""
+        val sb = StringBuilder(minOf(input.length, maxCodePoints * 2))
+        var i = 0
+        var count = 0
+        while (i < input.length && count < maxCodePoints) {
+            val cp = input.codePointAt(i)
+            sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+            count++
+        }
+        return sb.toString()
     }
 
     fun sanitizeFileNameWithExtension(rawWithExt: String): String {

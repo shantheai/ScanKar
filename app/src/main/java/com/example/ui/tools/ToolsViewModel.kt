@@ -10,10 +10,13 @@ import com.example.data.model.IdPhotoFormat
 import com.example.data.model.PageNumberPosition
 import com.example.data.model.PageNumberStyle
 import com.example.data.model.ScanKaroToolId
+import com.example.data.repository.DocumentOcrProgress
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
+import com.example.data.repository.PageNumberResult
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.TargetKbExportOutcome
+import com.example.data.repository.TargetKbProgress
 import com.example.data.repository.UnlockPdfOutcome
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
@@ -26,6 +29,8 @@ import com.example.scanner.ImageBatchExportResult
 import com.example.scanner.NormalizedStroke
 import com.example.scanner.PdfInfoSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,7 +44,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+
+/** PERF-01 & ENG-02: Live determinate progress exposed to the Tools busy banner. */
+sealed interface ToolOperationProgress {
+    data class TargetKb(val progress: TargetKbProgress) : ToolOperationProgress
+    data class DocumentOcr(val progress: DocumentOcrProgress) : ToolOperationProgress
+}
 
 sealed interface PinVerifyOutcome {
     data object Success : PinVerifyOutcome
@@ -74,6 +86,8 @@ enum class ToolMessageKey {
     PAGES_REMOVED,
     PAGES_ROTATED,
     PAGE_NUMBERS_ADDED,
+    PAGE_NUMBERS_ALREADY_APPLIED,
+    PAGE_NUMBERS_PARTIAL_FAILED,
     GRAYSCALE_APPLIED,
     EDIT_SAVED,
     EDIT_FAILED,
@@ -86,6 +100,7 @@ enum class ToolMessageKey {
     SIGNATURE_SAVED,
     GALLERY_IMPORT_DISABLED,
     PIN_REQUIRED_FIRST,
+    OPERATION_CANCELLED,
     OPERATION_FAILED
 }
 
@@ -100,9 +115,23 @@ class ToolsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val operationMutex = Mutex()
+    @Volatile
+    private var activeOperationJob: Job? = null
+    private val userCancelledOperation = AtomicBoolean(false)
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _operationProgress = MutableStateFlow<ToolOperationProgress?>(null)
+    val operationProgress: StateFlow<ToolOperationProgress?> = _operationProgress.asStateFlow()
+
+    fun cancelActiveOperation() {
+        val job = activeOperationJob
+        if (job != null && job.isActive) {
+            userCancelledOperation.set(true)
+            job.cancel()
+        }
+    }
 
     private val _isScanningDevicePdfs = MutableStateFlow(false)
     val isScanningDevicePdfs: StateFlow<Boolean> = _isScanningDevicePdfs.asStateFlow()
@@ -190,16 +219,28 @@ class ToolsViewModel @Inject constructor(
     }
 
     private inline fun runSerializedBusy(crossinline block: suspend () -> Unit) {
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             operationMutex.withLock {
+                userCancelledOperation.set(false)
                 _isBusy.value = true
+                _operationProgress.value = null
                 try {
                     block()
+                } catch (ce: CancellationException) {
+                    if (userCancelledOperation.getAndSet(false)) {
+                        _events.tryEmit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_CANCELLED))
+                    }
+                    throw ce
                 } finally {
+                    _operationProgress.value = null
                     _isBusy.value = false
+                    if (activeOperationJob === coroutineContext[Job]) {
+                        activeOperationJob = null
+                    }
                 }
             }
         }
+        activeOperationJob = job
     }
 
     fun refreshDevicePdfs() {
@@ -325,7 +366,7 @@ class ToolsViewModel @Inject constructor(
         viewModelScope.launch {
             val creds = pinLockManager.createCredentialsAsync(pin)
             if (creds != null) {
-                settingsRepository.savePinCredentials(creds.hash, creds.salt)
+                settingsRepository.savePinCredentials(creds.hash, creds.salt, pin.length)
                 if (enableAppLock) settingsRepository.setAppLockEnabled(true)
                 onDone(true)
             } else {
@@ -432,7 +473,13 @@ class ToolsViewModel @Inject constructor(
 
     fun compressDocumentToTargetKb(documentId: Long, targetKb: Int) {
         runSerializedBusy {
-            val outcome = toolsRepository.compressDocumentToTargetKb(documentId, targetKb)
+            val outcome = toolsRepository.compressDocumentToTargetKb(
+                documentId = documentId,
+                targetKb = targetKb,
+                onProgress = { progress ->
+                    _operationProgress.value = ToolOperationProgress.TargetKb(progress)
+                }
+            )
             if (outcome != null) {
                 _events.emit(ToolsEvent.TargetKbCompressionDone(outcome))
             } else {
@@ -500,7 +547,10 @@ class ToolsViewModel @Inject constructor(
                 ocrLanguage = settings.defaultOcrLanguage,
                 organizationMode = settings.organizationModeEnabled,
                 searchablePdf = settings.defaultSearchablePdf,
-                pdfQuality = settings.defaultPdfQuality
+                pdfQuality = settings.defaultPdfQuality,
+                onOcrProgress = { progress ->
+                    _operationProgress.value = ToolOperationProgress.DocumentOcr(progress)
+                }
             )
             if (result != null) {
                 _events.emit(ToolsEvent.ExportReady(result))
@@ -522,7 +572,10 @@ class ToolsViewModel @Inject constructor(
                     ocrLanguage = settings.defaultOcrLanguage,
                     organizationMode = settings.organizationModeEnabled,
                     searchablePdf = settings.defaultSearchablePdf,
-                    pdfQuality = settings.defaultPdfQuality
+                    pdfQuality = settings.defaultPdfQuality,
+                    onOcrProgress = { progress ->
+                        _operationProgress.value = ToolOperationProgress.DocumentOcr(progress)
+                    }
                 )
                 if (res != null) lastResult = res
             }
@@ -717,12 +770,26 @@ class ToolsViewModel @Inject constructor(
 
     fun addPageNumbers(documentId: Long, position: PageNumberPosition, style: PageNumberStyle) {
         runSerializedBusy {
-            val ok = toolsRepository.applyPageNumbersToDocument(documentId, position, style)
-            if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ADDED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
-            } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            when (val result = toolsRepository.applyPageNumbersToDocument(documentId, position, style)) {
+                is PageNumberResult.Success -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ADDED))
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                }
+                PageNumberResult.AlreadyNumbered -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ALREADY_APPLIED))
+                }
+                is PageNumberResult.PartialFailure -> {
+                    _events.emit(
+                        ToolsEvent.ShowMessage(
+                            ToolMessageKey.PAGE_NUMBERS_PARTIAL_FAILED,
+                            "${result.stampedCount}/${result.stampedCount + result.failedCount}"
+                        )
+                    )
+                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                }
+                PageNumberResult.Failed -> {
+                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                }
             }
         }
     }
@@ -742,7 +809,13 @@ class ToolsViewModel @Inject constructor(
     fun exportPdfToText(documentId: Long) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val res = toolsRepository.exportPdfToText(documentId, settings.defaultOcrLanguage)
+            val res = toolsRepository.exportPdfToText(
+                documentId = documentId,
+                ocrLanguage = settings.defaultOcrLanguage,
+                onOcrProgress = { progress ->
+                    _operationProgress.value = ToolOperationProgress.DocumentOcr(progress)
+                }
+            )
             if (res != null) {
                 _events.emit(ToolsEvent.ExportReady(res))
             } else {

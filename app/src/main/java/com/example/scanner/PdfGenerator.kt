@@ -113,6 +113,7 @@ class PdfGenerator @Inject constructor(
             color = Color.argb(1, 0, 0, 0)
         }
         val maxPx = options.quality.maxRenderPx
+        val decodeConfig = preferredBitmapConfigForQuality(options.quality)
         var addedPages = 0
 
         try {
@@ -122,7 +123,7 @@ class PdfGenerator @Inject constructor(
                     file = pageInput.imageFile,
                     reqWidth = maxPx,
                     reqHeight = maxPx,
-                    preferredConfig = Bitmap.Config.RGB_565
+                    preferredConfig = decodeConfig
                 ) ?: return false // PDF-02: never silently drop an undecodable page
 
                 try {
@@ -421,6 +422,12 @@ class PdfGenerator @Inject constructor(
                 }
             }
         }
+
+        internal fun preferredBitmapConfigForQuality(quality: PdfQuality): Bitmap.Config =
+            when (quality) {
+                PdfQuality.HIGH -> Bitmap.Config.ARGB_8888
+                PdfQuality.STANDARD -> Bitmap.Config.RGB_565
+            }
 
         fun sanitizeFileName(raw: String): String = SmartNameGenerator.sanitizeFileName(raw)
     }

@@ -17,10 +17,12 @@ import com.example.data.model.LibraryFilter
 import com.example.data.model.LibrarySort
 import com.example.data.repository.AppSettings
 import com.example.data.repository.DocumentRepository
+import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
 import com.example.ocr.StructureEngine
+import com.example.scanner.BarcodeScanResult
 import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.DocumentScannerManager
 import com.example.scanner.ExportFileResult
@@ -28,6 +30,7 @@ import com.example.scanner.PlayServicesStatus
 import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -42,8 +45,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 
 data class HomeUiState(
@@ -54,7 +60,10 @@ data class HomeUiState(
     val sortOrder: LibrarySort = LibrarySort.RECENT,
     val folders: List<FolderEntity> = emptyList(),
     val documents: List<DocumentWithDetails> = emptyList(),
+    val totalDocumentCount: Int = 0,
+    val hasMoreDocuments: Boolean = false,
     val recentDocuments: List<DocumentWithDetails> = emptyList(),
+    val verifiedThumbnails: Map<Long, String?> = emptyMap(),
     val selectedDocumentIds: Set<Long> = emptySet(),
     val isImportingScan: Boolean = false,
     val isScanningBarcode: Boolean = false,
@@ -80,6 +89,7 @@ enum class HomeMessageKey {
     DOCUMENT_RENAMED,
     FOLDER_CREATED,
     NO_BARCODE_FOUND,
+    BARCODE_SCAN_FAILED,
     EXPORT_FAILED
 }
 
@@ -88,6 +98,7 @@ enum class HomeMessageKey {
 class HomeViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
+    private val toolsRepository: DocumentToolsRepository,
     private val settingsRepository: SettingsRepository,
     val scannerManager: DocumentScannerManager,
     private val ocrEngine: OcrEngine,
@@ -106,6 +117,7 @@ class HomeViewModel @Inject constructor(
         savedStateHandle.get<String>(KEY_SORT)?.let { runCatching { LibrarySort.valueOf(it) }.getOrNull() }
             ?: LibrarySort.RECENT
     )
+    private val _libraryPageLimit = MutableStateFlow(PAGE_SIZE)
     private val _selectedIds = MutableStateFlow<Set<Long>>(
         savedStateHandle.get<LongArray>(KEY_SELECTED_IDS)?.toSet() ?: emptySet()
     )
@@ -128,42 +140,140 @@ class HomeViewModel @Inject constructor(
     private val debouncedFilesQuery = _searchQuery.debounce(150L)
     private val debouncedHomeQuery = _homeSearchQuery.debounce(150L)
 
-    // Files tab query (respects folder + filter + sort)
-    private val rawDocumentsFlow = combine(
+    // UX-02: Paginated Library window when browsing; full-table indexed FTS when searching.
+    private val libraryQuerySpecFlow = combine(
         debouncedFilesQuery,
-        _selectedFolderId
-    ) { query, folderId ->
-        query to folderId
-    }.flatMapLatest { (query, folderId) ->
-        documentRepository.observeDocuments(query = query, folderId = folderId)
-    }
-
-    // Home tab search (decoupled from Files tab folder & filter selections)
-    private val homeRecentsFlow = debouncedHomeQuery.flatMapLatest { query ->
-        documentRepository.observeDocuments(query = query, folderId = null)
-    }
-
-    private val filterAndSortFlow = combine(
-        rawDocumentsFlow,
+        _selectedFolderId,
         _activeFilter,
         _sortOrder,
-        _pendingDeleteIds
-    ) { docs, filter, sort, hiddenIds ->
-        val visible = docs.filter { it.document.id !in hiddenIds }
-        val weekCutoff = System.currentTimeMillis() - SEVEN_DAYS_MS
-        val filtered = when (filter) {
-            LibraryFilter.ALL -> visible
-            LibraryFilter.TABLES -> visible.filter { it.document.parsedDocType() == DocumentType.TABLE }
-            LibraryFilter.TEXT -> visible.filter { it.document.parsedDocType() == DocumentType.TEXT }
-            LibraryFilter.STARRED -> visible.filter { it.document.isStarred }
-            LibraryFilter.THIS_WEEK -> visible.filter { it.document.updatedAt >= weekCutoff }
+        _libraryPageLimit
+    ) { query, folderId, filter, sort, limit ->
+        LibraryQuerySpec(query.trim(), folderId, filter, sort, limit)
+    }
+
+    private val libraryWindowFlow = libraryQuerySpecFlow.flatMapLatest { spec ->
+        val docType = when (spec.filter) {
+            LibraryFilter.TABLES -> DocumentType.TABLE.name
+            LibraryFilter.TEXT -> DocumentType.TEXT.name
+            else -> null
         }
-        when (sort) {
-            LibrarySort.RECENT -> filtered.sortedByDescending { it.document.updatedAt }
-            LibrarySort.NAME -> filtered.sortedBy { it.document.title.lowercase() }
-            LibrarySort.PAGES -> filtered.sortedByDescending { it.document.pageCount }
+        val onlyStarred = spec.filter == LibraryFilter.STARRED
+        val minUpdatedAt = if (spec.filter == LibraryFilter.THIS_WEEK) {
+            System.currentTimeMillis() - SEVEN_DAYS_MS
+        } else {
+            0L
+        }
+        val sortKey = when (spec.sort) {
+            LibrarySort.RECENT -> "RECENT"
+            LibrarySort.NAME -> "NAME"
+            LibrarySort.PAGES -> "PAGES"
+        }
+        if (spec.query.isEmpty()) {
+            combine(
+                documentRepository.observeDocumentsWindow(
+                    query = "",
+                    folderId = spec.folderId,
+                    docType = docType,
+                    onlyStarred = onlyStarred,
+                    minUpdatedAt = minUpdatedAt,
+                    sortKey = sortKey,
+                    limit = spec.limit
+                ),
+                documentRepository.observeMatchingDocumentCount(
+                    folderId = spec.folderId,
+                    docType = docType,
+                    onlyStarred = onlyStarred,
+                    minUpdatedAt = minUpdatedAt
+                )
+            ) { windowDocs, totalCount ->
+                RawLibraryWindow(
+                    documents = windowDocs,
+                    totalCount = totalCount,
+                    hasMore = windowDocs.size < totalCount
+                )
+            }
+        } else {
+            documentRepository.observeDocuments(query = spec.query, folderId = spec.folderId).map { docs ->
+                val filtered = when (spec.filter) {
+                    LibraryFilter.ALL -> docs
+                    LibraryFilter.TABLES -> docs.filter { it.document.parsedDocType() == DocumentType.TABLE }
+                    LibraryFilter.TEXT -> docs.filter { it.document.parsedDocType() == DocumentType.TEXT }
+                    LibraryFilter.STARRED -> docs.filter { it.document.isStarred }
+                    LibraryFilter.THIS_WEEK -> docs.filter { it.document.updatedAt >= minUpdatedAt }
+                }
+                val sorted = when (spec.sort) {
+                    LibrarySort.RECENT -> filtered.sortedByDescending { it.document.updatedAt }
+                    LibrarySort.NAME -> filtered.sortedBy { it.document.title.lowercase() }
+                    LibrarySort.PAGES -> filtered.sortedByDescending { it.document.pageCount }
+                }
+                RawLibraryWindow(
+                    documents = sorted,
+                    totalCount = sorted.size,
+                    hasMore = false
+                )
+            }
         }
     }
+
+    private val filteredLibraryWindowFlow = combine(
+        libraryWindowFlow,
+        _pendingDeleteIds
+    ) { window, hiddenIds ->
+        val visible = if (hiddenIds.isEmpty()) {
+            window.documents
+        } else {
+            window.documents.filter { it.document.id !in hiddenIds }
+        }
+        val adjustedTotal = (window.totalCount - hiddenIds.count { id ->
+            window.documents.any { it.document.id == id }
+        }).coerceAtLeast(visible.size)
+        RawLibraryWindow(
+            documents = visible,
+            totalCount = adjustedTotal,
+            hasMore = window.hasMore
+        )
+    }
+
+    // UX-02: Home recents use a LIMIT-bounded Room query when not searching, and indexed FTS when searching.
+    private val homeRecentsFlow = combine(
+        debouncedHomeQuery.flatMapLatest { query ->
+            if (query.isBlank()) {
+                documentRepository.observeRecentDocuments(limit = HOME_RECENT_FETCH_LIMIT)
+            } else {
+                documentRepository.observeDocuments(query = query, folderId = null)
+            }
+        },
+        _pendingDeleteIds
+    ) { docs, hiddenIds ->
+        docs.filter { it.document.id !in hiddenIds }.take(HOME_RECENT_DISPLAY_LIMIT)
+    }
+
+    // UX-02: Probe thumbnail existence strictly off the main thread on Dispatchers.IO.
+    private val documentsAndThumbsFlow = combine(
+        filteredLibraryWindowFlow,
+        homeRecentsFlow
+    ) { libraryWindow, recents ->
+        libraryWindow to recents
+    }.map { (libraryWindow, recents) ->
+        val verifiedThumbs = HashMap<Long, String?>(libraryWindow.documents.size + recents.size)
+        for (item in libraryWindow.documents) {
+            val doc = item.document
+            if (!doc.isLocked) {
+                verifiedThumbs[doc.id] = doc.thumbnailPath?.takeIf { path -> File(path).exists() }
+            }
+        }
+        for (item in recents) {
+            val doc = item.document
+            if (!doc.isLocked && !verifiedThumbs.containsKey(doc.id)) {
+                verifiedThumbs[doc.id] = doc.thumbnailPath?.takeIf { path -> File(path).exists() }
+            }
+        }
+        DocumentsBundle(
+            libraryWindow = libraryWindow,
+            recentDocuments = recents,
+            verifiedThumbnails = verifiedThumbs
+        )
+    }.flowOn(Dispatchers.IO)
 
     private val queryAndFolderFlow = combine(
         _homeSearchQuery,
@@ -194,14 +304,9 @@ class HomeViewModel @Inject constructor(
 
     val uiState: StateFlow<HomeUiState> = combine(
         baseStateFlow,
-        filterAndSortFlow,
-        homeRecentsFlow,
-        _pendingDeleteIds,
+        documentsAndThumbsFlow,
         auxStateFlow
-    ) { base, filteredDocs, homeDocs, hiddenIds, aux ->
-        val recent = homeDocs
-            .filter { it.document.id !in hiddenIds }
-            .take(8)
+    ) { base, bundle, aux ->
         HomeUiState(
             homeSearchQuery = base.homeQuery,
             searchQuery = base.filesQuery,
@@ -209,8 +314,11 @@ class HomeViewModel @Inject constructor(
             activeFilter = base.filter,
             sortOrder = base.sort,
             folders = base.folders,
-            documents = filteredDocs,
-            recentDocuments = recent,
+            documents = bundle.libraryWindow.documents,
+            totalDocumentCount = bundle.libraryWindow.totalCount,
+            hasMoreDocuments = bundle.libraryWindow.hasMore,
+            recentDocuments = bundle.recentDocuments,
+            verifiedThumbnails = bundle.verifiedThumbnails,
             selectedDocumentIds = aux.selectedIds,
             isImportingScan = aux.importing,
             isScanningBarcode = aux.scanningQr,
@@ -246,6 +354,7 @@ class HomeViewModel @Inject constructor(
         if (_searchQuery.value != query) {
             _searchQuery.value = query
             savedStateHandle[KEY_FILES_SEARCH] = query
+            _libraryPageLimit.value = PAGE_SIZE
             clearSelection()
         }
     }
@@ -253,6 +362,7 @@ class HomeViewModel @Inject constructor(
     fun onSelectFolder(folderId: Long?) {
         _selectedFolderId.value = folderId
         savedStateHandle[KEY_FOLDER_ID] = folderId ?: -1L
+        _libraryPageLimit.value = PAGE_SIZE
         clearSelection()
     }
 
@@ -260,6 +370,7 @@ class HomeViewModel @Inject constructor(
         if (_activeFilter.value != filter) {
             _activeFilter.value = filter
             savedStateHandle[KEY_FILTER] = filter.name
+            _libraryPageLimit.value = PAGE_SIZE
             clearSelection()
         }
     }
@@ -267,6 +378,11 @@ class HomeViewModel @Inject constructor(
     fun onSelectSort(sort: LibrarySort) {
         _sortOrder.value = sort
         savedStateHandle[KEY_SORT] = sort.name
+        _libraryPageLimit.value = PAGE_SIZE
+    }
+
+    fun loadMoreDocuments() {
+        _libraryPageLimit.value += PAGE_SIZE
     }
 
     fun toggleLightDarkTheme() {
@@ -397,12 +513,20 @@ class HomeViewModel @Inject constructor(
             _isImportingScan.value = true
             try {
                 val settings = settingsRepository.settingsFlow.first()
-                val docId = documentRepository.importScanResult(
-                    pageUris = payload.pageUris,
-                    pdfUri = payload.pdfUri,
-                    defaultOcrLanguage = settings.defaultOcrLanguage,
-                    targetFolderId = _selectedFolderId.value
-                )
+                val docId = if (payload.pageUris.isEmpty() && payload.pdfUri != null) {
+                    toolsRepository.importPdfDocument(
+                        pdfUri = payload.pdfUri,
+                        defaultOcrLanguage = settings.defaultOcrLanguage,
+                        targetFolderId = _selectedFolderId.value
+                    )
+                } else {
+                    documentRepository.importScanResult(
+                        pageUris = payload.pageUris,
+                        pdfUri = payload.pdfUri,
+                        defaultOcrLanguage = settings.defaultOcrLanguage,
+                        targetFolderId = _selectedFolderId.value
+                    )
+                }
                 if (docId != null) {
                     analyzeFirstPageInBackground(docId, settings)
                     _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_IMPORTED))
@@ -465,16 +589,22 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             _isScanningBarcode.value = true
             try {
-                val detections = barcodeScannerEngine.scanUri(uri)
-                if (detections.isEmpty()) {
-                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
-                } else {
-                    _barcodeResults.value = detections
+                when (val result = barcodeScannerEngine.scanUri(uri)) {
+                    is BarcodeScanResult.Success -> {
+                        if (result.detections.isEmpty()) {
+                            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
+                        } else {
+                            _barcodeResults.value = result.detections
+                        }
+                    }
+                    is BarcodeScanResult.Error -> {
+                        _events.emit(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
+                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
             } finally {
                 _isScanningBarcode.value = false
             }
@@ -518,6 +648,26 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    private data class LibraryQuerySpec(
+        val query: String,
+        val folderId: Long?,
+        val filter: LibraryFilter,
+        val sort: LibrarySort,
+        val limit: Int
+    )
+
+    private data class RawLibraryWindow(
+        val documents: List<DocumentWithDetails>,
+        val totalCount: Int,
+        val hasMore: Boolean
+    )
+
+    private data class DocumentsBundle(
+        val libraryWindow: RawLibraryWindow,
+        val recentDocuments: List<DocumentWithDetails>,
+        val verifiedThumbnails: Map<Long, String?>
+    )
+
     private data class QueryState(
         val homeQuery: String,
         val filesQuery: String,
@@ -544,6 +694,9 @@ class HomeViewModel @Inject constructor(
     )
 
     companion object {
+        private const val PAGE_SIZE = 40
+        private const val HOME_RECENT_DISPLAY_LIMIT = 8
+        private const val HOME_RECENT_FETCH_LIMIT = 12
         private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
         private const val KEY_HOME_SEARCH = "home_search"
         private const val KEY_FILES_SEARCH = "files_search"

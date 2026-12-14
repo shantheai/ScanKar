@@ -80,7 +80,7 @@ class PdfImageExporter @Inject constructor(
         if (validFiles.isEmpty()) return null
 
         val dimensions = validFiles.map { file ->
-            val (w, h) = imageProcessor.readImageDimensions(file)
+            val (w, h) = ImageProcessor.readImageDimensions(file)
             w.coerceAtLeast(1) to h.coerceAtLeast(1)
         }
         val maxPageWidth = dimensions.maxOf { it.first }

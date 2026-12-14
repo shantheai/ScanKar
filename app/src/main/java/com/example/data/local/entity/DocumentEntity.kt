@@ -7,6 +7,8 @@ import androidx.room.PrimaryKey
 import com.example.data.model.DocumentType
 import com.example.data.model.OcrLanguage
 
+import java.util.UUID
+
 @Entity(
     tableName = "documents",
     foreignKeys = [
@@ -22,7 +24,8 @@ import com.example.data.model.OcrLanguage
         Index(value = ["updatedAt"]),
         Index(value = ["isStarred"]),
         Index(value = ["docType"]),
-        Index(value = ["isLocked"])
+        Index(value = ["isLocked"]),
+        Index(value = ["sourceUuid"])
     ]
 )
 data class DocumentEntity(
@@ -39,6 +42,8 @@ data class DocumentEntity(
     val isStarred: Boolean = false,
     val isLocked: Boolean = false,
     val tableJson: String? = null,
+    val sourceUuid: String = UUID.randomUUID().toString(),
+    val hasPageNumbers: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {

@@ -18,6 +18,9 @@ import com.example.data.repository.DocumentRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
+import com.example.data.security.BackupDuplicatePolicy
+import com.example.data.security.BackupInspectOutcome
+import com.example.data.security.BackupInspectionSummary
 import com.example.data.security.BackupRestoreResult
 import com.example.data.security.EncryptedBackupManager
 import com.example.data.security.OrganizationUnlockManager
@@ -42,6 +45,12 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
+data class PendingBackupRestore(
+    val sourceUri: Uri,
+    val password: String,
+    val summary: BackupInspectionSummary
+)
+
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val storageStats: StorageStats = StorageStats(0L, 0L),
@@ -50,7 +59,8 @@ data class SettingsUiState(
     val lockedDocumentCount: Int = 0,
     val deviceFingerprint: String = "",
     val isClearingStorage: Boolean = false,
-    val isBackupBusy: Boolean = false
+    val isBackupBusy: Boolean = false,
+    val pendingBackupRestore: PendingBackupRestore? = null
 )
 
 sealed interface SettingsEvent {
@@ -60,7 +70,12 @@ sealed interface SettingsEvent {
     data object OrganizationInvalidCode : SettingsEvent
     data object OrganizationDeactivated : SettingsEvent
     data class BackupCreated(val result: ExportFileResult) : SettingsEvent
-    data class BackupRestored(val documentCount: Int, val folderCount: Int) : SettingsEvent
+    data class BackupRestored(
+        val documentCount: Int,
+        val folderCount: Int,
+        val replacedCount: Int = 0,
+        val skippedCount: Int = 0
+    ) : SettingsEvent
     data object BackupWrongPassword : SettingsEvent
     data object BackupFailed : SettingsEvent
     data class PinRemovalBlockedByLockedDocs(val lockedCount: Int) : SettingsEvent
@@ -84,6 +99,7 @@ class SettingsViewModel @Inject constructor(
     private val _lockedDocumentCount = MutableStateFlow(0)
     private val _isClearingStorage = MutableStateFlow(false)
     private val _isBackupBusy = MutableStateFlow(false)
+    private val _pendingBackupRestore = MutableStateFlow<PendingBackupRestore?>(null)
     private val fingerprint = organizationUnlockManager.deviceFingerprint()
 
     private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 8)
@@ -99,8 +115,9 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.settingsFlow,
         storageSummaryFlow,
         _isClearingStorage,
-        _isBackupBusy
-    ) { settings, (stats, count, lockedCount), clearing, backupBusy ->
+        _isBackupBusy,
+        _pendingBackupRestore
+    ) { settings, (stats, count, lockedCount), clearing, backupBusy, pendingRestore ->
         SettingsUiState(
             settings = settings,
             storageStats = stats,
@@ -109,7 +126,8 @@ class SettingsViewModel @Inject constructor(
             lockedDocumentCount = lockedCount,
             deviceFingerprint = fingerprint,
             isClearingStorage = clearing,
-            isBackupBusy = backupBusy
+            isBackupBusy = backupBusy,
+            pendingBackupRestore = pendingRestore
         )
     }.stateIn(
         scope = viewModelScope,
@@ -247,7 +265,7 @@ class SettingsViewModel @Inject constructor(
                 onComplete(false)
                 return@launch
             }
-            settingsRepository.savePinCredentials(creds.hash, creds.salt)
+            settingsRepository.savePinCredentials(creds.hash, creds.salt, pin.length)
             settingsRepository.resetPinAttempts()
             appLockSessionManager.unlockSession()
             onComplete(true)
@@ -371,27 +389,74 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _isBackupBusy.value = true
             try {
-                when (val result = encryptedBackupManager.restoreEncryptedBackupFromUri(sourceUri, password)) {
-                    is BackupRestoreResult.Restored -> {
-                        refreshStorageStats()
-                        _events.emit(
-                            SettingsEvent.BackupRestored(
-                                documentCount = result.documentCount,
-                                folderCount = result.folderCount
+                when (val inspected = encryptedBackupManager.inspectEncryptedBackupFromUri(sourceUri, password)) {
+                    is BackupInspectOutcome.Inspected -> {
+                        if (inspected.summary.duplicateCount > 0) {
+                            _pendingBackupRestore.value = PendingBackupRestore(
+                                sourceUri = sourceUri,
+                                password = password,
+                                summary = inspected.summary
                             )
-                        )
+                        } else {
+                            executeBackupRestore(sourceUri, password, BackupDuplicatePolicy.SKIP)
+                        }
                     }
 
-                    BackupRestoreResult.WrongPasswordOrCorrupt -> {
+                    BackupInspectOutcome.WrongPasswordOrCorrupt -> {
                         _events.emit(SettingsEvent.BackupWrongPassword)
                     }
 
-                    BackupRestoreResult.Failed -> {
+                    BackupInspectOutcome.Failed -> {
                         _events.emit(SettingsEvent.BackupFailed)
                     }
                 }
             } finally {
                 _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun confirmBackupRestore(policy: BackupDuplicatePolicy) {
+        val pending = _pendingBackupRestore.value ?: return
+        _pendingBackupRestore.value = null
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                executeBackupRestore(pending.sourceUri, pending.password, policy)
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun dismissPendingBackupRestore() {
+        _pendingBackupRestore.value = null
+    }
+
+    private suspend fun executeBackupRestore(
+        sourceUri: Uri,
+        password: String,
+        policy: BackupDuplicatePolicy
+    ) {
+        when (val result = encryptedBackupManager.restoreEncryptedBackupFromUri(sourceUri, password, policy)) {
+            is BackupRestoreResult.Restored -> {
+                refreshStorageStats()
+                _events.emit(
+                    SettingsEvent.BackupRestored(
+                        documentCount = result.documentCount,
+                        folderCount = result.folderCount,
+                        replacedCount = result.replacedCount,
+                        skippedCount = result.skippedCount
+                    )
+                )
+            }
+
+            BackupRestoreResult.WrongPasswordOrCorrupt -> {
+                _events.emit(SettingsEvent.BackupWrongPassword)
+            }
+
+            BackupRestoreResult.Failed -> {
+                _events.emit(SettingsEvent.BackupFailed)
             }
         }
     }

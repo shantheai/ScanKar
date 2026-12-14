@@ -366,6 +366,7 @@ fun HomeTabContent(
                 ) {
                     RecentDocumentCard(
                         item = item,
+                        verifiedThumbnailPath = uiState.verifiedThumbnails[item.document.id],
                         showInlineActions = index == 0 && !uiState.isSelectionMode,
                         isSelected = isSelected,
                         onClick = {
@@ -507,6 +508,7 @@ fun CompactSearchPill(
 @Composable
 private fun RecentDocumentCard(
     item: DocumentWithDetails,
+    verifiedThumbnailPath: String?,
     showInlineActions: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -560,7 +562,7 @@ private fun RecentDocumentCard(
                             modifier = Modifier.size(26.dp)
                         )
                     } else {
-                        val thumb = doc.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                        val thumb = verifiedThumbnailPath?.let { File(it) }
                         if (thumb != null) {
                             AsyncImage(
                                 model = thumb,

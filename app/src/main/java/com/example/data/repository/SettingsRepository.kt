@@ -53,6 +53,7 @@ data class AppSettings(
     val organizationSupportContact: String = "",
     val pinHash: String = "",
     val pinSalt: String = "",
+    val pinLength: Int = PinLockManager.PIN_LENGTH_4,
     val appLockEnabled: Boolean = false,
     val biometricUnlockEnabled: Boolean = false,
     val screenshotProtectionEnabled: Boolean = false,
@@ -106,6 +107,7 @@ class SettingsRepository @Inject constructor(
         val ORG_SUPPORT_CONTACT = stringPreferencesKey("org_support_contact")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
+        val PIN_LENGTH_ENC = stringPreferencesKey("pin_length_enc")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val APP_LOCK_ENABLED_ENC = stringPreferencesKey("app_lock_enabled_enc")
         val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
@@ -133,6 +135,7 @@ class SettingsRepository @Inject constructor(
         .map { prefs ->
             val pinHashRes = cryptoHelper.decryptResult(prefs[Keys.PIN_HASH], AAD_PIN_HASH)
             val pinSaltRes = cryptoHelper.decryptResult(prefs[Keys.PIN_SALT], AAD_PIN_SALT)
+            val pinLengthRes = cryptoHelper.decryptResult(prefs[Keys.PIN_LENGTH_ENC], AAD_PIN_LENGTH)
             val tokenRes = cryptoHelper.decryptResult(prefs[Keys.ORG_BOUND_TOKEN], AAD_ORG_TOKEN)
             val appLockRes = cryptoHelper.decryptResult(prefs[Keys.APP_LOCK_ENABLED_ENC], AAD_APP_LOCK)
             val bioRes = cryptoHelper.decryptResult(prefs[Keys.BIOMETRIC_UNLOCK_ENABLED_ENC], AAD_BIOMETRIC)
@@ -142,6 +145,13 @@ class SettingsRepository @Inject constructor(
             val pinHash = pinHashRes.valueOrEmpty()
             val pinSalt = pinSaltRes.valueOrEmpty()
             val boundToken = tokenRes.valueOrEmpty()
+            val resolvedPinLength = pinLengthRes.valueOrEmpty().toIntOrNull()
+                ?.takeIf { it in PinLockManager.ALLOWED_PIN_LENGTHS }
+                ?: if (pinHash.isNotBlank() && pinSalt.isNotBlank()) {
+                    PinLockManager.PIN_LENGTH_4
+                } else {
+                    PinLockManager.DEFAULT_PIN_LENGTH
+                }
 
             val (lockout, lockoutDecryptFailed) = decodeLockoutState(
                 encryptedPayload = prefs[Keys.LOCKOUT_STATE_ENC],
@@ -212,6 +222,7 @@ class SettingsRepository @Inject constructor(
                 organizationSupportContact = effectiveOrgSupport,
                 pinHash = pinHash,
                 pinSalt = pinSalt,
+                pinLength = resolvedPinLength,
                 appLockEnabled = effectiveAppLock,
                 biometricUnlockEnabled = rawBio && !securityDecryptFailed,
                 screenshotProtectionEnabled = rawScreenshot || securityDecryptFailed,
@@ -273,13 +284,24 @@ class SettingsRepository @Inject constructor(
         context.scanKaroDataStore.edit { it[Keys.FILES_VIEW_MODE] = mode.storageKey }
     }
 
-    suspend fun savePinCredentials(hash: String, salt: String): Boolean {
+    suspend fun savePinCredentials(
+        hash: String,
+        salt: String,
+        pinLength: Int = PinLockManager.PIN_LENGTH_4
+    ): Boolean {
+        val safeLength = if (pinLength in PinLockManager.ALLOWED_PIN_LENGTHS) {
+            pinLength
+        } else {
+            PinLockManager.PIN_LENGTH_4
+        }
         val encHash = cryptoHelper.encrypt(hash, AAD_PIN_HASH) ?: return false
         val encSalt = cryptoHelper.encrypt(salt, AAD_PIN_SALT) ?: return false
+        val encPinLen = cryptoHelper.encrypt(safeLength.toString(), AAD_PIN_LENGTH) ?: return false
         val encZeroLockout = encodeLockoutState(LockoutSnapshot()) ?: return false
         context.scanKaroDataStore.edit {
             it[Keys.PIN_HASH] = encHash
             it[Keys.PIN_SALT] = encSalt
+            it[Keys.PIN_LENGTH_ENC] = encPinLen
             it[Keys.LOCKOUT_STATE_ENC] = encZeroLockout
             it.remove(Keys.FAILED_PIN_ATTEMPTS)
             it.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
@@ -293,6 +315,7 @@ class SettingsRepository @Inject constructor(
         context.scanKaroDataStore.edit {
             it.remove(Keys.PIN_HASH)
             it.remove(Keys.PIN_SALT)
+            it.remove(Keys.PIN_LENGTH_ENC)
             it.remove(Keys.APP_LOCK_ENABLED)
             it.remove(Keys.BIOMETRIC_UNLOCK_ENABLED)
             if (encFalseApp != null) it[Keys.APP_LOCK_ENABLED_ENC] = encFalseApp else it.remove(Keys.APP_LOCK_ENABLED_ENC)
@@ -441,6 +464,7 @@ class SettingsRepository @Inject constructor(
     companion object {
         private const val AAD_PIN_HASH = "sk_pin_hash"
         private const val AAD_PIN_SALT = "sk_pin_salt"
+        private const val AAD_PIN_LENGTH = "sk_pin_length"
         private const val AAD_ORG_TOKEN = "sk_org_token"
         private const val AAD_APP_LOCK = "sk_app_lock"
         private const val AAD_BIOMETRIC = "sk_biometric"

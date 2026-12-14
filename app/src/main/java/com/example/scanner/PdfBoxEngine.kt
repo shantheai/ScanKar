@@ -241,7 +241,8 @@ class PdfBoxEngine @Inject constructor(
         imageFiles: List<File>,
         outputPdfFile: File,
         targetKb: Int,
-        checkCancelled: () -> Unit = {}
+        checkCancelled: () -> Unit = {},
+        onProgress: (tierIndex: Int, totalTiers: Int, pagesDone: Int, totalPages: Int) -> Unit = { _, _, _, _ -> }
     ): TargetSizePdfResult? {
         val valid = imageFiles.filter { it.exists() && it.length() > 0L }
         if (valid.isEmpty() || targetKb < 20) return null
@@ -249,6 +250,7 @@ class PdfBoxEngine @Inject constructor(
 
         // Ordered from sharpest resolution down to compact portal-safe resolution
         val resolutionTiers = listOf(1800, 1400, 1100, 850, 650, 480)
+        val totalTiers = resolutionTiers.size
         var bestFallbackFile: File? = null
         var bestFallbackBytes = Long.MAX_VALUE
         var bestFallbackQuality = 18
@@ -258,14 +260,18 @@ class PdfBoxEngine @Inject constructor(
             .apply { mkdirs() }
 
         try {
-            for (maxPx in resolutionTiers) {
+            for ((tierIdx, maxPx) in resolutionTiers.withIndex()) {
                 checkCancelled()
+                val tierNum = tierIdx + 1
                 var lowQ = 18
                 var highQ = 92
 
                 // Quick check at minimum quality for this resolution tier
                 val minCandidate = File(scratchDir, "cand_${maxPx}_$lowQ.pdf")
-                if (!writeJpegBackedPdf(valid, minCandidate, maxPx, lowQ, checkCancelled)) {
+                val minOk = writeJpegBackedPdf(valid, minCandidate, maxPx, lowQ, checkCancelled) { done, total ->
+                    onProgress(tierNum, totalTiers, done, total)
+                }
+                if (!minOk) {
                     minCandidate.delete()
                     continue
                 }
@@ -295,7 +301,10 @@ class PdfBoxEngine @Inject constructor(
                     checkCancelled()
                     val midQ = (lowQ + highQ) / 2
                     val cand = File(scratchDir, "cand_${maxPx}_$midQ.pdf")
-                    if (writeJpegBackedPdf(valid, cand, maxPx, midQ, checkCancelled)) {
+                    val candOk = writeJpegBackedPdf(valid, cand, maxPx, midQ, checkCancelled) { done, total ->
+                        onProgress(tierNum, totalTiers, done, total)
+                    }
+                    if (candOk) {
                         val size = cand.length()
                         if (size <= targetBytes) {
                             tierBestFile.delete()
@@ -349,18 +358,20 @@ class PdfBoxEngine @Inject constructor(
         outputPdf: File,
         maxPx: Int,
         jpegQuality: Int,
-        checkCancelled: () -> Unit
+        checkCancelled: () -> Unit,
+        onPageDone: (pagesDone: Int, totalPages: Int) -> Unit = { _, _ -> }
     ): Boolean {
         return try {
+            val total = imageFiles.size
             PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                imageFiles.forEach { file ->
+                imageFiles.forEachIndexed { idx, file ->
                     checkCancelled()
                     val bmp = imageProcessor.decodeSampledBitmap(
                         file = file,
                         reqWidth = maxPx,
                         reqHeight = maxPx,
                         preferredConfig = Bitmap.Config.RGB_565
-                    ) ?: return@forEach
+                    ) ?: return@forEachIndexed
                     try {
                         val isLandscape = bmp.width > bmp.height
                         val rect = if (isLandscape) {
@@ -387,6 +398,7 @@ class PdfBoxEngine @Inject constructor(
                     } finally {
                         bmp.recycle()
                     }
+                    onPageDone(idx + 1, total)
                 }
                 if (doc.numberOfPages == 0) return false
                 doc.save(outputPdf)

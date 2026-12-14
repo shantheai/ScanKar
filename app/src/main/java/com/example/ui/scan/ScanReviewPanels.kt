@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -269,6 +270,7 @@ fun ReviewFilterStudioPanel(
 
                 // Brightness slider
                 val brightnessSliderCd = stringResource(R.string.a11y_brightness_slider)
+                val brightnessValueLabel = "${(brightness * 100f).roundToInt()}"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -291,11 +293,14 @@ fun ReviewFilterStudioPanel(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { contentDescription = brightnessSliderCd }
+                            .semantics {
+                                contentDescription = brightnessSliderCd
+                                stateDescription = brightnessValueLabel
+                            }
                             .testTag("review_brightness_slider")
                     )
                     Text(
-                        text = "${(brightness * 100f).roundToInt()}",
+                        text = brightnessValueLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier.width(34.dp)
@@ -304,6 +309,7 @@ fun ReviewFilterStudioPanel(
 
                 // Contrast slider
                 val contrastSliderCd = stringResource(R.string.a11y_contrast_slider)
+                val contrastValueLabel = "${(contrast * 100f).roundToInt()}%"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -326,11 +332,14 @@ fun ReviewFilterStudioPanel(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { contentDescription = contrastSliderCd }
+                            .semantics {
+                                contentDescription = contrastSliderCd
+                                stateDescription = contrastValueLabel
+                            }
                             .testTag("review_contrast_slider")
                     )
                     Text(
-                        text = "${(contrast * 100f).roundToInt()}%",
+                        text = contrastValueLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier.width(34.dp)

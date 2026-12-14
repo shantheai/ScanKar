@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
@@ -35,8 +36,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
@@ -47,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,11 +57,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -85,10 +90,13 @@ fun SettingsTabContent(
     snackbarHostState: SnackbarHostState,
     onOpenMoreSettings: () -> Unit,
     onOpenDevicePdfs: () -> Unit,
+    pendingOrgActivationCode: String? = null,
+    onConsumeOrgActivationCode: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val ext = ScanKaroTheme.extendedColors
     val scopedStorageRestricted = remember { DevicePdfManager.isScopedStorageRestricted() }
@@ -103,7 +111,15 @@ fun SettingsTabContent(
     var showHelpSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showOrgCodeDialog by remember { mutableStateOf(false) }
-    var versionTapCount by remember { mutableIntStateOf(0) }
+    var orgCodeDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(pendingOrgActivationCode) {
+        if (pendingOrgActivationCode != null) {
+            orgCodeDraft = pendingOrgActivationCode
+            showOrgCodeDialog = true
+            onConsumeOrgActivationCode()
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshStorageStats()
@@ -122,7 +138,16 @@ fun SettingsTabContent(
                 is SettingsEvent.BackupCreated ->
                     context.getString(R.string.backup_created_msg, event.result.fileName)
                 is SettingsEvent.BackupRestored ->
-                    context.getString(R.string.backup_restored_msg, event.documentCount, event.folderCount)
+                    if (event.skippedCount > 0 || event.replacedCount > 0) {
+                        context.getString(
+                            R.string.backup_restored_with_skips_msg,
+                            event.documentCount,
+                            event.replacedCount,
+                            event.skippedCount
+                        )
+                    } else {
+                        context.getString(R.string.backup_restored_msg, event.documentCount, event.folderCount)
+                    }
                 SettingsEvent.BackupWrongPassword ->
                     context.getString(R.string.backup_wrong_password_msg)
                 SettingsEvent.BackupFailed ->
@@ -415,12 +440,16 @@ fun SettingsTabContent(
                         )
                     }
                     val pageLimitSliderCd = stringResource(R.string.a11y_page_limit_slider)
+                    val pageLimitState = "${uiState.settings.scanPageLimit}"
                     Slider(
                         value = uiState.settings.scanPageLimit.toFloat(),
                         onValueChange = { viewModel.setScanPageLimit(it.roundToInt()) },
                         valueRange = AppSettings.MIN_PAGE_LIMIT.toFloat()..AppSettings.MAX_PAGE_LIMIT.toFloat(),
                         steps = AppSettings.MAX_PAGE_LIMIT - AppSettings.MIN_PAGE_LIMIT - 1,
-                        modifier = Modifier.semantics { contentDescription = pageLimitSliderCd }
+                        modifier = Modifier.semantics {
+                            contentDescription = pageLimitSliderCd
+                            stateDescription = pageLimitState
+                        }
                     )
                 }
 
@@ -570,10 +599,7 @@ fun SettingsTabContent(
 
     if (showAboutSheet) {
         ModalBottomSheet(
-            onDismissRequest = {
-                showAboutSheet = false
-                versionTapCount = 0
-            },
+            onDismissRequest = { showAboutSheet = false },
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             Column(
@@ -581,7 +607,7 @@ fun SettingsTabContent(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = stringResource(R.string.app_name),
@@ -598,16 +624,7 @@ fun SettingsTabContent(
                     color = ext.surfacePill,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            versionTapCount++
-                            if (versionTapCount >= 7) {
-                                versionTapCount = 0
-                                showAboutSheet = false
-                                showOrgCodeDialog = true
-                            }
-                        }
-                        .testTag("settings_version_tap_row")
+                        .testTag("settings_version_row")
                 ) {
                     Row(
                         modifier = Modifier
@@ -627,13 +644,78 @@ fun SettingsTabContent(
                         )
                     }
                 }
+
+                // UI-02: Explicit Organization Activation row with copyable 8-char device code (no hidden 7-tap gate).
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.surfacePill,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_about_org_row")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_org_activation_row),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = uiState.deviceFingerprint,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(uiState.deviceFingerprint))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.settings_org_device_code_copied)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("settings_copy_device_code_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = stringResource(R.string.action_copy),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showAboutSheet = false
+                                showOrgCodeDialog = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_enter_org_code_btn")
+                        ) {
+                            Text(stringResource(R.string.settings_org_dialog_title))
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(18.dp))
             }
         }
     }
 
     if (showOrgCodeDialog) {
-        var orgCode by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showOrgCodeDialog = false },
             title = { Text(stringResource(R.string.settings_org_dialog_title)) },
@@ -645,21 +727,24 @@ fun SettingsTabContent(
                         color = ext.textMuted
                     )
                     OutlinedTextField(
-                        value = orgCode,
-                        onValueChange = { orgCode = it },
+                        value = orgCodeDraft,
+                        onValueChange = { orgCodeDraft = it },
                         singleLine = true,
                         label = { Text(stringResource(R.string.settings_org_code_hint)) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_org_code_input")
                     )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.submitOrganizationCode(orgCode)
+                        viewModel.submitOrganizationCode(orgCodeDraft)
+                        orgCodeDraft = ""
                         showOrgCodeDialog = false
                     },
-                    enabled = orgCode.isNotBlank()
+                    enabled = orgCodeDraft.isNotBlank()
                 ) {
                     Text(stringResource(R.string.action_activate))
                 }

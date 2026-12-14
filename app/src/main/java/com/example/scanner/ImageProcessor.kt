@@ -28,19 +28,6 @@ class ImageProcessor @Inject constructor() {
         }
     }
 
-    fun readImageDimensions(file: File): Pair<Int, Int> {
-        if (!file.exists()) return 0 to 0
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-        val rawW = opts.outWidth.coerceAtLeast(0)
-        val rawH = opts.outHeight.coerceAtLeast(0)
-        return if (swapsWidthAndHeight(readExifOrientation(file))) {
-            rawH to rawW
-        } else {
-            rawW to rawH
-        }
-    }
-
     fun createDownsampledThumbnail(
         sourceImageFile: File,
         targetThumbnailFile: File,
@@ -55,7 +42,44 @@ class ImageProcessor @Inject constructor() {
         }
     }
 
+    /**
+     * QLY-01: Rotates a JPEG file losslessly by updating its EXIF Orientation tag in place
+     * (zero pixel re-encode, no compounding JPEG generation loss). Falls back to a high-quality
+     * pixel rotation only for non-JPEG images or if EXIF saving fails.
+     */
+    fun rotateImageLosslessExif(imageFile: File, deltaDegrees: Int = 90): Boolean {
+        if (!imageFile.exists() || imageFile.length() <= 0L) return false
+        val normalized = ((deltaDegrees % 360) + 360) % 360
+        if (normalized == 0) return true
+        if (normalized % 90 == 0 && isJpegFile(imageFile)) {
+            val exifOk = try {
+                val exif = ExifInterface(imageFile.absolutePath)
+                val current = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+                val next = composeExifOrientation(current, normalized)
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION, next.toString())
+                exif.saveAttributes()
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (exifOk) return true
+        }
+        return rotateImageFilePixelFallback(imageFile, normalized.toFloat())
+    }
+
     fun rotateImageFile(imageFile: File, degrees: Float = 90f): Boolean {
+        if (!imageFile.exists()) return false
+        val rounded = degrees.toInt()
+        if (degrees == rounded.toFloat() && rounded % 90 == 0) {
+            return rotateImageLosslessExif(imageFile, rounded)
+        }
+        return rotateImageFilePixelFallback(imageFile, degrees)
+    }
+
+    private fun rotateImageFilePixelFallback(imageFile: File, degrees: Float): Boolean {
         if (!imageFile.exists()) return false
         val original = decodeSampledBitmap(
             file = imageFile,
@@ -80,7 +104,7 @@ class ImageProcessor @Inject constructor() {
         }
 
         return try {
-            writeBitmapAtomically(rotated, imageFile, PAGE_JPEG_QUALITY)
+            writeBitmapAtomically(rotated, imageFile, HIGH_QUALITY_JPEG)
         } finally {
             rotated.recycle()
         }
@@ -204,6 +228,53 @@ class ImageProcessor @Inject constructor() {
                 }
             }
             return inSampleSize.coerceAtLeast(1)
+        }
+
+        private const val HIGH_QUALITY_JPEG = 95
+
+        internal fun isJpegFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 3L) return false
+            return try {
+                java.io.FileInputStream(file).use { input ->
+                    val b0 = input.read()
+                    val b1 = input.read()
+                    b0 == 0xFF && b1 == 0xD8
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        internal fun composeExifOrientation(currentOrientation: Int, deltaDegreesCw: Int): Int {
+            val steps = (((deltaDegreesCw % 360) + 360) % 360) / 90
+            if (steps == 0) {
+                return if (currentOrientation == ExifInterface.ORIENTATION_UNDEFINED) {
+                    ExifInterface.ORIENTATION_NORMAL
+                } else {
+                    currentOrientation
+                }
+            }
+            val normalCycle = intArrayOf(
+                ExifInterface.ORIENTATION_NORMAL,
+                ExifInterface.ORIENTATION_ROTATE_90,
+                ExifInterface.ORIENTATION_ROTATE_180,
+                ExifInterface.ORIENTATION_ROTATE_270
+            )
+            val flippedCycle = intArrayOf(
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL,
+                ExifInterface.ORIENTATION_TRANSPOSE,
+                ExifInterface.ORIENTATION_FLIP_VERTICAL,
+                ExifInterface.ORIENTATION_TRANSVERSE
+            )
+            val normalIdx = normalCycle.indexOf(currentOrientation)
+            if (normalIdx >= 0) {
+                return normalCycle[(normalIdx + steps) % 4]
+            }
+            val flippedIdx = flippedCycle.indexOf(currentOrientation)
+            if (flippedIdx >= 0) {
+                return flippedCycle[(flippedIdx + steps) % 4]
+            }
+            return normalCycle[steps % 4]
         }
 
         /**

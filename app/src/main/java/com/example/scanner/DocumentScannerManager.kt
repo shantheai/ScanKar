@@ -143,7 +143,7 @@ class DocumentScannerManager @Inject constructor(
             val result = GmsDocumentScanningResult.fromActivityResultIntent(data) ?: return null
             val pageUris = result.pages?.mapNotNull { it.imageUri }.orEmpty()
             val pdfUri = result.pdf?.uri
-            if (pageUris.isEmpty()) null else ScannedPayload(pageUris = pageUris, pdfUri = pdfUri)
+            if (pageUris.isEmpty() && pdfUri == null) null else ScannedPayload(pageUris = pageUris, pdfUri = pdfUri)
         } catch (_: Exception) {
             null
         }

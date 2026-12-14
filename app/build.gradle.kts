@@ -18,8 +18,8 @@ android {
     applicationId = "in.scankaro.app"
     minSdk = 23
     targetSdk = 36
-    versionCode = 9
-    versionName = "0.0.9"
+    versionCode = 10
+    versionName = "0.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -65,6 +65,10 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+  }
+  sourceSets {
+    getByName("debug").assets.directories.add("$projectDir/schemas")
+    getByName("androidTest").assets.directories.add("$projectDir/schemas")
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

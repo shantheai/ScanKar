@@ -90,6 +90,7 @@ fun ScanKarNavGraph(
     var lockoutSeconds by remember { mutableLongStateOf(0L) }
     var isVerifyingPin by remember { mutableStateOf(false) }
     var isImportingShared by remember { mutableStateOf(false) }
+    var pendingOrgActivationCode by rememberSaveable { mutableStateOf<String?>(null) }
     // V7-MED-09: Persist across configuration changes (rotation) so BiometricPrompt never re-fires spuriously
     var biometricAttemptedForLock by rememberSaveable { mutableStateOf(false) }
 
@@ -185,6 +186,12 @@ fun ScanKarNavGraph(
                     launchSingleTop = true
                 }
             }
+            is PendingLaunchAction.OrganizationActivation -> {
+                pendingOrgActivationCode = action.prefillCode
+                navController.navigate(MainRoute) {
+                    launchSingleTop = true
+                }
+            }
             is PendingLaunchAction.SharedImages -> {
                 isImportingShared = true
                 try {
@@ -234,6 +241,7 @@ fun ScanKarNavGraph(
             PinEntryDialog(
                 title = stringResource(R.string.pin_unlock_app_title),
                 subtitle = stringResource(R.string.pin_unlock_app_subtitle),
+                expectedPinLength = appSettings.pinLength,
                 allowDismiss = false,
                 errorMessage = appLockError,
                 lockoutRemainingSeconds = lockoutSeconds,
@@ -284,6 +292,8 @@ fun ScanKarNavGraph(
                 composable<MainRoute> {
                     MainShellScreen(
                         loadedAppSettings = appSettings,
+                        pendingOrgActivationCode = pendingOrgActivationCode,
+                        onConsumeOrgActivationCode = { pendingOrgActivationCode = null },
                         onOpenDocument = { docId, initialTab ->
                             navController.navigate(DocumentViewerRoute(docId, initialTab))
                         },

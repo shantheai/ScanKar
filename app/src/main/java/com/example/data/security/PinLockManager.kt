@@ -24,7 +24,7 @@ data class PinCredentials(
 class PinLockManager @Inject constructor() {
 
     fun isValidPinFormat(pin: String): Boolean =
-        pin.length == PIN_LENGTH && pin.all { it.isDigit() }
+        pin.length in ALLOWED_PIN_LENGTHS && pin.all { it.isDigit() }
 
     suspend fun createCredentialsAsync(pin: String): PinCredentials? =
         withContext(Dispatchers.Default) { createCredentials(pin) }
@@ -153,7 +153,12 @@ class PinLockManager @Inject constructor() {
         joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
 
     companion object {
-        const val PIN_LENGTH = 4
+        const val PIN_LENGTH_4 = 4
+        const val PIN_LENGTH_6 = 6
+        const val DEFAULT_PIN_LENGTH = PIN_LENGTH_6
+        /** Legacy 4-digit alias preserved for compatibility. */
+        const val PIN_LENGTH = PIN_LENGTH_4
+        val ALLOWED_PIN_LENGTHS: Set<Int> = setOf(PIN_LENGTH_4, PIN_LENGTH_6)
         const val PBKDF2_ITERATIONS = 210_000
         private const val KEY_LENGTH_BITS = 256
         private const val ALGO_PBKDF2_SHA256 = "PBKDF2WithHmacSHA256"

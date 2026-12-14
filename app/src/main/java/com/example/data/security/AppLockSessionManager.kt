@@ -229,7 +229,7 @@ class AppLockSessionManager(
             settingsRepository.resetPinAttempts()
             if (pinLockManager.needsHashUpgrade(settings.pinHash)) {
                 pinLockManager.createCredentialsAsync(pin)?.let { upgraded ->
-                    settingsRepository.savePinCredentials(upgraded.hash, upgraded.salt)
+                    settingsRepository.savePinCredentials(upgraded.hash, upgraded.salt, pin.length)
                 }
             }
             AppPinVerifyResult.Success

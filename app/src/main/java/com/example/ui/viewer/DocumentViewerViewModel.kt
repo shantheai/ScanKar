@@ -16,19 +16,24 @@ import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.data.model.TableData
 import com.example.data.repository.AppSettings
+import com.example.data.repository.DocumentOcrProgress
+import com.example.data.repository.DocumentOcrRunResult
 import com.example.data.repository.DocumentRepository
+import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
 import com.example.ocr.OcrEngine
 import com.example.ocr.OcrResult
 import com.example.ocr.StructureEngine
+import com.example.scanner.BarcodeScanResult
 import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.ExportFileResult
 import com.example.scanner.SmartNameGenerator
 import com.example.ui.navigation.DocumentViewerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -63,6 +68,7 @@ data class DocumentViewerUiState(
     val isLoading: Boolean = true,
     val hasLoadedDocument: Boolean = false,
     val isRunningOcr: Boolean = false,
+    val ocrProgress: DocumentOcrProgress? = null,
     val isMutatingPage: Boolean = false,
     val isExporting: Boolean = false,
     val exportSheetStatus: ExportSheetStatus = ExportSheetStatus.Idle,
@@ -103,6 +109,7 @@ enum class ViewerMessageKey {
     OCR_SUCCESS,
     OCR_EMPTY,
     OCR_ERROR,
+    OCR_CANCELLED,
     TABLE_SAVED,
     TEXT_SAVED,
     PAGE_ROTATED,
@@ -112,6 +119,7 @@ enum class ViewerMessageKey {
     EXPORT_FAILED,
     SHARE_FAILED,
     NO_BARCODE_FOUND,
+    BARCODE_SCAN_FAILED,
     DOCUMENT_RENAMED,
     SMART_RENAMED,
     SMART_RENAME_NO_OCR,
@@ -123,6 +131,7 @@ enum class ViewerMessageKey {
 class DocumentViewerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val documentRepository: DocumentRepository,
+    private val documentToolsRepository: DocumentToolsRepository,
     settingsRepository: SettingsRepository,
     private val appLockSessionManager: AppLockSessionManager,
     private val ocrEngine: OcrEngine,
@@ -142,6 +151,9 @@ class DocumentViewerViewModel @Inject constructor(
         }
     )
     private val _isRunningOcr = MutableStateFlow(false)
+    private val _ocrProgress = MutableStateFlow<DocumentOcrProgress?>(null)
+    @Volatile
+    private var activeOcrJob: Job? = null
     private val _isMutatingPage = MutableStateFlow(false)
     private val _isExporting = MutableStateFlow(false)
     private val _exportSheetStatus = MutableStateFlow<ExportSheetStatus>(ExportSheetStatus.Idle)
@@ -221,12 +233,12 @@ class DocumentViewerViewModel @Inject constructor(
 
     private val busyFlow = combine(
         _activeTab,
-        _isRunningOcr,
+        combine(_isRunningOcr, _ocrProgress) { ocr, prog -> ocr to prog },
         _isMutatingPage,
         combine(_isExporting, _exportSheetStatus) { exporting, status -> exporting to status },
         _selectedOcrLanguage
-    ) { tab, ocr, mutating, (exporting, status), lang ->
-        BusyState(tab, ocr, mutating, exporting, status, lang)
+    ) { tab, (ocr, ocrProg), mutating, (exporting, status), lang ->
+        BusyState(tab, ocr, ocrProg, mutating, exporting, status, lang)
     }
 
     private val tableEditorFlow = combine(
@@ -268,6 +280,7 @@ class DocumentViewerViewModel @Inject constructor(
             isLoading = !hasLoaded,
             hasLoadedDocument = hasLoaded,
             isRunningOcr = busy.isRunningOcr,
+            ocrProgress = busy.ocrProgress,
             isMutatingPage = busy.isMutatingPage,
             isExporting = busy.isExporting,
             exportSheetStatus = busy.exportSheetStatus,
@@ -331,15 +344,74 @@ class DocumentViewerViewModel @Inject constructor(
         }
     }
 
+    fun cancelOcr() {
+        val job = activeOcrJob
+        if (job != null && job.isActive) {
+            job.cancel()
+            viewModelScope.launch {
+                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_CANCELLED))
+            }
+        }
+    }
+
+    fun runOcrOnAllPages() {
+        val details = uiState.value.documentDetails ?: return
+        if (details.orderedPages.isEmpty() || _isRunningOcr.value) return
+        val lang = uiState.value.ocrLanguage
+        val orgMode = uiState.value.settings.organizationModeEnabled
+
+        val job = viewModelScope.launch {
+            _isRunningOcr.value = true
+            _ocrProgress.value = DocumentOcrProgress(currentPage = 1, totalPages = details.orderedPages.size)
+            try {
+                when (
+                    val res = documentToolsRepository.runDocumentOcr(
+                        documentId = documentId,
+                        ocrLanguage = lang,
+                        organizationMode = orgMode,
+                        onlyMissingPages = false,
+                        onProgress = { progress -> _ocrProgress.value = progress }
+                    )
+                ) {
+                    is DocumentOcrRunResult.Success -> {
+                        _tableDirty.value = false
+                        _tableUndoStack.value = emptyList()
+                        _tableRedoStack.value = emptyList()
+                        _textDirty.value = false
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
+                    }
+                    DocumentOcrRunResult.Empty -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
+                    }
+                    is DocumentOcrRunResult.Error -> {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, res.message))
+                    }
+                }
+            } finally {
+                _ocrProgress.value = null
+                _isRunningOcr.value = false
+                if (activeOcrJob === coroutineContext[Job]) {
+                    activeOcrJob = null
+                }
+            }
+        }
+        activeOcrJob = job
+    }
+
     fun runOcrOnPage(pageIndex: Int) {
         val details = uiState.value.documentDetails ?: return
         val pages = details.orderedPages
+        if (pages.size > 1) {
+            runOcrOnAllPages()
+            return
+        }
         val page = pages.getOrNull(pageIndex) ?: pages.firstOrNull() ?: return
         val lang = uiState.value.ocrLanguage
         val orgMode = uiState.value.settings.organizationModeEnabled
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             _isRunningOcr.value = true
+            _ocrProgress.value = DocumentOcrProgress(currentPage = 1, totalPages = 1)
             try {
                 when (val result = ocrEngine.recognize(page.imagePath, lang)) {
                     is OcrResult.Success -> {
@@ -396,9 +468,14 @@ class DocumentViewerViewModel @Inject constructor(
                     }
                 }
             } finally {
+                _ocrProgress.value = null
                 _isRunningOcr.value = false
+                if (activeOcrJob === coroutineContext[Job]) {
+                    activeOcrJob = null
+                }
             }
         }
+        activeOcrJob = job
     }
 
     fun convertCurrentTextToTable() {
@@ -468,7 +545,7 @@ class DocumentViewerViewModel @Inject constructor(
         pushTableMutation(current.copy(rows = updated))
     }
 
-    fun addTableColumn(columnPrefix: String = "Col") {
+    fun addTableColumn(columnPrefix: String) {
         val current = _editableTable.value?.normalized() ?: return
         val newHeaders = current.headers + "$columnPrefix ${current.columnCount + 1}"
         val newRows = current.rows.map { it + "" }
@@ -635,11 +712,17 @@ class DocumentViewerViewModel @Inject constructor(
     fun scanBarcodesOnPage(pageIndex: Int) {
         val page = uiState.value.documentDetails?.orderedPages?.getOrNull(pageIndex) ?: return
         viewModelScope.launch {
-            val found = barcodeScannerEngine.scanImageFile(File(page.imagePath))
-            if (found.isEmpty()) {
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.NO_BARCODE_FOUND))
-            } else {
-                _barcodeResults.value = found
+            when (val result = barcodeScannerEngine.scanImageFile(File(page.imagePath))) {
+                is BarcodeScanResult.Success -> {
+                    if (result.detections.isEmpty()) {
+                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.NO_BARCODE_FOUND))
+                    } else {
+                        _barcodeResults.value = result.detections
+                    }
+                }
+                is BarcodeScanResult.Error -> {
+                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.BARCODE_SCAN_FAILED))
+                }
             }
         }
     }
@@ -883,6 +966,7 @@ class DocumentViewerViewModel @Inject constructor(
     private data class BusyState(
         val tab: StudioTab,
         val isRunningOcr: Boolean,
+        val ocrProgress: DocumentOcrProgress?,
         val isMutatingPage: Boolean,
         val isExporting: Boolean,
         val exportSheetStatus: ExportSheetStatus,

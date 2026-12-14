@@ -8,8 +8,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -81,6 +83,7 @@ import com.example.ui.common.PinEntryDialog
 import com.example.ui.common.PinSetupDialog
 import com.example.ui.common.QuickScanActionsSheet
 import com.example.ui.common.RenameDocumentDialog
+import com.example.ui.common.ToolOperationProgressBanner
 import com.example.ui.files.DevicePdfManagerSheet
 import com.example.ui.home.HomeEvent
 import com.example.ui.home.HomeMessageKey
@@ -123,6 +126,8 @@ enum class MainTab {
 @Composable
 fun MainShellScreen(
     loadedAppSettings: AppSettings,
+    pendingOrgActivationCode: String? = null,
+    onConsumeOrgActivationCode: () -> Unit = {},
     onOpenDocument: (Long, Int) -> Unit,
     onOpenMoreSettings: () -> Unit,
     onOpenPdfTools: () -> Unit,
@@ -133,6 +138,7 @@ fun MainShellScreen(
     val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val allDocuments by toolsViewModel.allDocuments.collectAsStateWithLifecycle()
     val isToolBusy by toolsViewModel.isBusy.collectAsStateWithLifecycle()
+    val toolOperationProgress by toolsViewModel.operationProgress.collectAsStateWithLifecycle()
     val estimatedDocBytes by toolsViewModel.estimatedDocBytes.collectAsStateWithLifecycle()
     val devicePdfs by toolsViewModel.devicePdfs.collectAsStateWithLifecycle()
     val isScanningDevicePdfs by toolsViewModel.isScanningDevicePdfs.collectAsStateWithLifecycle()
@@ -154,6 +160,12 @@ fun MainShellScreen(
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var toolsTargetCategory by rememberSaveable { mutableStateOf<ToolCategory?>(null) }
+
+    LaunchedEffect(pendingOrgActivationCode) {
+        if (pendingOrgActivationCode != null) {
+            currentTab = MainTab.ME
+        }
+    }
 
     // Standard sheets & dialogs
     var showQuickActionsSheet by remember { mutableStateOf(false) }
@@ -589,6 +601,7 @@ fun MainShellScreen(
                         HomeMessageKey.DOCUMENT_RENAMED -> context.getString(R.string.viewer_renamed)
                         HomeMessageKey.FOLDER_CREATED -> context.getString(R.string.home_folder_created, event.detail)
                         HomeMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
+                        HomeMessageKey.BARCODE_SCAN_FAILED -> context.getString(R.string.barcode_scan_failed)
                         HomeMessageKey.EXPORT_FAILED -> context.getString(R.string.viewer_export_failed)
                     }
                     snackbarHostState.showSnackbar(msg)
@@ -704,6 +717,8 @@ fun MainShellScreen(
                         ToolMessageKey.PAGES_REMOVED -> context.getString(R.string.tool_pages_removed_msg)
                         ToolMessageKey.PAGES_ROTATED -> context.getString(R.string.tool_pages_rotated_msg)
                         ToolMessageKey.PAGE_NUMBERS_ADDED -> context.getString(R.string.tool_page_numbers_msg)
+                        ToolMessageKey.PAGE_NUMBERS_ALREADY_APPLIED -> context.getString(R.string.tool_page_numbers_already_applied)
+                        ToolMessageKey.PAGE_NUMBERS_PARTIAL_FAILED -> context.getString(R.string.tool_page_numbers_partial_failed, event.detail)
                         ToolMessageKey.GRAYSCALE_APPLIED -> context.getString(R.string.tool_grayscale_applied_msg)
                         ToolMessageKey.EDIT_SAVED -> context.getString(R.string.tool_edit_saved_msg)
                         ToolMessageKey.EDIT_FAILED -> context.getString(R.string.tool_operation_failed)
@@ -716,6 +731,7 @@ fun MainShellScreen(
                         ToolMessageKey.SIGNATURE_SAVED -> context.getString(R.string.signature_saved_to_library_msg)
                         ToolMessageKey.GALLERY_IMPORT_DISABLED -> context.getString(R.string.tool_gallery_import_disabled)
                         ToolMessageKey.PIN_REQUIRED_FIRST -> context.getString(R.string.tool_pin_required_msg)
+                        ToolMessageKey.OPERATION_CANCELLED -> context.getString(R.string.tool_operation_cancelled)
                         ToolMessageKey.OPERATION_FAILED -> context.getString(R.string.tool_operation_failed)
                     }
                     snackbarHostState.showSnackbar(msg)
@@ -827,92 +843,107 @@ fun MainShellScreen(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
-                    when (currentTab) {
-                        MainTab.HOME -> HomeTabContent(
-                            uiState = uiState,
-                            isToolBusy = isToolBusy,
-                            onSearchQueryChange = homeViewModel::onHomeSearchQueryChange,
-                            onToggleTheme = homeViewModel::toggleLightDarkTheme,
-                            onToolSelected = ::dispatchTool,
-                            onOpenAllTools = {
-                                toolsTargetCategory = ToolCategory.SCAN
-                                currentTab = MainTab.TOOLS
-                            },
-                            onOpenPdfTools = onOpenPdfTools,
-                            onOpenDocument = ::openDocumentWithLockCheck,
-                            onToggleSelect = homeViewModel::toggleSelection,
-                            onToggleSelectAll = {
-                                homeViewModel.toggleSelectAll(uiState.recentDocuments.map { it.document.id })
-                            },
-                            onClearSelection = homeViewModel::clearSelection,
-                            onSwipeDeleteDocument = { item ->
-                                runWithPinGateIfLocked(listOf(item), item.document.title) {
-                                    homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
-                                }
-                            },
-                            onRequestMergeSelected = ::handleMultiSelectMerge,
-                            onRequestMoveSelected = ::handleMultiSelectMove,
-                            onToggleLockSelected = ::handleMultiSelectLock,
-                            onExportSelected = ::handleMultiSelectExport,
-                            onRequestDeleteSelected = ::handleMultiSelectDelete,
-                            onRequestRenameSelected = ::handleMultiSelectRename,
-                            onRequestShareSelected = ::handleMultiSelectShare,
-                            onShareDocument = { item ->
-                                runWithPinGateIfLocked(listOf(item), item.document.title) {
-                                    toolsViewModel.shareDocumentPdf(item.document.id, item.document.title)
-                                }
-                            },
-                            onConvertToWord = { item ->
-                                runWithPinGateIfLocked(listOf(item), item.document.title) {
-                                    toolsViewModel.exportDirect(item.document.id, ExportFormat.WORD)
-                                }
-                            },
-                            onViewAllLibrary = { currentTab = MainTab.FILES }
-                        )
+                Column(modifier = Modifier.weight(1f)) {
+                    ToolOperationProgressBanner(
+                        progress = toolOperationProgress,
+                        isBusy = isToolBusy,
+                        onCancel = toolsViewModel::cancelActiveOperation,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        when (currentTab) {
+                            MainTab.HOME -> HomeTabContent(
+                                uiState = uiState,
+                                isToolBusy = isToolBusy,
+                                onSearchQueryChange = homeViewModel::onHomeSearchQueryChange,
+                                onToggleTheme = homeViewModel::toggleLightDarkTheme,
+                                onToolSelected = ::dispatchTool,
+                                onOpenAllTools = {
+                                    toolsTargetCategory = ToolCategory.SCAN
+                                    currentTab = MainTab.TOOLS
+                                },
+                                onOpenPdfTools = onOpenPdfTools,
+                                onOpenDocument = ::openDocumentWithLockCheck,
+                                onToggleSelect = homeViewModel::toggleSelection,
+                                onToggleSelectAll = {
+                                    homeViewModel.toggleSelectAll(uiState.recentDocuments.map { it.document.id })
+                                },
+                                onClearSelection = homeViewModel::clearSelection,
+                                onSwipeDeleteDocument = { item ->
+                                    runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                        homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
+                                    }
+                                },
+                                onRequestMergeSelected = ::handleMultiSelectMerge,
+                                onRequestMoveSelected = ::handleMultiSelectMove,
+                                onToggleLockSelected = ::handleMultiSelectLock,
+                                onExportSelected = ::handleMultiSelectExport,
+                                onRequestDeleteSelected = ::handleMultiSelectDelete,
+                                onRequestRenameSelected = ::handleMultiSelectRename,
+                                onRequestShareSelected = ::handleMultiSelectShare,
+                                onShareDocument = { item ->
+                                    runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                        toolsViewModel.shareDocumentPdf(item.document.id, item.document.title)
+                                    }
+                                },
+                                onConvertToWord = { item ->
+                                    runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                        toolsViewModel.exportDirect(item.document.id, ExportFormat.WORD)
+                                    }
+                                },
+                                onViewAllLibrary = { currentTab = MainTab.FILES }
+                            )
 
-                        MainTab.FILES -> LibraryTabContent(
-                            uiState = uiState,
-                            onSearchQueryChange = homeViewModel::onSearchQueryChange,
-                            onSelectFilter = homeViewModel::onSelectFilter,
-                            onSelectFolder = homeViewModel::onSelectFolder,
-                            onSelectSort = homeViewModel::onSelectSort,
-                            onToggleViewMode = homeViewModel::toggleFilesViewMode,
-                            onImportPdf = { dispatchTool(ScanKaroToolId.IMPORT_FILES) },
-                            onImportImages = { dispatchTool(ScanKaroToolId.IMPORT_IMAGES) },
-                            onOpenDevicePdfs = { showDevicePdfSheet = true },
-                            onRequestCreateFolder = { showCreateFolderDialog = true },
-                            onOpenDocument = ::openDocumentWithLockCheck,
-                            onToggleSelect = homeViewModel::toggleSelection,
-                            onToggleSelectAll = {
-                                homeViewModel.toggleSelectAll(uiState.documents.map { it.document.id })
-                            },
-                            onClearSelection = homeViewModel::clearSelection,
-                            onSwipeDeleteDocument = { item ->
-                                runWithPinGateIfLocked(listOf(item), item.document.title) {
-                                    homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
-                                }
-                            },
-                            onRequestMoveSelected = ::handleMultiSelectMove,
-                            onRequestDeleteSelected = ::handleMultiSelectDelete,
-                            onRequestMergeSelected = ::handleMultiSelectMerge,
-                            onExportSelected = ::handleMultiSelectExport,
-                            onToggleLockSelected = ::handleMultiSelectLock,
-                            onRequestRenameSelected = ::handleMultiSelectRename,
-                            onRequestShareSelected = ::handleMultiSelectShare
-                        )
+                            MainTab.FILES -> LibraryTabContent(
+                                uiState = uiState,
+                                onSearchQueryChange = homeViewModel::onSearchQueryChange,
+                                onSelectFilter = homeViewModel::onSelectFilter,
+                                onSelectFolder = homeViewModel::onSelectFolder,
+                                onSelectSort = homeViewModel::onSelectSort,
+                                onToggleViewMode = homeViewModel::toggleFilesViewMode,
+                                onImportPdf = { dispatchTool(ScanKaroToolId.IMPORT_FILES) },
+                                onImportImages = { dispatchTool(ScanKaroToolId.IMPORT_IMAGES) },
+                                onOpenDevicePdfs = { showDevicePdfSheet = true },
+                                onRequestCreateFolder = { showCreateFolderDialog = true },
+                                onOpenDocument = ::openDocumentWithLockCheck,
+                                onToggleSelect = homeViewModel::toggleSelection,
+                                onToggleSelectAll = {
+                                    homeViewModel.toggleSelectAll(uiState.documents.map { it.document.id })
+                                },
+                                onClearSelection = homeViewModel::clearSelection,
+                                onSwipeDeleteDocument = { item ->
+                                    runWithPinGateIfLocked(listOf(item), item.document.title) {
+                                        homeViewModel.scheduleSwipeDelete(item.document.id, item.document.title)
+                                    }
+                                },
+                                onRequestMoveSelected = ::handleMultiSelectMove,
+                                onRequestDeleteSelected = ::handleMultiSelectDelete,
+                                onRequestMergeSelected = ::handleMultiSelectMerge,
+                                onExportSelected = ::handleMultiSelectExport,
+                                onToggleLockSelected = ::handleMultiSelectLock,
+                                onRequestRenameSelected = ::handleMultiSelectRename,
+                                onRequestShareSelected = ::handleMultiSelectShare,
+                                onLoadMore = homeViewModel::loadMoreDocuments
+                            )
 
-                        MainTab.TOOLS -> ToolsTabContent(
-                            initialCategory = toolsTargetCategory,
-                            isBusy = isToolBusy,
-                            onToolSelected = ::dispatchTool
-                        )
+                            MainTab.TOOLS -> ToolsTabContent(
+                                initialCategory = toolsTargetCategory,
+                                isBusy = isToolBusy,
+                                onToolSelected = ::dispatchTool
+                            )
 
-                        MainTab.ME -> SettingsTabContent(
-                            snackbarHostState = snackbarHostState,
-                            onOpenMoreSettings = onOpenMoreSettings,
-                            onOpenDevicePdfs = { showDevicePdfSheet = true }
-                        )
+                            MainTab.ME -> SettingsTabContent(
+                                snackbarHostState = snackbarHostState,
+                                onOpenMoreSettings = onOpenMoreSettings,
+                                onOpenDevicePdfs = { showDevicePdfSheet = true },
+                                pendingOrgActivationCode = pendingOrgActivationCode,
+                                onConsumeOrgActivationCode = onConsumeOrgActivationCode
+                            )
+                        }
                     }
                 }
             }
@@ -1194,6 +1225,7 @@ fun MainShellScreen(
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = subtitle,
+            expectedPinLength = uiState.settings.pinLength,
             allowDismiss = true,
             errorMessage = pinDialogError,
             lockoutRemainingSeconds = pinLockoutSeconds,

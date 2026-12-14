@@ -278,6 +278,7 @@ fun DocumentViewerScreen(
                         ViewerMessageKey.OCR_SUCCESS -> context.getString(R.string.viewer_ocr_done)
                         ViewerMessageKey.OCR_EMPTY -> context.getString(R.string.viewer_ocr_no_text)
                         ViewerMessageKey.OCR_ERROR -> event.detail.ifBlank { context.getString(R.string.viewer_ocr_failed) }
+                        ViewerMessageKey.OCR_CANCELLED -> context.getString(R.string.tool_operation_cancelled)
                         ViewerMessageKey.TABLE_SAVED -> context.getString(R.string.table_saved_toast)
                         ViewerMessageKey.TEXT_SAVED -> context.getString(R.string.text_saved_toast)
                         ViewerMessageKey.PAGE_ROTATED -> context.getString(R.string.viewer_page_rotated)
@@ -287,6 +288,7 @@ fun DocumentViewerScreen(
                         ViewerMessageKey.EXPORT_FAILED -> context.getString(R.string.viewer_export_failed)
                         ViewerMessageKey.SHARE_FAILED -> context.getString(R.string.viewer_share_failed)
                         ViewerMessageKey.NO_BARCODE_FOUND -> context.getString(R.string.barcode_none_found)
+                        ViewerMessageKey.BARCODE_SCAN_FAILED -> context.getString(R.string.barcode_scan_failed)
                         ViewerMessageKey.DOCUMENT_RENAMED -> context.getString(R.string.viewer_renamed)
                         ViewerMessageKey.SMART_RENAMED -> context.getString(R.string.viewer_smart_renamed, event.detail)
                         ViewerMessageKey.SMART_RENAME_NO_OCR -> context.getString(R.string.viewer_smart_rename_no_ocr)
@@ -511,7 +513,13 @@ fun DocumentViewerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (uiState.isRunningOcr || uiState.isMutatingPage || uiState.isExporting) {
+            val ocrProgress = uiState.ocrProgress
+            if (ocrProgress != null && uiState.isRunningOcr) {
+                com.example.ui.common.DocumentOcrProgressBanner(
+                    progress = ocrProgress,
+                    onCancel = viewModel::cancelOcr
+                )
+            } else if (uiState.isRunningOcr || uiState.isMutatingPage || uiState.isExporting) {
                 val workingDesc = stringResource(R.string.a11y_working)
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -643,6 +651,8 @@ fun DocumentViewerScreen(
                                                 }
                                                 ZoomablePageImage(
                                                     model = request,
+                                                    imageWidth = page.imageWidth,
+                                                    imageHeight = page.imageHeight,
                                                     contentDescription = stringResource(
                                                         R.string.viewer_page_indicator,
                                                         pageIdx + 1,
@@ -699,6 +709,8 @@ fun DocumentViewerScreen(
                                             }
                                             ZoomablePageImage(
                                                 model = request,
+                                                imageWidth = page.imageWidth,
+                                                imageHeight = page.imageHeight,
                                                 contentDescription = stringResource(
                                                     R.string.viewer_page_indicator,
                                                     pageIdx + 1,
@@ -912,6 +924,7 @@ fun DocumentViewerScreen(
         PinEntryDialog(
             title = stringResource(R.string.pin_unlock_doc_title),
             subtitle = stringResource(R.string.pin_unlock_doc_subtitle),
+            expectedPinLength = uiState.settings.pinLength,
             errorMessage = pinError,
             lockoutRemainingSeconds = pinLockoutSeconds,
             isVerifying = isVerifyingPin,
@@ -1199,13 +1212,15 @@ fun DocumentViewerScreen(
 }
 
 /**
- * UX-01: Zoomable document page container supporting 1x..4x pinch-to-zoom, bounded panning
- * while zoomed, and double-tap to toggle fit/2.5x magnification without hijacking single-finger
- * pager swipes when at 1x scale.
+ * UX-01, NEW-06 & NEW-07: Zoomable document page container supporting 1x..4x pinch-to-zoom,
+ * ContentScale.Fit-bounded panning while zoomed, and focal-point double-tap to toggle fit/2.5x
+ * magnification without hijacking single-finger pager swipes when at 1x scale.
  */
 @Composable
 private fun ZoomablePageImage(
     model: ImageRequest,
+    imageWidth: Int,
+    imageHeight: Int,
     contentDescription: String,
     resetKey: Any,
     onZoomChanged: (Boolean) -> Unit
@@ -1224,20 +1239,33 @@ private fun ZoomablePageImage(
             .background(MaterialTheme.colorScheme.surface)
             .clipToBounds()
             .onSizeChanged { containerSize = it }
-            .pointerInput(resetKey) {
+            .pointerInput(resetKey, imageWidth, imageHeight) {
                 detectTapGestures(
-                    onDoubleTap = {
+                    onDoubleTap = { tapOffset ->
                         if (scale > 1.05f) {
                             scale = 1f
                             offset = Offset.Zero
                         } else {
-                            scale = 2.5f
-                            offset = Offset.Zero
+                            val targetScale = 2.5f
+                            val fitted = ViewerZoomMath.computeFittedImageSize(
+                                containerWidth = containerSize.width.toFloat(),
+                                containerHeight = containerSize.height.toFloat(),
+                                imageWidth = imageWidth,
+                                imageHeight = imageHeight
+                            )
+                            scale = targetScale
+                            offset = ViewerZoomMath.computeDoubleTapOffset(
+                                tapOffset = tapOffset,
+                                containerWidth = containerSize.width.toFloat(),
+                                containerHeight = containerSize.height.toFloat(),
+                                fittedSize = fitted,
+                                targetScale = targetScale
+                            )
                         }
                     }
                 )
             }
-            .pointerInput(resetKey) {
+            .pointerInput(resetKey, imageWidth, imageHeight) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
@@ -1248,14 +1276,24 @@ private fun ZoomablePageImage(
                         val shouldHandle = pointerCount >= 2 || scale > 1.02f
                         if (shouldHandle) {
                             val newScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            val maxX = ((containerSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
-                            val maxY = ((containerSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val fitted = ViewerZoomMath.computeFittedImageSize(
+                                containerWidth = containerSize.width.toFloat(),
+                                containerHeight = containerSize.height.toFloat(),
+                                imageWidth = imageWidth,
+                                imageHeight = imageHeight
+                            )
+                            val bounds = ViewerZoomMath.computePanBounds(
+                                containerWidth = containerSize.width.toFloat(),
+                                containerHeight = containerSize.height.toFloat(),
+                                fittedSize = fitted,
+                                scale = newScale
+                            )
                             val nextOffset = if (newScale <= 1.02f) {
                                 Offset.Zero
                             } else {
                                 Offset(
-                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                    x = (offset.x + panChange.x).coerceIn(-bounds.x, bounds.x),
+                                    y = (offset.y + panChange.y).coerceIn(-bounds.y, bounds.y)
                                 )
                             }
                             scale = if (newScale < 1.02f) 1f else newScale

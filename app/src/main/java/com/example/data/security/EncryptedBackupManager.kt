@@ -10,8 +10,10 @@ import com.example.data.local.entity.DocumentEntity
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.PageEntity
 import com.example.data.storage.FileStorageManager
+import com.example.data.storage.StorageMutationLock
 import com.example.scanner.ImageProcessor
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -59,6 +61,7 @@ data class BackupFolder(
 @Serializable
 data class BackupDocument(
     val oldId: Long,
+    val sourceDocumentUuid: String = "",
     val title: String,
     val oldFolderId: Long?,
     val createdAt: Long,
@@ -68,6 +71,7 @@ data class BackupDocument(
     val docType: String,
     val isStarred: Boolean,
     val isLocked: Boolean,
+    val hasPageNumbers: Boolean = false,
     val tableJson: String?,
     val pages: List<BackupPage>
 )
@@ -83,8 +87,31 @@ data class BackupPage(
     val imageHeight: Int
 )
 
+enum class BackupDuplicatePolicy {
+    SKIP,
+    REPLACE,
+    KEEP_BOTH
+}
+
+data class BackupInspectionSummary(
+    val totalDocuments: Int,
+    val duplicateCount: Int,
+    val duplicateTitles: List<String> = emptyList()
+)
+
+sealed interface BackupInspectOutcome {
+    data class Inspected(val summary: BackupInspectionSummary) : BackupInspectOutcome
+    data object WrongPasswordOrCorrupt : BackupInspectOutcome
+    data object Failed : BackupInspectOutcome
+}
+
 sealed interface BackupRestoreResult {
-    data class Restored(val documentCount: Int, val folderCount: Int) : BackupRestoreResult
+    data class Restored(
+        val documentCount: Int,
+        val folderCount: Int,
+        val replacedCount: Int = 0,
+        val skippedCount: Int = 0
+    ) : BackupRestoreResult
     data object WrongPasswordOrCorrupt : BackupRestoreResult
     data object Failed : BackupRestoreResult
 }
@@ -116,7 +143,8 @@ class EncryptedBackupManager @Inject constructor(
     private val documentDao: DocumentDao,
     private val folderDao: FolderDao,
     private val fileStorageManager: FileStorageManager,
-    private val imageProcessor: ImageProcessor
+    private val imageProcessor: ImageProcessor,
+    private val storageMutationLock: StorageMutationLock = StorageMutationLock()
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
@@ -164,6 +192,7 @@ class EncryptedBackupManager @Inject constructor(
                         backupDocs.add(
                             BackupDocument(
                                 oldId = d.document.id,
+                                sourceDocumentUuid = d.document.sourceUuid,
                                 title = d.document.title,
                                 oldFolderId = d.document.folderId,
                                 createdAt = d.document.createdAt,
@@ -173,6 +202,7 @@ class EncryptedBackupManager @Inject constructor(
                                 docType = d.document.docType,
                                 isStarred = d.document.isStarred,
                                 isLocked = d.document.isLocked,
+                                hasPageNumbers = d.document.hasPageNumbers,
                                 tableJson = d.document.tableJson,
                                 pages = backupPages
                             )
@@ -259,16 +289,78 @@ class EncryptedBackupManager @Inject constructor(
         }
     }
 
-    suspend fun restoreEncryptedBackupFromUri(
+    suspend fun inspectEncryptedBackupFromUri(
         sourceUri: Uri,
         password: String
+    ): BackupInspectOutcome = withContext(Dispatchers.IO) {
+        val tempArchive = File(fileStorageManager.exportsCacheDir(), "inspect_${System.nanoTime()}.scankaro")
+        return@withContext try {
+            if (!fileStorageManager.copyUriToFile(sourceUri, tempArchive)) {
+                BackupInspectOutcome.Failed
+            } else {
+                inspectEncryptedBackup(tempArchive, password)
+            }
+        } finally {
+            runCatching { tempArchive.delete() }
+        }
+    }
+
+    suspend fun inspectEncryptedBackup(
+        archiveFile: File,
+        password: String
+    ): BackupInspectOutcome = withContext(Dispatchers.IO) {
+        if (!archiveFile.exists() || password.isBlank()) return@withContext BackupInspectOutcome.Failed
+        val scratchBase = fileStorageManager.exportsCacheDir()
+        val tempZip = File(scratchBase, "inspect_zip_${System.nanoTime()}.zip.tmp")
+        val stagingDir = File(scratchBase, "inspect_stage_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            if (!decryptArchiveToTempZip(archiveFile, password, tempZip)) {
+                return@withContext BackupInspectOutcome.WrongPasswordOrCorrupt
+            }
+            val extractedFiles = unpackZipSafely(tempZip, stagingDir)
+                ?: return@withContext BackupInspectOutcome.WrongPasswordOrCorrupt
+            val manifestFile = extractedFiles[MANIFEST_ENTRY]
+                ?: return@withContext BackupInspectOutcome.WrongPasswordOrCorrupt
+            val manifest = try {
+                json.decodeFromString<BackupManifest>(manifestFile.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+                return@withContext BackupInspectOutcome.WrongPasswordOrCorrupt
+            }
+
+            val duplicateTitles = mutableListOf<String>()
+            manifest.documents.forEach { bd ->
+                if (findExistingDuplicate(bd) != null) {
+                    duplicateTitles.add(bd.title)
+                }
+            }
+            BackupInspectOutcome.Inspected(
+                BackupInspectionSummary(
+                    totalDocuments = manifest.documents.size,
+                    duplicateCount = duplicateTitles.size,
+                    duplicateTitles = duplicateTitles
+                )
+            )
+        } catch (_: OutOfMemoryError) {
+            BackupInspectOutcome.Failed
+        } catch (_: Exception) {
+            BackupInspectOutcome.Failed
+        } finally {
+            runCatching { tempZip.delete() }
+            runCatching { stagingDir.deleteRecursively() }
+        }
+    }
+
+    suspend fun restoreEncryptedBackupFromUri(
+        sourceUri: Uri,
+        password: String,
+        duplicatePolicy: BackupDuplicatePolicy = BackupDuplicatePolicy.SKIP
     ): BackupRestoreResult = withContext(Dispatchers.IO) {
         val tempArchive = File(fileStorageManager.exportsCacheDir(), "restore_${System.nanoTime()}.scankaro")
         return@withContext try {
             if (!fileStorageManager.copyUriToFile(sourceUri, tempArchive)) {
                 BackupRestoreResult.Failed
             } else {
-                restoreEncryptedBackup(tempArchive, password)
+                restoreEncryptedBackup(tempArchive, password, duplicatePolicy)
             }
         } finally {
             runCatching { tempArchive.delete() }
@@ -277,7 +369,8 @@ class EncryptedBackupManager @Inject constructor(
 
     suspend fun restoreEncryptedBackup(
         archiveFile: File,
-        password: String
+        password: String,
+        duplicatePolicy: BackupDuplicatePolicy = BackupDuplicatePolicy.SKIP
     ): BackupRestoreResult = withContext(Dispatchers.IO) {
         if (!archiveFile.exists() || password.isBlank()) return@withContext BackupRestoreResult.Failed
         val scratchBase = fileStorageManager.exportsCacheDir()
@@ -301,99 +394,160 @@ class EncryptedBackupManager @Inject constructor(
                 return@withContext BackupRestoreResult.WrongPasswordOrCorrupt
             }
 
-            var restoredFolders = 0
-            var restoredDocs = 0
-            val folderIdMap = mutableMapOf<Long, Long>()
+            storageMutationLock.withLock {
+                var restoredFolders = 0
+                var restoredDocs = 0
+                var replacedDocs = 0
+                var skippedDocs = 0
+                val folderIdMap = mutableMapOf<Long, Long>()
 
-            // Restore folders (reuse existing by case-insensitive name)
-            val existingFolders = folderDao.getAllFoldersSnapshot().associateBy { it.name.lowercase() }
-            manifest.folders.forEach { bf ->
-                val existing = existingFolders[bf.name.lowercase()]
-                if (existing != null) {
-                    folderIdMap[bf.oldId] = existing.id
-                } else {
-                    val newId = folderDao.insert(
-                        FolderEntity(
-                            name = bf.name,
-                            presetKey = bf.presetKey,
-                            createdAt = bf.createdAt
+                // Restore folders (reuse existing by case-insensitive name)
+                val existingFolders = folderDao.getAllFoldersSnapshot().associateBy { it.name.lowercase() }
+                manifest.folders.forEach { bf ->
+                    val existing = existingFolders[bf.name.lowercase()]
+                    if (existing != null) {
+                        folderIdMap[bf.oldId] = existing.id
+                    } else {
+                        val newId = folderDao.insert(
+                            FolderEntity(
+                                name = bf.name,
+                                presetKey = bf.presetKey,
+                                createdAt = bf.createdAt
+                            )
                         )
-                    )
-                    if (newId > 0L) {
-                        folderIdMap[bf.oldId] = newId
-                        restoredFolders++
-                    }
-                }
-            }
-
-            // Restore documents by streaming staged page files into app-private document directories
-            manifest.documents.forEach { bd ->
-                val docDir = fileStorageManager.createDocumentDirectory()
-                val restoredPages = mutableListOf<PageEntity>()
-                var docThumbPath: String? = null
-                bd.pages.sortedBy { it.pageOrder }.forEachIndexed { idx, bp ->
-                    val stagedPage = extractedFiles[bp.archiveEntryPath] ?: return@forEachIndexed
-                    if (!stagedPage.exists() || stagedPage.length() == 0L) return@forEachIndexed
-                    val pageFile = File(docDir, "page_${idx + 1}.jpg")
-                    val tmpPage = File(docDir, "page_${idx + 1}.tmp")
-                    FileInputStream(stagedPage).use { input ->
-                        FileOutputStream(tmpPage).use { output ->
-                            input.copyTo(output, STREAM_BUFFER_BYTES)
+                        if (newId > 0L) {
+                            folderIdMap[bf.oldId] = newId
+                            restoredFolders++
                         }
                     }
-                    if (ImageProcessor.replaceFileAtomically(tmpPage, pageFile)) {
-                        if (idx == 0) {
-                            val thumbFile = File(docDir, "thumb_${System.currentTimeMillis()}.jpg")
-                            if (imageProcessor.createDownsampledThumbnail(pageFile, thumbFile)) {
-                                docThumbPath = thumbFile.absolutePath
+                }
+
+                // Restore documents by streaming staged page files into app-private document directories
+                manifest.documents.forEach { bd ->
+                    val existingDuplicate = findExistingDuplicate(bd)
+                    if (existingDuplicate != null && duplicatePolicy == BackupDuplicatePolicy.SKIP) {
+                        skippedDocs++
+                        return@forEach
+                    }
+
+                    val docDir = fileStorageManager.createDocumentDirectory()
+                    val restoredPages = mutableListOf<PageEntity>()
+                    var docThumbPath: String? = null
+                    bd.pages.sortedBy { it.pageOrder }.forEachIndexed { idx, bp ->
+                        val stagedPage = extractedFiles[bp.archiveEntryPath] ?: return@forEachIndexed
+                        if (!stagedPage.exists() || stagedPage.length() == 0L) return@forEachIndexed
+                        val pageFile = File(docDir, "page_${idx + 1}.jpg")
+                        val tmpPage = File(docDir, "page_${idx + 1}.tmp")
+                        FileInputStream(stagedPage).use { input ->
+                            FileOutputStream(tmpPage).use { output ->
+                                input.copyTo(output, STREAM_BUFFER_BYTES)
                             }
                         }
-                        val dims = imageProcessor.readImageDimensions(pageFile)
-                        restoredPages.add(
-                            PageEntity(
-                                documentId = 0L,
-                                pageOrder = idx,
-                                imagePath = pageFile.absolutePath,
-                                rotationDegrees = bp.rotationDegrees,
-                                extractedText = bp.extractedText,
-                                ocrBlocksJson = bp.ocrBlocksJson,
-                                imageWidth = if (bp.imageWidth > 0) bp.imageWidth else dims.first,
-                                imageHeight = if (bp.imageHeight > 0) bp.imageHeight else dims.second,
-                                updatedAt = bd.updatedAt
+                        if (ImageProcessor.replaceFileAtomically(tmpPage, pageFile)) {
+                            if (idx == 0) {
+                                val thumbFile = File(docDir, "thumb_${System.currentTimeMillis()}.jpg")
+                                if (imageProcessor.createDownsampledThumbnail(pageFile, thumbFile)) {
+                                    docThumbPath = thumbFile.absolutePath
+                                }
+                            }
+                            val dims = ImageProcessor.readImageDimensions(pageFile)
+                            restoredPages.add(
+                                PageEntity(
+                                    documentId = 0L,
+                                    pageOrder = idx,
+                                    imagePath = pageFile.absolutePath,
+                                    rotationDegrees = bp.rotationDegrees,
+                                    extractedText = bp.extractedText,
+                                    ocrBlocksJson = bp.ocrBlocksJson,
+                                    imageWidth = if (bp.imageWidth > 0) bp.imageWidth else dims.first,
+                                    imageHeight = if (bp.imageHeight > 0) bp.imageHeight else dims.second,
+                                    updatedAt = bd.updatedAt
+                                )
                             )
-                        )
+                        }
                     }
-                }
-                if (restoredPages.isNotEmpty()) {
-                    database.withTransaction {
-                        val docId = documentDao.insertDocument(
-                            DocumentEntity(
-                                title = bd.title,
-                                folderId = bd.oldFolderId?.let { folderIdMap[it] },
-                                tagsCsv = bd.tagsCsv,
-                                pageCount = restoredPages.size,
-                                thumbnailPath = docThumbPath,
-                                pdfPath = null,
-                                pdfDirty = true,
-                                ocrLanguage = bd.ocrLanguage,
-                                docType = bd.docType,
-                                isStarred = bd.isStarred,
-                                isLocked = bd.isLocked,
-                                tableJson = bd.tableJson,
-                                createdAt = bd.createdAt,
-                                updatedAt = bd.updatedAt
-                            )
-                        )
-                        documentDao.insertPages(restoredPages.map { it.copy(documentId = docId) })
-                        documentDao.refreshFtsIndex(docId)
-                    }
-                    restoredDocs++
-                } else {
-                    docDir.deleteRecursively()
-                }
-            }
 
-            BackupRestoreResult.Restored(documentCount = restoredDocs, folderCount = restoredFolders)
+                    if (restoredPages.isEmpty()) {
+                        docDir.deleteRecursively()
+                        return@forEach
+                    }
+
+                    if (existingDuplicate != null && duplicatePolicy == BackupDuplicatePolicy.REPLACE) {
+                        val oldDetails = documentDao.getDocumentWithDetails(existingDuplicate.id)
+                        val oldPaths = buildList {
+                            add(oldDetails?.document?.thumbnailPath)
+                            add(oldDetails?.document?.pdfPath)
+                            oldDetails?.pages?.forEach { add(it.imagePath) }
+                        }
+                        val resolvedUuid = bd.sourceDocumentUuid.ifBlank { existingDuplicate.sourceUuid }
+                        database.withTransaction {
+                            documentDao.deletePagesForDocument(existingDuplicate.id)
+                            documentDao.updateDocument(
+                                existingDuplicate.copy(
+                                    title = bd.title,
+                                    folderId = bd.oldFolderId?.let { folderIdMap[it] },
+                                    tagsCsv = bd.tagsCsv,
+                                    pageCount = restoredPages.size,
+                                    thumbnailPath = docThumbPath,
+                                    pdfPath = null,
+                                    pdfDirty = true,
+                                    ocrLanguage = bd.ocrLanguage,
+                                    docType = bd.docType,
+                                    isStarred = bd.isStarred,
+                                    isLocked = bd.isLocked,
+                                    hasPageNumbers = bd.hasPageNumbers,
+                                    tableJson = bd.tableJson,
+                                    sourceUuid = resolvedUuid,
+                                    createdAt = bd.createdAt,
+                                    updatedAt = bd.updatedAt
+                                )
+                            )
+                            documentDao.insertPages(restoredPages.map { it.copy(documentId = existingDuplicate.id) })
+                            documentDao.refreshFtsIndex(existingDuplicate.id)
+                        }
+                        fileStorageManager.deleteDocumentFiles(oldPaths)
+                        replacedDocs++
+                    } else {
+                        val resolvedUuid = when {
+                            existingDuplicate != null -> UUID.randomUUID().toString()
+                            bd.sourceDocumentUuid.isNotBlank() -> bd.sourceDocumentUuid
+                            else -> UUID.randomUUID().toString()
+                        }
+                        database.withTransaction {
+                            val docId = documentDao.insertDocument(
+                                DocumentEntity(
+                                    title = bd.title,
+                                    folderId = bd.oldFolderId?.let { folderIdMap[it] },
+                                    tagsCsv = bd.tagsCsv,
+                                    pageCount = restoredPages.size,
+                                    thumbnailPath = docThumbPath,
+                                    pdfPath = null,
+                                    pdfDirty = true,
+                                    ocrLanguage = bd.ocrLanguage,
+                                    docType = bd.docType,
+                                    isStarred = bd.isStarred,
+                                    isLocked = bd.isLocked,
+                                    hasPageNumbers = bd.hasPageNumbers,
+                                    tableJson = bd.tableJson,
+                                    sourceUuid = resolvedUuid,
+                                    createdAt = bd.createdAt,
+                                    updatedAt = bd.updatedAt
+                                )
+                            )
+                            documentDao.insertPages(restoredPages.map { it.copy(documentId = docId) })
+                            documentDao.refreshFtsIndex(docId)
+                        }
+                        restoredDocs++
+                    }
+                }
+
+                BackupRestoreResult.Restored(
+                    documentCount = restoredDocs,
+                    folderCount = restoredFolders,
+                    replacedCount = replacedDocs,
+                    skippedCount = skippedDocs
+                )
+            }
         } catch (_: OutOfMemoryError) {
             BackupRestoreResult.Failed
         } catch (_: Exception) {
@@ -402,6 +556,17 @@ class EncryptedBackupManager @Inject constructor(
             runCatching { tempZip.delete() }
             runCatching { stagingDir.deleteRecursively() }
         }
+    }
+
+    private suspend fun findExistingDuplicate(bd: BackupDocument): DocumentEntity? {
+        if (bd.sourceDocumentUuid.isNotBlank()) {
+            documentDao.findBySourceUuid(bd.sourceDocumentUuid)?.let { return it }
+        }
+        return documentDao.findByLegacyFingerprint(
+            title = bd.title,
+            createdAt = bd.createdAt,
+            pageCount = bd.pages.size
+        )
     }
 
     private fun decryptArchiveToTempZip(
@@ -497,40 +662,65 @@ class EncryptedBackupManager @Inject constructor(
         }
     }
 
+    /**
+     * NEW-04: Streams legacy SKBK1 decryption via chunked Cipher.update/doFinal with a strict
+     * 32 MB size cap instead of loading the entire raw archive + slices into RAM with readBytes().
+     */
     private fun decryptLegacyV1(
         archiveFile: File,
         password: String,
         targetZip: File
     ): Boolean {
-        if (archiveFile.length() > MAX_LEGACY_V1_ARCHIVE_BYTES) return false
+        val fileLen = archiveFile.length()
+        val headerLen = MAGIC_HEADER_V1.size + 1 + SALT_BYTES + IV_BYTES
+        if (fileLen <= headerLen + GCM_TAG_BYTES || fileLen > MAX_LEGACY_V1_ARCHIVE_BYTES) {
+            return false
+        }
         return try {
-            val raw = archiveFile.readBytes()
-            val headerLen = MAGIC_HEADER_V1.size + 1 + SALT_BYTES + IV_BYTES
-            if (raw.size <= headerLen + GCM_TAG_BYTES) return false
-            val kdfId = raw[MAGIC_HEADER_V1.size]
-            if (kdfId != KDF_PBKDF2_SHA256 && kdfId != KDF_PBKDF2_SHA1) return false
+            DataInputStream(BufferedInputStream(FileInputStream(archiveFile), STREAM_BUFFER_BYTES)).use { dis ->
+                val magic = ByteArray(MAGIC_HEADER_V1.size)
+                dis.readFully(magic)
+                if (!magic.contentEquals(MAGIC_HEADER_V1)) return false
+                val kdfId = dis.readByte()
+                if (kdfId != KDF_PBKDF2_SHA256 && kdfId != KDF_PBKDF2_SHA1) return false
 
-            val saltStart = MAGIC_HEADER_V1.size + 1
-            val ivStart = saltStart + SALT_BYTES
-            val cipherStart = ivStart + IV_BYTES
-            val salt = raw.copyOfRange(saltStart, ivStart)
-            val iv = raw.copyOfRange(ivStart, cipherStart)
-            val cipherBytes = raw.copyOfRange(cipherStart, raw.size)
+                val salt = ByteArray(SALT_BYTES)
+                dis.readFully(salt)
+                val iv = ByteArray(IV_BYTES)
+                dis.readFully(iv)
 
-            val (_, key) = deriveAesKey(
-                password = password,
-                salt = salt,
-                iterations = KDF_ITERATIONS_V1,
-                requestedKdfId = kdfId
-            )
-            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            val zipBytes = cipher.doFinal(cipherBytes)
-            targetZip.writeBytes(zipBytes)
+                val (_, key) = deriveAesKey(
+                    password = password,
+                    salt = salt,
+                    iterations = KDF_ITERATIONS_V1,
+                    requestedKdfId = kdfId
+                )
+                val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+
+                BufferedOutputStream(FileOutputStream(targetZip), STREAM_BUFFER_BYTES).use { out ->
+                    val inBuf = ByteArray(CHUNK_SIZE_BYTES)
+                    while (true) {
+                        val read = dis.read(inBuf)
+                        if (read == -1) break
+                        val updated = cipher.update(inBuf, 0, read)
+                        if (updated != null && updated.isNotEmpty()) {
+                            out.write(updated)
+                        }
+                    }
+                    val finalBytes = cipher.doFinal()
+                    if (finalBytes != null && finalBytes.isNotEmpty()) {
+                        out.write(finalBytes)
+                    }
+                    out.flush()
+                }
+            }
             true
         } catch (_: AEADBadTagException) {
+            runCatching { targetZip.delete() }
             false
         } catch (_: Exception) {
+            runCatching { targetZip.delete() }
             false
         }
     }
@@ -700,6 +890,6 @@ class EncryptedBackupManager @Inject constructor(
         private const val MAX_ZIP_ENTRIES = 2_000
         private const val MAX_SINGLE_ENTRY_BYTES = 25L * 1024L * 1024L
         private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 250L * 1024L * 1024L
-        private const val MAX_LEGACY_V1_ARCHIVE_BYTES = 64L * 1024L * 1024L
+        internal const val MAX_LEGACY_V1_ARCHIVE_BYTES = 32L * 1024L * 1024L
     }
 }

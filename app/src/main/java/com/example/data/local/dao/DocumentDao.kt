@@ -57,6 +57,50 @@ interface DocumentDao {
     fun observeAllDocuments(): Flow<List<DocumentWithDetails>>
 
     @Transaction
+    @Query("SELECT * FROM documents ORDER BY updatedAt DESC LIMIT :limit")
+    fun observeRecentDocuments(limit: Int): Flow<List<DocumentWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM documents
+        WHERE (:folderId IS NULL OR folderId = :folderId)
+          AND (:docType IS NULL OR docType = :docType)
+          AND (:onlyStarred = 0 OR isStarred = 1)
+          AND (:minUpdatedAt <= 0 OR updatedAt >= :minUpdatedAt)
+        ORDER BY
+          CASE WHEN :sortKey = 'NAME' THEN LOWER(title) END ASC,
+          CASE WHEN :sortKey = 'PAGES' THEN pageCount END DESC,
+          updatedAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observeDocumentsWindow(
+        folderId: Long?,
+        docType: String?,
+        onlyStarred: Int,
+        minUpdatedAt: Long,
+        sortKey: String,
+        limit: Int
+    ): Flow<List<DocumentWithDetails>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM documents
+        WHERE (:folderId IS NULL OR folderId = :folderId)
+          AND (:docType IS NULL OR docType = :docType)
+          AND (:onlyStarred = 0 OR isStarred = 1)
+          AND (:minUpdatedAt <= 0 OR updatedAt >= :minUpdatedAt)
+        """
+    )
+    fun observeMatchingDocumentCount(
+        folderId: Long?,
+        docType: String?,
+        onlyStarred: Int,
+        minUpdatedAt: Long
+    ): Flow<Int>
+
+    @Transaction
     @Query("SELECT * FROM documents WHERE folderId = :folderId ORDER BY updatedAt DESC")
     fun observeDocumentsByFolder(folderId: Long): Flow<List<DocumentWithDetails>>
 
@@ -69,6 +113,12 @@ interface DocumentDao {
 
     @Query("SELECT COUNT(*) FROM documents WHERE isLocked = 1")
     suspend fun getLockedDocumentCount(): Int
+
+    @Query("SELECT * FROM documents WHERE sourceUuid = :sourceUuid LIMIT 1")
+    suspend fun findBySourceUuid(sourceUuid: String): DocumentEntity?
+
+    @Query("SELECT * FROM documents WHERE title = :title AND createdAt = :createdAt AND pageCount = :pageCount LIMIT 1")
+    suspend fun findByLegacyFingerprint(title: String, createdAt: Long, pageCount: Int): DocumentEntity?
 
     @Transaction
     @Query(
@@ -134,6 +184,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET isLocked = :isLocked, updatedAt = :updatedAt WHERE id = :documentId")
     suspend fun setDocumentLocked(documentId: Long, isLocked: Boolean, updatedAt: Long)
 
+    @Query("UPDATE documents SET hasPageNumbers = :hasPageNumbers, updatedAt = :updatedAt WHERE id = :documentId")
+    suspend fun setHasPageNumbers(documentId: Long, hasPageNumbers: Boolean, updatedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPages(pages: List<PageEntity>): List<Long>
 
@@ -145,6 +198,9 @@ interface DocumentDao {
 
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deletePageById(pageId: Long)
+
+    @Query("DELETE FROM pages WHERE documentId = :documentId")
+    suspend fun deletePagesForDocument(documentId: Long)
 
     @Query("DELETE FROM documents WHERE id = :documentId")
     suspend fun deleteDocumentById(documentId: Long)

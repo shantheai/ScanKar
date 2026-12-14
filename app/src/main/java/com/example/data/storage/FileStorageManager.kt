@@ -233,7 +233,11 @@ class FileStorageManager @Inject constructor(
         return (before - after).coerceAtLeast(0L)
     }
 
-    fun pruneOrphanDirectories(referencedPaths: Set<String>): Int {
+    fun pruneOrphanDirectories(
+        referencedPaths: Set<String>,
+        minAgeMs: Long = DEFAULT_ORPHAN_GRACE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
         val canonicalReferencedFiles = referencedPaths
             .filter { it.isNotBlank() }
             .mapNotNull { path ->
@@ -268,6 +272,10 @@ class FileStorageManager @Inject constructor(
                 } catch (_: Exception) {
                     return@forEach
                 }
+                val newestMtime = newestModifiedTime(child)
+                if (minAgeMs > 0L && (nowMs - newestMtime) < minAgeMs) {
+                    return@forEach
+                }
                 if (child.isDirectory && canonical !in canonicalReferencedDirs) {
                     if (child.deleteRecursively()) removed++
                 } else if (child.isFile && canonical !in canonicalReferencedFiles) {
@@ -276,6 +284,17 @@ class FileStorageManager @Inject constructor(
             }
         }
         return removed
+    }
+
+    private fun newestModifiedTime(target: File): Long {
+        var newest = target.lastModified()
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { nested ->
+                val nestedMtime = newestModifiedTime(nested)
+                if (nestedMtime > newest) newest = nestedMtime
+            }
+        }
+        return newest
     }
 
     private fun deleteChildrenQuietly(dir: File) {
@@ -295,6 +314,8 @@ class FileStorageManager @Inject constructor(
     }
 
     companion object {
+        const val DEFAULT_ORPHAN_GRACE_MS = 10L * 60L * 1000L
+
         internal fun sanitizeExportFileName(fileName: String): String {
             val baseOnly = fileName
                 .replace('\\', '/')
