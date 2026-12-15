@@ -186,7 +186,7 @@ class PdfBoxAndBackupTest {
                 pdfGenerator = pdfGen,
                 pdfBoxEngine = pdfBoxEngine,
                 ooxmlExporter = OoxmlExporter(),
-                pptxExporter = PptxExporter(),
+                pptxExporter = PptxExporter(imageProcessor),
                 idCardComposer = IdCardComposer(imageProcessor),
                 appLockSessionManager = lockSession
             )

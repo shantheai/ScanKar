@@ -11,11 +11,18 @@ import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class PdfProtectionType {
+    NONE,
+    PERMISSION_ONLY,
+    USER_PASSWORD
+}
 
 data class TargetSizePdfResult(
     val outputFile: File,
@@ -56,6 +63,9 @@ class PdfBoxEngine @Inject constructor(
             merger.destinationFileName = temp.absolutePath
             merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (ce: CancellationException) {
+            temp.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             temp.delete()
             false
@@ -91,6 +101,9 @@ class PdfBoxEngine @Inject constructor(
                 }
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (ce: CancellationException) {
+            temp.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             temp.delete()
             false
@@ -126,6 +139,9 @@ class PdfBoxEngine @Inject constructor(
                 doc.save(temp)
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (ce: CancellationException) {
+            temp.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             temp.delete()
             false
@@ -146,7 +162,8 @@ class PdfBoxEngine @Inject constructor(
         inputFile: File,
         outputFile: File,
         userPassword: String,
-        ownerPassword: String? = null
+        ownerPassword: String? = null,
+        allowContentExtraction: Boolean = true
     ): Boolean {
         if (!inputFile.exists() || userPassword.isBlank()) return false
         val effectiveOwnerPassword = if (!ownerPassword.isNullOrBlank()) {
@@ -160,7 +177,7 @@ class PdfBoxEngine @Inject constructor(
             PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val accessPermission = AccessPermission().apply {
                     setCanPrint(true)
-                    setCanExtractContent(true)
+                    setCanExtractContent(allowContentExtraction)
                     setCanModify(false)
                 }
                 val policy = StandardProtectionPolicy(effectiveOwnerPassword, userPassword, accessPermission).apply {
@@ -171,6 +188,9 @@ class PdfBoxEngine @Inject constructor(
                 doc.save(temp)
             }
             ImageProcessor.replaceFileAtomically(temp, outputFile)
+        } catch (ce: CancellationException) {
+            temp.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             temp.delete()
             false
@@ -206,6 +226,9 @@ class PdfBoxEngine @Inject constructor(
                     PdfUnlockResult.Failed
                 }
             }
+        } catch (ce: CancellationException) {
+            temp.delete()
+            throw ce
         } catch (_: InvalidPasswordException) {
             temp.delete()
             PdfUnlockResult.WrongPassword
@@ -218,18 +241,29 @@ class PdfBoxEngine @Inject constructor(
         }
     }
 
-    fun isPdfEncrypted(inputFile: File): Boolean {
-        if (!inputFile.exists()) return false
+    /**
+     * SEC-04: Distinguishes unencrypted PDFs, owner/permission-only restricted PDFs (empty user
+     * password), and user-password-protected PDFs so Unlock PDF can present accurate UI.
+     */
+    fun inspectPdfProtection(inputFile: File): PdfProtectionType {
+        if (!inputFile.exists()) return PdfProtectionType.NONE
         return try {
-            PDDocument.load(inputFile, MemoryUsageSetting.setupTempFileOnly()).use { it.isEncrypted }
+            PDDocument.load(inputFile, "", MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                if (doc.isEncrypted) PdfProtectionType.PERMISSION_ONLY else PdfProtectionType.NONE
+            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: InvalidPasswordException) {
-            true
+            PdfProtectionType.USER_PASSWORD
         } catch (_: OutOfMemoryError) {
-            false
+            PdfProtectionType.NONE
         } catch (_: Exception) {
-            false
+            PdfProtectionType.NONE
         }
     }
+
+    fun isPdfEncrypted(inputFile: File): Boolean =
+        inspectPdfProtection(inputFile) != PdfProtectionType.NONE
 
     /**
      * Binary-search Target-KB PDF compressor tailored for government portals (SSC, UPSC, DigiLocker,
@@ -371,7 +405,7 @@ class PdfBoxEngine @Inject constructor(
                         reqWidth = maxPx,
                         reqHeight = maxPx,
                         preferredConfig = Bitmap.Config.RGB_565
-                    ) ?: return@forEachIndexed
+                    ) ?: return false
                     try {
                         val isLandscape = bmp.width > bmp.height
                         val rect = if (isLandscape) {
@@ -400,10 +434,13 @@ class PdfBoxEngine @Inject constructor(
                     }
                     onPageDone(idx + 1, total)
                 }
-                if (doc.numberOfPages == 0) return false
+                if (doc.numberOfPages != total) return false
                 doc.save(outputPdf)
             }
             outputPdf.exists() && outputPdf.length() > 0L
+        } catch (ce: CancellationException) {
+            outputPdf.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             outputPdf.delete()
             false

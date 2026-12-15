@@ -10,7 +10,7 @@ import java.util.zip.ZipFile
 
 class PptxExporterTest {
 
-    private val exporter = PptxExporter()
+    private val exporter = PptxExporter(ImageProcessor())
 
     @Test
     fun `writePptx creates valid OOXML presentation with embedded slides`() {

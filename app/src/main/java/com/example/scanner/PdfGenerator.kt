@@ -21,6 +21,7 @@ import com.example.data.model.PdfPageSizeMode
 import com.example.data.model.PdfQuality
 import com.example.ocr.OcrEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -74,21 +75,6 @@ class PdfGenerator @Inject constructor(
         runCatching { ResourcesCompat.getFont(context, R.font.inter) }.getOrNull()
     }
 
-    fun generatePdfFromImages(
-        pageImageFiles: List<File>,
-        outputPdfFile: File
-    ): Boolean {
-        return generatePdfFromPages(
-            pages = pageImageFiles.map { PdfPageInput(imageFile = it) },
-            outputPdfFile = outputPdfFile,
-            options = PdfBuildOptions(
-                searchable = false,
-                quality = PdfQuality.STANDARD,
-                pageSizeMode = PdfPageSizeMode.FIT_IMAGE
-            )
-        )
-    }
-
     /**
      * Generates a watermark-free PDF from [pages], optionally embedding a selectable/
      * searchable per-word OCR text layer painted ON TOP of the page image so text highlights
@@ -113,12 +99,17 @@ class PdfGenerator @Inject constructor(
             color = Color.argb(1, 0, 0, 0)
         }
         val maxPx = options.quality.maxRenderPx
-        val decodeConfig = preferredBitmapConfigForQuality(options.quality)
         var addedPages = 0
 
         try {
             for (index in validPages.indices) {
                 val pageInput = validPages[index]
+                val (rawW, rawH) = if (pageInput.sourceWidth > 0 && pageInput.sourceHeight > 0) {
+                    pageInput.sourceWidth to pageInput.sourceHeight
+                } else {
+                    ImageProcessor.readImageDimensions(pageInput.imageFile)
+                }
+                val decodeConfig = preferredBitmapConfigForPage(options.quality, rawW, rawH)
                 val bitmap = imageProcessor.decodeSampledBitmap(
                     file = pageInput.imageFile,
                     reqWidth = maxPx,
@@ -176,6 +167,8 @@ class PdfGenerator @Inject constructor(
                     runCatching { tempPdf.delete() }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: OutOfMemoryError) {
             return false
         } catch (_: Exception) {
@@ -287,19 +280,6 @@ class PdfGenerator @Inject constructor(
         }
     }
 
-    fun exportPdfToDownloads(
-        sourcePdfFile: File,
-        documentTitle: String
-    ): ExportFileResult? {
-        val base = SmartNameGenerator.sanitizeFileName(documentTitle)
-        val fileName = if (base.endsWith(".pdf", ignoreCase = true)) base else "$base.pdf"
-        return saveFileToDownloads(
-            sourceFile = sourcePdfFile,
-            displayName = fileName,
-            mimeType = MIME_PDF
-        )
-    }
-
     /**
      * Saves any exported file (PDF, XLSX, DOCX, TXT, PPTX, SCANKARO) into public
      * Downloads/ScanKaro on Android 10+ via zero-permission [MediaStore.Downloads], or
@@ -336,12 +316,18 @@ class PdfGenerator @Inject constructor(
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(itemUri, values, null, null)
+                    // BUG-17: Query back actual MediaStore DISPLAY_NAME in case Android renamed
+                    // a filename collision (e.g., "Scan (1).pdf").
+                    val actualName = queryStoredDisplayName(resolver, itemUri) ?: safeName
                     return ExportFileResult(
-                        fileName = safeName,
+                        fileName = actualName,
                         mimeType = mimeType,
                         shareUri = itemUri,
                         savedToDownloads = true
                     )
+                } catch (ce: CancellationException) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    throw ce
                 } catch (_: Exception) {
                     runCatching { resolver.delete(itemUri, null, null) }
                 }
@@ -363,6 +349,26 @@ class PdfGenerator @Inject constructor(
                 shareUri = providerUri,
                 savedToDownloads = false
             )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryStoredDisplayName(
+        resolver: android.content.ContentResolver,
+        uri: Uri
+    ): String? {
+        return try {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                }
         } catch (_: Exception) {
             null
         }
@@ -377,6 +383,8 @@ class PdfGenerator @Inject constructor(
 
         private const val A4_WIDTH_PT = 595
         private const val A4_HEIGHT_PT = 842
+        internal const val MAX_PDF_PAGE_PT = 14_400
+        internal const val STANDARD_ARGB_MAX_PIXELS = 6_000_000L
 
         internal data class PdfPageGeometry(
             val pageWidth: Int,
@@ -394,17 +402,20 @@ class PdfGenerator @Inject constructor(
             val isLandscape = safeW > safeH
             return when (mode) {
                 PdfPageSizeMode.FIT_IMAGE -> {
-                    // Preserve exact image aspect ratio without white letterbox bars (PERF-02)
-                    val aspect = safeW.toFloat() / safeH.toFloat()
-                    val pageWidth: Int
-                    val pageHeight: Int
-                    if (isLandscape) {
-                        pageWidth = A4_HEIGHT_PT
-                        pageHeight = (A4_HEIGHT_PT / aspect).roundToInt().coerceIn(220, 1400)
-                    } else {
-                        pageWidth = A4_WIDTH_PT
-                        pageHeight = (A4_WIDTH_PT / aspect).roundToInt().coerceIn(220, 1400)
+                    // BUG-03: Preserve exact scan aspect ratio (including tall thermal receipts
+                    // and wide banners) up to the PDF standard 14,400 pt page limit without
+                    // distorting aspect ratio via arbitrary 220..1400 clamps.
+                    val aspect = safeW.toDouble() / safeH.toDouble()
+                    var rawWidth = if (isLandscape) A4_HEIGHT_PT.toDouble() else A4_WIDTH_PT.toDouble()
+                    var rawHeight = rawWidth / aspect
+                    val maxDim = maxOf(rawWidth, rawHeight)
+                    if (maxDim > MAX_PDF_PAGE_PT) {
+                        val downScale = MAX_PDF_PAGE_PT.toDouble() / maxDim
+                        rawWidth *= downScale
+                        rawHeight *= downScale
                     }
+                    val pageWidth = rawWidth.roundToInt().coerceIn(1, MAX_PDF_PAGE_PT)
+                    val pageHeight = rawHeight.roundToInt().coerceIn(1, MAX_PDF_PAGE_PT)
                     PdfPageGeometry(pageWidth, pageHeight, Rect(0, 0, pageWidth, pageHeight))
                 }
                 PdfPageSizeMode.A4 -> {
@@ -428,6 +439,24 @@ class PdfGenerator @Inject constructor(
                 PdfQuality.HIGH -> Bitmap.Config.ARGB_8888
                 PdfQuality.STANDARD -> Bitmap.Config.RGB_565
             }
+
+        /**
+         * QLY P2: Use full 32-bit ARGB_8888 for HIGH always, and also for STANDARD pages
+         * under 6 MP (eliminating RGB_565 gradient banding while guarding RAM on huge scans).
+         */
+        internal fun preferredBitmapConfigForPage(
+            quality: PdfQuality,
+            widthPx: Int,
+            heightPx: Int
+        ): Bitmap.Config {
+            if (quality == PdfQuality.HIGH) return Bitmap.Config.ARGB_8888
+            val pixels = widthPx.coerceAtLeast(0).toLong() * heightPx.coerceAtLeast(0).toLong()
+            return if (pixels in 1L until STANDARD_ARGB_MAX_PIXELS) {
+                Bitmap.Config.ARGB_8888
+            } else {
+                Bitmap.Config.RGB_565
+            }
+        }
 
         fun sanitizeFileName(raw: String): String = SmartNameGenerator.sanitizeFileName(raw)
     }

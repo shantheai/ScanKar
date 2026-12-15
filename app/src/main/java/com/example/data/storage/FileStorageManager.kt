@@ -272,14 +272,61 @@ class FileStorageManager @Inject constructor(
                 } catch (_: Exception) {
                     return@forEach
                 }
-                val newestMtime = newestModifiedTime(child)
-                if (minAgeMs > 0L && (nowMs - newestMtime) < minAgeMs) {
-                    return@forEach
-                }
-                if (child.isDirectory && canonical !in canonicalReferencedDirs) {
-                    if (child.deleteRecursively()) removed++
+                if (child.isDirectory) {
+                    if (canonical !in canonicalReferencedDirs) {
+                        val newestMtime = newestModifiedTime(child)
+                        if (minAgeMs <= 0L || (nowMs - newestMtime) >= minAgeMs) {
+                            if (child.deleteRecursively()) removed++
+                        }
+                    } else {
+                        // DATA-04: Also sweep unreferenced files inside active document directories
+                        // (e.g., stale cached doc_*.pdf, old thumb_*.jpg, crashed *.staged_*.tmp,
+                        // or orphaned page JPEGs) that have aged past the grace window.
+                        removed += pruneUnreferencedNestedFiles(
+                            dir = child,
+                            canonicalReferencedFiles = canonicalReferencedFiles,
+                            minAgeMs = minAgeMs,
+                            nowMs = nowMs
+                        )
+                    }
                 } else if (child.isFile && canonical !in canonicalReferencedFiles) {
-                    if (child.delete()) removed++
+                    if (minAgeMs <= 0L || (nowMs - child.lastModified()) >= minAgeMs) {
+                        if (child.delete()) removed++
+                    }
+                }
+            }
+        }
+        return removed
+    }
+
+    private fun pruneUnreferencedNestedFiles(
+        dir: File,
+        canonicalReferencedFiles: Set<String>,
+        minAgeMs: Long,
+        nowMs: Long
+    ): Int {
+        var removed = 0
+        dir.listFiles()?.forEach { entry ->
+            val canonical = try {
+                entry.canonicalPath
+            } catch (_: Exception) {
+                return@forEach
+            }
+            if (entry.isDirectory) {
+                removed += pruneUnreferencedNestedFiles(
+                    dir = entry,
+                    canonicalReferencedFiles = canonicalReferencedFiles,
+                    minAgeMs = minAgeMs,
+                    nowMs = nowMs
+                )
+                if (entry.listFiles().isNullOrEmpty() &&
+                    (minAgeMs <= 0L || (nowMs - entry.lastModified()) >= minAgeMs)
+                ) {
+                    if (entry.delete()) removed++
+                }
+            } else if (entry.isFile && canonical !in canonicalReferencedFiles) {
+                if (minAgeMs <= 0L || (nowMs - entry.lastModified()) >= minAgeMs) {
+                    if (entry.delete()) removed++
                 }
             }
         }

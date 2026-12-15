@@ -118,6 +118,23 @@ class KeystoreCryptoHelper @Inject constructor() {
     fun isEncrypted(storedValue: String?): Boolean =
         !storedValue.isNullOrEmpty() && (storedValue.startsWith(PREFIX_V2) || storedValue.startsWith(PREFIX_V1))
 
+    /**
+     * Deletes the Android Keystore entry (and any local JVM test key) so a fresh AES-256-GCM key
+     * can be generated after an OS/hardware Keystore invalidation (SEC-01).
+     */
+    fun resetMasterKey(): Boolean = synchronized(lock) {
+        testOnlyKey = null
+        try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+            true
+        } catch (_: Exception) {
+            isLocalJvmTestEnvironment()
+        }
+    }
+
     private fun getOrCreateSecretKey(): SecretKey? {
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

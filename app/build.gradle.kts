@@ -1,13 +1,9 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.dagger.hilt.android)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 android {
@@ -18,8 +14,8 @@ android {
     applicationId = "in.scankaro.app"
     minSdk = 23
     targetSdk = 36
-    versionCode = 10
-    versionName = "0.1.0"
+    versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(11) ?: 11
+    versionName = "0.1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -70,10 +66,6 @@ android {
     getByName("debug").assets.directories.add("$projectDir/schemas")
     getByName("androidTest").assets.directories.add("$projectDir/schemas")
   }
-  sourceSets {
-    getByName("debug").assets.directories.add("$projectDir/schemas")
-    getByName("androidTest").assets.directories.add("$projectDir/schemas")
-  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
@@ -81,17 +73,9 @@ android {
   }
 }
 
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-}
-
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 configurations.all {
   resolutionStrategy {

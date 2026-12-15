@@ -179,9 +179,16 @@ fun DocumentViewerScreen(
     val isLockedDocUnlocked = viewModel.documentId in unlockedDocumentIds
     val requiresLockGate = details != null &&
         details.document.isLocked &&
-        uiState.settings.hasPinConfigured &&
         !isLockedDocUnlocked
     val hasUnsavedEdits = (uiState.tableDirty || uiState.textDirty) && !requiresLockGate
+
+    var consumedInitialReorder by remember(viewModel.documentId) { mutableStateOf(false) }
+    LaunchedEffect(viewModel.openReorderOnStart, pages.size, requiresLockGate) {
+        if (viewModel.openReorderOnStart && !consumedInitialReorder && !requiresLockGate && pages.size > 1) {
+            consumedInitialReorder = true
+            showReorderSheet = true
+        }
+    }
 
     DisposableEffect(details?.document?.isLocked) {
         viewModel.setViewingLockedDocument(details?.document?.isLocked == true)
@@ -879,6 +886,13 @@ fun DocumentViewerScreen(
                         onAddBlock = { viewModel.addTextBlock(pageIndex = currentPageIndex) },
                         onDeleteBlock = { viewModel.deleteTextBlock(it) },
                         onSave = { viewModel.saveTextBlocks() },
+                        isLowConfidence = uiState.isLowOcrConfidence,
+                        onRetryHindi = {
+                            viewModel.retryOcrWithLanguage(OcrLanguage.HINDI, currentPageIndex)
+                        },
+                        onRetryEnglish = {
+                            viewModel.retryOcrWithLanguage(OcrLanguage.ENGLISH, currentPageIndex)
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1089,6 +1103,7 @@ fun DocumentViewerScreen(
             pageCount = pages.size.coerceAtLeast(1),
             hasTable = uiState.editableTable?.isEmpty() == false,
             organizationMode = uiState.settings.organizationModeEnabled,
+            isLockedDocument = details.document.isLocked,
             defaultSearchablePdf = uiState.settings.defaultSearchablePdf,
             defaultPdfQuality = uiState.settings.defaultPdfQuality,
             defaultPdfPageSizeMode = uiState.settings.defaultPdfPageSizeMode,
@@ -1125,11 +1140,11 @@ fun DocumentViewerScreen(
                     chooserTitle = context.getString(R.string.action_share)
                 )
             },
-            onExport = { fileName, format, searchable, quality, range, password, pageSizeMode ->
-                viewModel.exportDocument(fileName, format, searchable, quality, range, password, pageSizeMode)
+            onExport = { fileName, format, searchable, quality, range, password, pageSizeMode, allowCopy ->
+                viewModel.exportDocument(fileName, format, searchable, quality, range, password, pageSizeMode, allowCopy)
             },
-            onShare = { fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode ->
-                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode)
+            onShare = { fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode, allowCopy ->
+                viewModel.exportAndShare(fileName, format, searchable, quality, range, preferWhatsApp, password, pageSizeMode, allowCopy)
             }
         )
     }

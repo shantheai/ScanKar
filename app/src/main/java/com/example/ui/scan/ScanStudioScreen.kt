@@ -265,6 +265,9 @@ fun ScanStudioScreen(
     LaunchedEffect(activeMode) {
         val idx = allModes.indexOf(activeMode).coerceAtLeast(0)
         modeListState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+        if (activeMode == ScanStudioMode.MEGA_SCAN) {
+            autoCaptureEnabled = true
+        }
         if (activeMode != ScanStudioMode.ID_CARDS) {
             viewModel.clearIdCardSession()
         }
@@ -406,7 +409,7 @@ fun ScanStudioScreen(
     }
 
     val showBatchCapturedBar = retakePageIndex == null &&
-        (activeMode == ScanStudioMode.BATCH || activeMode == ScanStudioMode.SINGLE) &&
+        (activeMode == ScanStudioMode.BATCH || activeMode == ScanStudioMode.MEGA_SCAN || activeMode == ScanStudioMode.SINGLE) &&
         reviewPages.isNotEmpty()
 
     Scaffold(
@@ -650,12 +653,14 @@ fun ScanStudioScreen(
                                     val delta = prev?.maxCornerDelta(smoothed) ?: 1f
                                     liveDetectedQuad = smoothed
                                     val now = android.os.SystemClock.elapsedRealtime()
-                                    if (autoCaptureEnabled && supportsLiveEdge && !isTakingPhoto && !isProcessing && !showAllFeatures && delta < 0.032f) {
+                                    val holdMs = if (activeMode == ScanStudioMode.MEGA_SCAN) 500f else 780f
+                                    val cooldownMs = if (activeMode == ScanStudioMode.MEGA_SCAN) 1_000L else 2_000L
+                                    if (autoCaptureEnabled && supportsLiveEdge && retakePageIndex == null && !isTakingPhoto && !isProcessing && !showAllFeatures && delta < 0.032f) {
                                         if (stableSinceMs == 0L) stableSinceMs = now
                                         val elapsed = now - stableSinceMs
-                                        val progress = (elapsed / 780f).coerceIn(0f, 1f)
+                                        val progress = (elapsed / holdMs).coerceIn(0f, 1f)
                                         liveStabilityProgress = progress
-                                        if (progress >= 1f && (now - lastAutoCaptureMs) >= 2_000L) {
+                                        if (progress >= 1f && (now - lastAutoCaptureMs) >= cooldownMs) {
                                             lastAutoCaptureMs = now
                                             stableSinceMs = 0L
                                             liveStabilityProgress = 0f
@@ -711,6 +716,25 @@ fun ScanStudioScreen(
                                 color = Color.White.copy(alpha = 0.9f),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
+                        }
+
+                        if (activeMode == ScanStudioMode.MEGA_SCAN && retakePageIndex == null && appendTargetId == null) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 12.dp, top = 12.dp)
+                                    .testTag("scan_mega_counter_badge")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.mega_scan_capturing_badge, reviewPages.size),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
                         }
 
                         if (appendTargetId != null && retakePageIndex == null) {
@@ -1398,6 +1422,7 @@ private fun scanModeLabelRes(mode: ScanStudioMode): Int = when (mode) {
     ScanStudioMode.TO_EXCEL -> R.string.tool_to_excel
     ScanStudioMode.SINGLE -> R.string.scan_mode_single
     ScanStudioMode.BATCH -> R.string.scan_mode_batch
+    ScanStudioMode.MEGA_SCAN -> R.string.tool_mega_scan
     ScanStudioMode.ID_CARDS -> R.string.tool_id_cards
     ScanStudioMode.QUESTION_SET -> R.string.tool_question_set
     ScanStudioMode.EXTRACT_TEXT -> R.string.tool_extract_text

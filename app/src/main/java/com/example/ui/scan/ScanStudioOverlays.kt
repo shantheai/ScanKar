@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FilterFrames
@@ -299,6 +300,18 @@ fun ModeGuidanceOverlay(
                 )
             }
 
+            ScanStudioMode.MEGA_SCAN -> {
+                if (!showLiveQuad) {
+                    CornerFrameCanvas(color = teal.copy(alpha = 0.85f))
+                }
+                GuidanceHintPill(
+                    text = stringResource(R.string.scan_hint_mega_scan),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 18.dp)
+                )
+            }
+
             ScanStudioMode.BATCH -> {
                 if (!showLiveQuad) {
                     CornerFrameCanvas(color = teal.copy(alpha = 0.72f))
@@ -468,6 +481,7 @@ fun AllFeaturesOverlay(
             entries = listOf(
                 FeatureGridEntry(ScanStudioMode.SINGLE, R.string.scan_mode_single, Icons.Default.Description),
                 FeatureGridEntry(ScanStudioMode.BATCH, R.string.scan_mode_batch, Icons.Default.FilterNone),
+                FeatureGridEntry(ScanStudioMode.MEGA_SCAN, R.string.tool_mega_scan, Icons.Default.BurstMode),
                 FeatureGridEntry(ScanStudioMode.ID_CARDS, R.string.tool_id_cards, Icons.Default.Badge),
                 FeatureGridEntry(ScanStudioMode.BOOK, R.string.tool_book, Icons.AutoMirrored.Filled.MenuBook),
                 FeatureGridEntry(ScanStudioMode.TIMESTAMP, R.string.tool_timestamp, Icons.Default.AccessTime)

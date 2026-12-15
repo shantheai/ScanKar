@@ -31,13 +31,14 @@ import com.example.data.storage.StorageStats
 import com.example.scanner.ExportFileResult
 import com.example.scanner.PdfGenerator
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -48,7 +49,8 @@ import javax.inject.Inject
 data class PendingBackupRestore(
     val sourceUri: Uri,
     val password: String,
-    val summary: BackupInspectionSummary
+    val summary: BackupInspectionSummary,
+    val requiresPinSetupForLockedDocs: Boolean = false
 )
 
 data class SettingsUiState(
@@ -102,8 +104,8 @@ class SettingsViewModel @Inject constructor(
     private val _pendingBackupRestore = MutableStateFlow<PendingBackupRestore?>(null)
     private val fingerprint = organizationUnlockManager.deviceFingerprint()
 
-    private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
+    private val _events = Channel<SettingsEvent>(Channel.BUFFERED)
+    val events: Flow<SettingsEvent> = _events.receiveAsFlow()
 
     private val storageSummaryFlow = combine(
         _storageStats,
@@ -285,13 +287,13 @@ class SettingsViewModel @Inject constructor(
             val lockedCount = documentRepository.getLockedDocumentCount()
             _lockedDocumentCount.value = lockedCount
             if (lockedCount > 0) {
-                _events.emit(SettingsEvent.PinRemovalBlockedByLockedDocs(lockedCount))
+                _events.send(SettingsEvent.PinRemovalBlockedByLockedDocs(lockedCount))
                 return@launch
             }
             settingsRepository.clearPinCredentials()
             settingsRepository.resetPinAttempts()
             appLockSessionManager.lockSession()
-            _events.emit(SettingsEvent.PinRemoved)
+            _events.send(SettingsEvent.PinRemoved)
         }
     }
 
@@ -327,7 +329,7 @@ class SettingsViewModel @Inject constructor(
             try {
                 val freed = documentRepository.clearCache()
                 refreshStorageStats()
-                _events.emit(SettingsEvent.CacheCleared(freed))
+                _events.send(SettingsEvent.CacheCleared(freed))
             } finally {
                 _isClearingStorage.value = false
             }
@@ -340,7 +342,7 @@ class SettingsViewModel @Inject constructor(
             try {
                 val result = documentRepository.clearAllHistory()
                 refreshStorageStats()
-                _events.emit(
+                _events.send(
                     SettingsEvent.HistoryCleared(
                         deletedCount = result.deletedDocumentCount,
                         freedBytes = result.freedBytes
@@ -354,7 +356,7 @@ class SettingsViewModel @Inject constructor(
 
     fun createEncryptedBackup(password: String) {
         if (password.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH) {
-            viewModelScope.launch { _events.emit(SettingsEvent.BackupFailed) }
+            viewModelScope.launch { _events.send(SettingsEvent.BackupFailed) }
             return
         }
         viewModelScope.launch {
@@ -365,7 +367,7 @@ class SettingsViewModel @Inject constructor(
             try {
                 val ok = encryptedBackupManager.createEncryptedBackup(password, tempFile)
                 if (!ok) {
-                    _events.emit(SettingsEvent.BackupFailed)
+                    _events.send(SettingsEvent.BackupFailed)
                     return@launch
                 }
                 val saved = pdfGenerator.saveFileToDownloads(
@@ -374,9 +376,9 @@ class SettingsViewModel @Inject constructor(
                     mimeType = "application/octet-stream"
                 )
                 if (saved != null) {
-                    _events.emit(SettingsEvent.BackupCreated(saved))
+                    _events.send(SettingsEvent.BackupCreated(saved))
                 } else {
-                    _events.emit(SettingsEvent.BackupFailed)
+                    _events.send(SettingsEvent.BackupFailed)
                 }
             } finally {
                 runCatching { tempFile.delete() }
@@ -391,11 +393,15 @@ class SettingsViewModel @Inject constructor(
             try {
                 when (val inspected = encryptedBackupManager.inspectEncryptedBackupFromUri(sourceUri, password)) {
                     is BackupInspectOutcome.Inspected -> {
-                        if (inspected.summary.duplicateCount > 0) {
+                        val currentSettings = settingsRepository.settingsFlow.first()
+                        val needsPinForLocked = inspected.summary.lockedDocumentCount > 0 &&
+                            !currentSettings.hasPinConfigured
+                        if (needsPinForLocked || inspected.summary.duplicateCount > 0) {
                             _pendingBackupRestore.value = PendingBackupRestore(
                                 sourceUri = sourceUri,
                                 password = password,
-                                summary = inspected.summary
+                                summary = inspected.summary,
+                                requiresPinSetupForLockedDocs = needsPinForLocked
                             )
                         } else {
                             executeBackupRestore(sourceUri, password, BackupDuplicatePolicy.SKIP)
@@ -403,15 +409,52 @@ class SettingsViewModel @Inject constructor(
                     }
 
                     BackupInspectOutcome.WrongPasswordOrCorrupt -> {
-                        _events.emit(SettingsEvent.BackupWrongPassword)
+                        _events.send(SettingsEvent.BackupWrongPassword)
                     }
 
                     BackupInspectOutcome.Failed -> {
-                        _events.emit(SettingsEvent.BackupFailed)
+                        _events.send(SettingsEvent.BackupFailed)
                     }
                 }
             } finally {
                 _isBackupBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * SEC-03: Saves a new PIN before restoring an archive containing locked documents onto a
+     * PIN-less device, then proceeds seamlessly to conflict resolution or restore execution.
+     */
+    fun confirmPinAndContinueBackupRestore(pin: String, onComplete: (Boolean) -> Unit = {}) {
+        val pending = _pendingBackupRestore.value ?: run {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            val creds = pinLockManager.createCredentialsAsync(pin)
+            if (creds == null) {
+                onComplete(false)
+                return@launch
+            }
+            val saved = settingsRepository.savePinCredentials(creds.hash, creds.salt, pin.length)
+            if (!saved) {
+                onComplete(false)
+                return@launch
+            }
+            settingsRepository.resetPinAttempts()
+            appLockSessionManager.unlockSession()
+            onComplete(true)
+            if (pending.summary.duplicateCount > 0) {
+                _pendingBackupRestore.value = pending.copy(requiresPinSetupForLockedDocs = false)
+            } else {
+                _pendingBackupRestore.value = null
+                _isBackupBusy.value = true
+                try {
+                    executeBackupRestore(pending.sourceUri, pending.password, BackupDuplicatePolicy.SKIP)
+                } finally {
+                    _isBackupBusy.value = false
+                }
             }
         }
     }
@@ -441,7 +484,7 @@ class SettingsViewModel @Inject constructor(
         when (val result = encryptedBackupManager.restoreEncryptedBackupFromUri(sourceUri, password, policy)) {
             is BackupRestoreResult.Restored -> {
                 refreshStorageStats()
-                _events.emit(
+                _events.send(
                     SettingsEvent.BackupRestored(
                         documentCount = result.documentCount,
                         folderCount = result.folderCount,
@@ -452,11 +495,11 @@ class SettingsViewModel @Inject constructor(
             }
 
             BackupRestoreResult.WrongPasswordOrCorrupt -> {
-                _events.emit(SettingsEvent.BackupWrongPassword)
+                _events.send(SettingsEvent.BackupWrongPassword)
             }
 
             BackupRestoreResult.Failed -> {
-                _events.emit(SettingsEvent.BackupFailed)
+                _events.send(SettingsEvent.BackupFailed)
             }
         }
     }
@@ -470,11 +513,11 @@ class SettingsViewModel @Inject constructor(
                         orgLabel = result.profile.orgLabel,
                         supportContact = result.profile.supportContact
                     )
-                    _events.emit(SettingsEvent.OrganizationActivated(result.profile.orgLabel))
+                    _events.send(SettingsEvent.OrganizationActivated(result.profile.orgLabel))
                 }
 
                 OrganizationUnlockResult.InvalidCode -> {
-                    _events.emit(SettingsEvent.OrganizationInvalidCode)
+                    _events.send(SettingsEvent.OrganizationInvalidCode)
                 }
             }
         }
@@ -483,7 +526,7 @@ class SettingsViewModel @Inject constructor(
     fun deactivateOrganizationMode() {
         viewModelScope.launch {
             settingsRepository.clearOrganizationActivation()
-            _events.emit(SettingsEvent.OrganizationDeactivated)
+            _events.send(SettingsEvent.OrganizationDeactivated)
         }
     }
 }

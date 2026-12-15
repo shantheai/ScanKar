@@ -9,13 +9,17 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
 data class PdfImportResult(
     val displayTitle: String?,
-    val renderedPageFiles: List<File>
+    val renderedPageFiles: List<File>,
+    val totalSourcePages: Int = renderedPageFiles.size,
+    val truncated: Boolean = false,
+    val failedPagesOneBased: List<Int> = emptyList()
 )
 
 /**
@@ -67,6 +71,10 @@ class PdfImportEngine @Inject constructor(
         maxPages: Int
     ): PdfImportResult {
         val renderedFiles = mutableListOf<File>()
+        val failedPagesOneBased = mutableListOf<Int>()
+        var totalSourcePages = 0
+        var truncated = false
+
         pfd.use { descriptor ->
             val renderer = try {
                 PdfRenderer(descriptor)
@@ -75,23 +83,36 @@ class PdfImportEngine @Inject constructor(
             }
 
             renderer.use { pdf ->
-                val count = pdf.pageCount.coerceAtMost(maxPages.coerceAtLeast(1))
+                totalSourcePages = pdf.pageCount.coerceAtLeast(0)
+                val limit = maxPages.coerceAtLeast(1)
+                val count = totalSourcePages.coerceAtMost(limit)
+                truncated = totalSourcePages > count
                 for (index in 0 until count) {
-                    val page = pdf.openPage(index)
+                    val oneBased = index + 1
+                    val page = try {
+                        pdf.openPage(index)
+                    } catch (_: Exception) {
+                        failedPagesOneBased.add(oneBased)
+                        continue
+                    }
                     try {
                         val (targetW, targetH) = computeRenderSize(page.width, page.height)
                         val bitmap = try {
                             Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         } catch (_: OutOfMemoryError) {
                             null
-                        } ?: continue
+                        }
+                        if (bitmap == null) {
+                            failedPagesOneBased.add(oneBased)
+                            continue
+                        }
 
                         try {
                             val canvas = Canvas(bitmap)
                             canvas.drawColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                            val outFile = File(targetDir, "pdf_page_${index + 1}_${System.nanoTime()}.jpg")
+                            val outFile = File(targetDir, "pdf_page_${oneBased}_${UUID.randomUUID()}.jpg")
                             val saved = ImageProcessor.writeBitmapAtomically(
                                 bitmap = bitmap,
                                 targetFile = outFile,
@@ -101,7 +122,12 @@ class PdfImportEngine @Inject constructor(
                                 renderedFiles.add(outFile)
                             } else {
                                 outFile.delete()
+                                failedPagesOneBased.add(oneBased)
                             }
+                        } catch (_: OutOfMemoryError) {
+                            failedPagesOneBased.add(oneBased)
+                        } catch (_: Exception) {
+                            failedPagesOneBased.add(oneBased)
                         } finally {
                             bitmap.recycle()
                         }
@@ -111,7 +137,13 @@ class PdfImportEngine @Inject constructor(
                 }
             }
         }
-        return PdfImportResult(displayTitle = displayTitle, renderedPageFiles = renderedFiles)
+        return PdfImportResult(
+            displayTitle = displayTitle,
+            renderedPageFiles = renderedFiles,
+            totalSourcePages = totalSourcePages,
+            truncated = truncated,
+            failedPagesOneBased = failedPagesOneBased
+        )
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -126,7 +158,8 @@ class PdfImportEngine @Inject constructor(
     }
 
     companion object {
-        const val MAX_IMPORT_PAGES = 30
+        // BUG-01: Support up to 100 pages per imported PDF with explicit truncation warning.
+        const val MAX_IMPORT_PAGES = 100
         private const val MAX_RENDER_DIM_PX = 1800
         private const val IMPORT_JPEG_QUALITY = 90
         private val PDF_EXTENSION_REGEX = Regex("(?i)\\.pdf$")
@@ -135,15 +168,15 @@ class PdfImportEngine @Inject constructor(
             name.trim().replace(PDF_EXTENSION_REGEX, "")
 
         /**
-         * Scales any PDF page proportionally so the longest edge never exceeds [MAX_RENDER_DIM_PX]
-         * (including giant vector blueprints) and never distorts aspect ratios.
+         * BUG-19: Scales oversized PDF pages proportionally so the longest edge never exceeds
+         * [MAX_RENDER_DIM_PX] without upscaling small pages above 1.0x or distorting aspect ratios.
          */
         internal fun computeRenderSize(pageWidth: Int, pageHeight: Int): Pair<Int, Int> {
             val srcW = pageWidth.coerceAtLeast(1)
             val srcH = pageHeight.coerceAtLeast(1)
             val scale = minOf(
                 MAX_RENDER_DIM_PX.toFloat() / maxOf(srcW, srcH).toFloat(),
-                2.2f
+                1.0f
             )
             val targetW = (srcW * scale).roundToInt().coerceIn(1, MAX_RENDER_DIM_PX)
             val targetH = (srcH * scale).roundToInt().coerceIn(1, MAX_RENDER_DIM_PX)

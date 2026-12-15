@@ -6,6 +6,9 @@
     <external-files-path
         name="legacy_scanned_documents"
         path="documents/" />
+    <files-path
+        name="saved_signatures"
+        path="signatures/" />
     <cache-path
         name="shared_exports"
         path="exports/" />

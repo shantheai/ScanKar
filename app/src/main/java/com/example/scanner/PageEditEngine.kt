@@ -830,12 +830,6 @@ class PageEditEngine @Inject constructor(
     }
 
     companion object {
-        fun calculateBookSplitWidths(fullWidth: Int): Pair<Int, Int> {
-            val left = (fullWidth / 2).coerceAtLeast(1)
-            val right = (fullWidth - left).coerceAtLeast(1)
-            return left to right
-        }
-
         fun calculateCompressionSavingsPercent(beforeBytes: Long, afterBytes: Long): Int {
             if (beforeBytes <= 0L) return 0
             val saved = (beforeBytes - afterBytes).coerceAtLeast(0L)

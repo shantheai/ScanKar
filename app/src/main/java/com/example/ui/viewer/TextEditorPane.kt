@@ -29,8 +29,10 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,7 +72,10 @@ fun TextEditorPane(
     onAddBlock: () -> Unit,
     onDeleteBlock: (String) -> Unit,
     onSave: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLowConfidence: Boolean = false,
+    onRetryHindi: () -> Unit = {},
+    onRetryEnglish: () -> Unit = {}
 ) {
     val extended = ScanKaroTheme.extendedColors
     val context = LocalContext.current
@@ -224,6 +229,59 @@ fun TextEditorPane(
                         Icon(Icons.Default.Save, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.action_save))
+                    }
+                }
+            }
+        }
+
+        if (isLowConfidence && !isRunningOcr) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ScanKaroSpacing.md, vertical = ScanKaroSpacing.xs)
+                    .testTag("ocr_low_confidence_banner")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(ScanKaroSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(ScanKaroSpacing.xs)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.xs)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.ocr_low_confidence_banner),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.xs)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onRetryHindi,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("ocr_retry_hindi_btn")
+                        ) {
+                            Text(stringResource(R.string.ocr_retry_hindi))
+                        }
+                        OutlinedButton(
+                            onClick = onRetryEnglish,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("ocr_retry_english_btn")
+                        ) {
+                            Text(stringResource(R.string.ocr_retry_english))
+                        }
                     }
                 }
             }

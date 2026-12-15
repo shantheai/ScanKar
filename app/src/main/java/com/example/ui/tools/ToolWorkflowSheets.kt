@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -300,6 +301,7 @@ fun MergeDocumentsSheet(
     onDismiss: () -> Unit,
     onConfirmMerge: (List<Long>, String) -> Unit,
     onImportFromFiles: (() -> Unit)? = null,
+    onMergeExternalPdfsLossless: (() -> Unit)? = null,
     isPinConfigured: Boolean = false,
     unlockedDocIds: Set<Long> = emptySet(),
     onRequestUnlockForMerge: ((DocumentWithDetails) -> Unit)? = null
@@ -337,6 +339,24 @@ fun MergeDocumentsSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = ext.textMuted
             )
+
+            if (onMergeExternalPdfsLossless != null) {
+                OutlinedButton(
+                    onClick = onMergeExternalPdfsLossless,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("merge_external_pdfs_lossless_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureAsPdf,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.merge_external_pdfs_lossless_cta))
+                }
+            }
 
             if (onImportFromFiles != null) {
                 FilledTonalButton(
@@ -752,12 +772,13 @@ fun ProtectPdfOptionsDialog(
     isCurrentlyAppLocked: Boolean,
     onDismiss: () -> Unit,
     onToggleAppLock: () -> Unit,
-    onExportEncryptedPdf: (password: String) -> Unit
+    onExportEncryptedPdf: (password: String, allowContentExtraction: Boolean) -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
     var pdfPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var allowContentExtraction by remember(isCurrentlyAppLocked) { mutableStateOf(!isCurrentlyAppLocked) }
     val passwordValid = pdfPassword.length >= 4 && pdfPassword == confirmPassword
 
     AlertDialog(
@@ -851,6 +872,23 @@ fun ProtectPdfOptionsDialog(
                         .fillMaxWidth()
                         .testTag("protect_pdf_confirm_input")
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { allowContentExtraction = !allowContentExtraction },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = allowContentExtraction,
+                        onCheckedChange = { allowContentExtraction = it },
+                        modifier = Modifier.testTag("protect_pdf_allow_copy_checkbox")
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.protect_pdf_allow_text_copy),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
                 if (!passwordValid && (pdfPassword.isNotEmpty() || confirmPassword.isNotEmpty())) {
                     Text(
                         text = stringResource(R.string.protect_pdf_password_error),
@@ -864,8 +902,9 @@ fun ProtectPdfOptionsDialog(
             Button(
                 onClick = {
                     val pw = pdfPassword
+                    val allowCopy = allowContentExtraction
                     onDismiss()
-                    onExportEncryptedPdf(pw)
+                    onExportEncryptedPdf(pw, allowCopy)
                 },
                 enabled = passwordValid,
                 modifier = Modifier.testTag("protect_pdf_encrypt_btn")
@@ -883,67 +922,89 @@ fun ProtectPdfOptionsDialog(
 
 @Composable
 fun UnlockPdfPasswordDialog(
+    protectionType: com.example.scanner.PdfProtectionType = com.example.scanner.PdfProtectionType.USER_PASSWORD,
     onDismiss: () -> Unit,
     onUnlock: (password: String) -> Unit
 ) {
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    val isPermissionOnly = protectionType == com.example.scanner.PdfProtectionType.PERMISSION_ONLY
+    val isUnencrypted = protectionType == com.example.scanner.PdfProtectionType.NONE
+
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = {
             Text(
-                text = stringResource(R.string.tool_unlock_pdf),
+                text = stringResource(
+                    if (isPermissionOnly) R.string.unlock_pdf_remove_restrictions_title
+                    else R.string.tool_unlock_pdf
+                ),
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = stringResource(R.string.unlock_pdf_dialog_desc),
+                    text = stringResource(
+                        when {
+                            isPermissionOnly -> R.string.unlock_pdf_permission_only_desc
+                            isUnencrypted -> R.string.unlock_pdf_not_encrypted
+                            else -> R.string.unlock_pdf_dialog_desc
+                        }
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = ScanKaroTheme.extendedColors.textMuted
                 )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = stringResource(R.string.cd_toggle_password_visibility)
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.unlock_pdf_password_label)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("unlock_pdf_password_input")
-                )
+                if (!isPermissionOnly && !isUnencrypted) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = stringResource(R.string.cd_toggle_password_visibility)
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.unlock_pdf_password_label)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlock_pdf_password_input")
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val pw = password
-                    onDismiss()
-                    onUnlock(pw)
-                },
-                enabled = password.isNotEmpty(),
-                modifier = Modifier.testTag("unlock_pdf_confirm_btn")
-            ) {
-                Text(stringResource(R.string.unlock_pdf_confirm_cta))
+            if (!isUnencrypted) {
+                Button(
+                    onClick = {
+                        val pw = if (isPermissionOnly) "" else password
+                        onDismiss()
+                        onUnlock(pw)
+                    },
+                    enabled = isPermissionOnly || password.isNotEmpty(),
+                    modifier = Modifier.testTag("unlock_pdf_confirm_btn")
+                ) {
+                    Text(
+                        stringResource(
+                            if (isPermissionOnly) R.string.unlock_pdf_remove_restrictions_cta
+                            else R.string.unlock_pdf_confirm_cta
+                        )
+                    )
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+                Text(stringResource(if (isUnencrypted) R.string.action_close else R.string.action_cancel))
             }
         }
     )

@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -79,6 +81,7 @@ fun ExportBottomSheet(
     pageCount: Int,
     hasTable: Boolean,
     organizationMode: Boolean,
+    isLockedDocument: Boolean = false,
     defaultSearchablePdf: Boolean = true,
     defaultPdfQuality: PdfQuality = PdfQuality.STANDARD,
     defaultPdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
@@ -94,7 +97,8 @@ fun ExportBottomSheet(
         quality: PdfQuality,
         pageRange: IntRange?,
         pdfPassword: String?,
-        pdfPageSizeMode: PdfPageSizeMode
+        pdfPageSizeMode: PdfPageSizeMode,
+        allowContentExtraction: Boolean
     ) -> Unit,
     onShare: (
         fileName: String,
@@ -104,13 +108,15 @@ fun ExportBottomSheet(
         pageRange: IntRange?,
         preferWhatsApp: Boolean,
         pdfPassword: String?,
-        pdfPageSizeMode: PdfPageSizeMode
+        pdfPageSizeMode: PdfPageSizeMode,
+        allowContentExtraction: Boolean
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = ScanKaroTheme.extendedColors
 
-    var fileName by remember(suggestedFileName) { mutableStateOf(suggestedFileName) }
+    // BUG-06: Snapshot suggestedFileName once when sheet opens so background updatedAt ticks never wipe typing.
+    var fileName by remember { mutableStateOf(suggestedFileName) }
     var searchablePdf by remember(defaultSearchablePdf) { mutableStateOf(defaultSearchablePdf) }
     var pdfQuality by remember(defaultPdfQuality) { mutableStateOf(defaultPdfQuality) }
     var pdfPageSizeMode by remember(defaultPdfPageSizeMode) { mutableStateOf(defaultPdfPageSizeMode) }
@@ -119,6 +125,7 @@ fun ExportBottomSheet(
     var pdfPassword by remember { mutableStateOf("") }
     var pdfPasswordConfirm by remember { mutableStateOf("") }
     var pdfPasswordVisible by remember { mutableStateOf(false) }
+    var allowPdfTextCopy by remember(isLockedDocument) { mutableStateOf(!isLockedDocument) }
     var fromPageText by remember(pageCount) { mutableStateOf("1") }
     var toPageText by remember(pageCount) { mutableStateOf(pageCount.coerceAtLeast(1).toString()) }
 
@@ -313,7 +320,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.EXCEL, false, pdfQuality, null, null, pdfPageSizeMode, true)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -332,7 +339,7 @@ fun ExportBottomSheet(
             if (organizationMode && hasTable) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode, allowPdfTextCopy)
                     },
                     enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
@@ -348,7 +355,7 @@ fun ExportBottomSheet(
             } else {
                 Button(
                     onClick = {
-                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.PDF, searchablePdf, pdfQuality, parsedPdfPageRange(), effectivePdfPassword, pdfPageSizeMode, allowPdfTextCopy)
                     },
                     enabled = !isExporting && fileName.isNotBlank() && isPageRangeValid && isPasswordValid,
                     shape = MaterialTheme.shapes.small,
@@ -575,16 +582,34 @@ fun ExportBottomSheet(
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { allowPdfTextCopy = !allowPdfTextCopy }
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = allowPdfTextCopy,
+                                    onCheckedChange = { allowPdfTextCopy = it },
+                                    modifier = Modifier.testTag("export_pdf_allow_copy_checkbox")
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.protect_pdf_allow_text_copy),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Secondary Excel / Word / TXT buttons
+            // Secondary Excel / Word / TXT buttons (PDF-only toggles do not apply to these formats)
             if (!(organizationMode && hasTable)) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.EXCEL, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.EXCEL, false, pdfQuality, null, null, pdfPageSizeMode, true)
                     },
                     enabled = !isExporting && hasTable && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -611,7 +636,7 @@ fun ExportBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.WORD, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.WORD, false, pdfQuality, null, null, pdfPageSizeMode, true)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -626,7 +651,7 @@ fun ExportBottomSheet(
                 }
                 OutlinedButton(
                     onClick = {
-                        onExport(fileName, ExportFormat.TXT, searchablePdf, pdfQuality, null, null, pdfPageSizeMode)
+                        onExport(fileName, ExportFormat.TXT, false, pdfQuality, null, null, pdfPageSizeMode, true)
                     },
                     enabled = !isExporting && fileName.isNotBlank(),
                     shape = MaterialTheme.shapes.small,
@@ -651,6 +676,7 @@ fun ExportBottomSheet(
             )
             val shareRange = if (primaryShareFormat == ExportFormat.PDF) parsedPdfPageRange() else null
             val sharePassword = if (primaryShareFormat == ExportFormat.PDF) effectivePdfPassword else null
+            val shareSearchable = primaryShareFormat == ExportFormat.PDF && searchablePdf
             val shareEnabled = !isExporting &&
                 fileName.isNotBlank() &&
                 (primaryShareFormat != ExportFormat.PDF || (isPageRangeValid && isPasswordValid))
@@ -663,12 +689,13 @@ fun ExportBottomSheet(
                         onShare(
                             fileName,
                             primaryShareFormat,
-                            searchablePdf,
+                            shareSearchable,
                             pdfQuality,
                             shareRange,
                             true,
                             sharePassword,
-                            pdfPageSizeMode
+                            pdfPageSizeMode,
+                            allowPdfTextCopy
                         )
                     },
                     enabled = shareEnabled,
@@ -692,12 +719,13 @@ fun ExportBottomSheet(
                         onShare(
                             fileName,
                             primaryShareFormat,
-                            searchablePdf,
+                            shareSearchable,
                             pdfQuality,
                             shareRange,
                             false,
                             sharePassword,
-                            pdfPageSizeMode
+                            pdfPageSizeMode,
+                            allowPdfTextCopy
                         )
                     },
                     enabled = shareEnabled,

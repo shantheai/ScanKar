@@ -2,11 +2,9 @@ package com.example.data.storage
 
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.provider.Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -39,8 +37,6 @@ class DevicePdfManager @Inject constructor(
      * users can access WhatsApp, Telegram, or any device folder via Android's Storage Access Framework.
      */
     fun hasFileAccess(): Boolean = true
-
-    fun isScopedStorageRestricted(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
     suspend fun scanDevicePdfs(maxResults: Int = MAX_SCAN_RESULTS): List<DevicePdfItem> =
         withContext(Dispatchers.IO) {
@@ -154,28 +150,10 @@ class DevicePdfManager @Inject constructor(
 
         fun isScopedStorageRestricted(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
-        fun buildAllFilesAccessIntent(context: Context): Intent {
-            return Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}")
-            )
-        }
-
         fun isCandidatePdfFile(name: String, sizeBytes: Long): Boolean {
             if (sizeBytes <= 0L) return false
             if (name.startsWith(".")) return false
             return name.endsWith(".pdf", ignoreCase = true)
-        }
-
-        fun shouldSkipDirectory(dirName: String, fullPath: String): Boolean {
-            if (dirName.startsWith(".")) return true
-            val normalized = fullPath.replace('\\', '/').lowercase()
-            if (normalized.contains("/android/data/") || normalized.endsWith("/android/data")) return true
-            if (normalized.contains("/android/obb/") || normalized.endsWith("/android/obb")) return true
-            if (dirName.equals("cache", ignoreCase = true) || dirName.equals("thumbnails", ignoreCase = true)) {
-                return true
-            }
-            return false
         }
 
         fun classifySourceLabel(path: String): String {

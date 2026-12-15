@@ -34,14 +34,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -185,8 +185,8 @@ class ScanStudioViewModel @Inject constructor(
     private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
     val barcodeResults: StateFlow<List<BarcodeDetection>?> = _barcodeResults.asStateFlow()
 
-    private val _events = MutableSharedFlow<ScanStudioEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<ScanStudioEvent> = _events.asSharedFlow()
+    private val _events = Channel<ScanStudioEvent>(Channel.BUFFERED)
+    val events: Flow<ScanStudioEvent> = _events.receiveAsFlow()
 
     init {
         restorePersistedSession()
@@ -418,7 +418,7 @@ class ScanStudioViewModel @Inject constructor(
         }
         persistSessionState()
         viewModelScope.launch {
-            _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.FILTER_APPLIED_ALL))
+            _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.FILTER_APPLIED_ALL))
         }
     }
 
@@ -488,11 +488,11 @@ class ScanStudioViewModel @Inject constructor(
         val maxPages = appSettings.value.scanPageLimit
 
         when (mode) {
-            ScanStudioMode.BATCH -> {
+            ScanStudioMode.BATCH, ScanStudioMode.MEGA_SCAN -> {
                 if (_reviewPages.value.size >= maxPages) {
                     runCatching { capturedFile.delete() }
                     viewModelScope.launch {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
                     }
                     return
                 }
@@ -523,7 +523,7 @@ class ScanStudioViewModel @Inject constructor(
                 if (_reviewPages.value.size >= maxPages) {
                     runCatching { capturedFile.delete() }
                     viewModelScope.launch {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, maxPages.toString()))
                     }
                     return
                 }
@@ -558,7 +558,7 @@ class ScanStudioViewModel @Inject constructor(
                     _idCardFrontFile.value = capturedFile
                     persistSessionState()
                     viewModelScope.launch {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.ID_FRONT_CAPTURED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.ID_FRONT_CAPTURED))
                     }
                 } else {
                     _idCardFrontFile.value = null
@@ -613,7 +613,7 @@ class ScanStudioViewModel @Inject constructor(
                 }
 
                 if (bakedFiles.isEmpty()) {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     return@launch
                 }
 
@@ -624,13 +624,17 @@ class ScanStudioViewModel @Inject constructor(
                     )
                     if (added > 0) {
                         clearSession()
-                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId))
+                        _events.send(ScanStudioEvent.OpenDocument(targetAppendId))
                     } else {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     }
                 } else {
                     val settings = settingsRepository.settingsFlow.first()
-                    val tagsCsv = if (pages.size > 1 || sourceMode == ScanStudioMode.BATCH) "Batch" else ""
+                    val tagsCsv = when {
+                        sourceMode == ScanStudioMode.MEGA_SCAN -> "MegaScan"
+                        pages.size > 1 || sourceMode == ScanStudioMode.BATCH -> "Batch"
+                        else -> ""
+                    }
                     val docId = toolsRepository.importLocalFilesAsDocument(
                         imageFiles = bakedFiles,
                         titlePrefix = context.getString(R.string.app_name),
@@ -642,15 +646,15 @@ class ScanStudioViewModel @Inject constructor(
 
                     if (docId != null) {
                         clearSession()
-                        _events.emit(ScanStudioEvent.OpenDocument(docId))
+                        _events.send(ScanStudioEvent.OpenDocument(docId))
                     } else {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 bakedFiles.forEach { file ->
                     if (file.parentFile?.name == "scan_studio_baked") {
@@ -670,19 +674,19 @@ class ScanStudioViewModel @Inject constructor(
                 when (val result = barcodeScannerEngine.scanImageFile(file)) {
                     is BarcodeScanResult.Success -> {
                         if (result.detections.isEmpty()) {
-                            _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.NO_BARCODE_FOUND))
+                            _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.NO_BARCODE_FOUND))
                         } else {
                             _barcodeResults.value = result.detections
                         }
                     }
                     is BarcodeScanResult.Error -> {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.BARCODE_SCAN_FAILED))
             } finally {
                 runCatching { file.delete() }
                 _isProcessing.value = false
@@ -708,14 +712,14 @@ class ScanStudioViewModel @Inject constructor(
                     subType = subType
                 )
                 if (docId != null) {
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    _events.send(ScanStudioEvent.OpenDocument(docId))
                 } else {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 runCatching { front.delete() }
                 runCatching { back.delete() }
@@ -774,9 +778,9 @@ class ScanStudioViewModel @Inject constructor(
                         sourceFiles = readyFiles
                     )
                     if (added > 0) {
-                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId, initialTab = 0))
+                        _events.send(ScanStudioEvent.OpenDocument(targetAppendId, initialTab = 0))
                     } else {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     }
                     return@launch
                 }
@@ -828,19 +832,23 @@ class ScanStudioViewModel @Inject constructor(
                     )
                     else -> toolsRepository.importLocalFilesAsDocument(
                         imageFiles = readyFiles,
-                        titlePrefix = if (mode == ScanStudioMode.BATCH) {
-                            context.getString(R.string.scan_mode_batch)
-                        } else {
-                            context.getString(R.string.scan_mode_single)
+                        titlePrefix = when (mode) {
+                            ScanStudioMode.MEGA_SCAN -> context.getString(R.string.tool_mega_scan)
+                            ScanStudioMode.BATCH -> context.getString(R.string.scan_mode_batch)
+                            else -> context.getString(R.string.scan_mode_single)
                         },
-                        tagsCsv = if (mode == ScanStudioMode.BATCH) "Batch" else "",
+                        tagsCsv = when (mode) {
+                            ScanStudioMode.MEGA_SCAN -> "MegaScan"
+                            ScanStudioMode.BATCH -> "Batch"
+                            else -> ""
+                        },
                         defaultOcrLanguage = settings.defaultOcrLanguage,
                         autoEnhance = autoEnhance
                     )
                 }
 
                 if (docId == null) {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     return@launch
                 }
 
@@ -855,7 +863,7 @@ class ScanStudioViewModel @Inject constructor(
                             searchablePdf = settings.defaultSearchablePdf,
                             pdfQuality = settings.defaultPdfQuality
                         )
-                        _events.emit(resolveDirectExportEvent(exportRes, docId))
+                        _events.send(resolveDirectExportEvent(exportRes, docId))
                     }
                     ScanStudioMode.EXTRACT_TEXT -> {
                         // Run OCR directly on pages and persist in Room without writing an orphan .txt export
@@ -888,16 +896,16 @@ class ScanStudioViewModel @Inject constructor(
                                 )
                             }
                         }
-                        _events.emit(ScanStudioEvent.OpenDocument(docId, initialTab = 1))
+                        _events.send(ScanStudioEvent.OpenDocument(docId, initialTab = 1))
                     }
                     else -> {
-                        _events.emit(ScanStudioEvent.OpenDocument(docId, initialTab = 0))
+                        _events.send(ScanStudioEvent.OpenDocument(docId, initialTab = 0))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 files.forEach { runCatching { it.delete() } }
                 warpedFiles.forEach { runCatching { it.delete() } }
@@ -911,17 +919,17 @@ class ScanStudioViewModel @Inject constructor(
         viewModelScope.launch {
             val settings = settingsRepository.settingsFlow.first()
             if (!settings.allowGalleryImport) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.GALLERY_IMPORT_DISABLED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.GALLERY_IMPORT_DISABLED))
                 return@launch
             }
             val limit = settings.scanPageLimit.coerceAtLeast(1)
             val remaining = (limit - _reviewPages.value.size).coerceAtLeast(0)
             if (remaining <= 0) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
                 return@launch
             }
             val cappedUris = if (uris.size > remaining) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PAGE_LIMIT_REACHED, limit.toString()))
                 uris.take(remaining)
             } else {
                 uris
@@ -961,12 +969,12 @@ class ScanStudioViewModel @Inject constructor(
                     _stage.value = ScanStudioStage.REVIEW
                     persistSessionState()
                 } else {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 _isProcessing.value = false
             }
@@ -983,15 +991,15 @@ class ScanStudioViewModel @Inject constructor(
                     defaultOcrLanguage = settings.defaultOcrLanguage
                 )
                 if (docId != null) {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORTED))
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORTED))
+                    _events.send(ScanStudioEvent.OpenDocument(docId))
                 } else {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.PDF_IMPORT_FAILED))
             } finally {
                 _isProcessing.value = false
             }
@@ -1016,9 +1024,9 @@ class ScanStudioViewModel @Inject constructor(
                         else -> 0
                     }
                     if (added > 0) {
-                        _events.emit(ScanStudioEvent.OpenDocument(targetAppendId))
+                        _events.send(ScanStudioEvent.OpenDocument(targetAppendId))
                     } else {
-                        _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                        _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                     }
                     return@launch
                 }
@@ -1037,14 +1045,14 @@ class ScanStudioViewModel @Inject constructor(
                     )
                 }
                 if (docId != null) {
-                    _events.emit(ScanStudioEvent.OpenDocument(docId))
+                    _events.send(ScanStudioEvent.OpenDocument(docId))
                 } else {
-                    _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                    _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
+                _events.send(ScanStudioEvent.ShowMessage(ScanStudioMessageKey.SAVE_FAILED))
             } finally {
                 _isProcessing.value = false
             }

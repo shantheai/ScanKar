@@ -137,12 +137,14 @@ fun ScanReviewScreen(
     val isAddPageCard = currentPagerIndex >= pages.size
     val activePage = if (!isAddPageCard && currentPagerIndex in pages.indices) pages[currentPagerIndex] else null
 
+    var lastAppliedInitialIndex by remember { mutableStateOf(safeInitial) }
     LaunchedEffect(initialPageIndex, pages.size) {
         if (pages.isNotEmpty()) {
             val maxValidSlot = pages.size
             if (pagerState.currentPage > maxValidSlot) {
                 pagerState.scrollToPage(pages.lastIndex)
-            } else if (initialPageIndex in pages.indices && pagerState.currentPage != initialPageIndex && pagerState.currentPage >= pages.size) {
+            } else if (initialPageIndex != lastAppliedInitialIndex && initialPageIndex in pages.indices) {
+                lastAppliedInitialIndex = initialPageIndex
                 pagerState.scrollToPage(initialPageIndex)
             }
         }

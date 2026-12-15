@@ -326,6 +326,30 @@ class SettingsRepository @Inject constructor(
         }
     }
 
+    /**
+     * SEC-01 recovery: Removes every encrypted and legacy lock/security preference directly
+     * without calling Keystore encryption, then deletes the corrupted Keystore key alias so
+     * the user can re-enter ScanKaro and configure a fresh PIN.
+     */
+    suspend fun resetCorruptedLockState() {
+        context.scanKaroDataStore.edit { prefs ->
+            prefs.remove(Keys.PIN_HASH)
+            prefs.remove(Keys.PIN_SALT)
+            prefs.remove(Keys.PIN_LENGTH_ENC)
+            prefs.remove(Keys.APP_LOCK_ENABLED)
+            prefs.remove(Keys.APP_LOCK_ENABLED_ENC)
+            prefs.remove(Keys.BIOMETRIC_UNLOCK_ENABLED)
+            prefs.remove(Keys.BIOMETRIC_UNLOCK_ENABLED_ENC)
+            prefs.remove(Keys.SCREENSHOT_PROTECTION_ENC)
+            prefs.remove(Keys.APP_LOCK_GRACE_PERIOD)
+            prefs.remove(Keys.APP_LOCK_GRACE_PERIOD_ENC)
+            prefs.remove(Keys.LOCKOUT_STATE_ENC)
+            prefs.remove(Keys.FAILED_PIN_ATTEMPTS)
+            prefs.remove(Keys.PIN_LOCKOUT_UNTIL_MS)
+        }
+        cryptoHelper.resetMasterKey()
+    }
+
     suspend fun setAppLockEnabled(enabled: Boolean): Boolean {
         val enc = cryptoHelper.encrypt(if (enabled) "1" else "0", AAD_APP_LOCK) ?: return false
         context.scanKaroDataStore.edit {

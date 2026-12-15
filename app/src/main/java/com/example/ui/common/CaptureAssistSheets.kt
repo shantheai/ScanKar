@@ -357,6 +357,7 @@ fun BarcodeResultsBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = ScanKaroTheme.extendedColors
     val copiedToast = stringResource(R.string.toast_copied)
+    var pendingUnsafeUri by remember { mutableStateOf<Uri?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -426,17 +427,21 @@ fun BarcodeResultsBottomSheet(
                                         onClick = {
                                             val uri = when (item.kind) {
                                                 BarcodeKind.PHONE ->
-                                                    if (item.rawValue.startsWith("tel:")) Uri.parse(item.rawValue)
+                                                    if (item.rawValue.startsWith("tel:", ignoreCase = true)) Uri.parse(item.rawValue)
                                                     else Uri.parse("tel:${item.rawValue}")
                                                 BarcodeKind.EMAIL ->
-                                                    if (item.rawValue.startsWith("mailto:")) Uri.parse(item.rawValue)
+                                                    if (item.rawValue.startsWith("mailto:", ignoreCase = true)) Uri.parse(item.rawValue)
                                                     else Uri.parse("mailto:${item.rawValue}")
                                                 else -> Uri.parse(item.rawValue)
                                             }
-                                            try {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, item.rawValue, Toast.LENGTH_SHORT).show()
+                                            if (isSafeBarcodeUriScheme(uri)) {
+                                                try {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, item.rawValue, Toast.LENGTH_SHORT).show()
+                                                }
+                                            } else {
+                                                pendingUnsafeUri = uri
                                             }
                                         },
                                         shape = MaterialTheme.shapes.small,
@@ -467,4 +472,44 @@ fun BarcodeResultsBottomSheet(
             Spacer(Modifier.height(ScanKaroSpacing.sm))
         }
     }
+
+    pendingUnsafeUri?.let { unsafeUri ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingUnsafeUri = null },
+            title = { Text(stringResource(R.string.barcode_external_scheme_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.barcode_external_scheme_msg, unsafeUri.toString()),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUnsafeUri = null
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, unsafeUri))
+                        } catch (_: Exception) {
+                            Toast.makeText(context, unsafeUri.toString(), Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("barcode_unsafe_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.action_open))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnsafeUri = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
+
+internal fun isSafeBarcodeUriScheme(uri: Uri): Boolean {
+    val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return false
+    return scheme in SAFE_BARCODE_SCHEMES
+}
+
+private val SAFE_BARCODE_SCHEMES = setOf("http", "https", "tel", "mailto", "upi", "sms")

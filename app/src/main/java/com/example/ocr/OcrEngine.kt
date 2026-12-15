@@ -8,7 +8,9 @@ import com.example.data.model.OcrBlockData
 import com.example.data.model.OcrBox
 import com.example.data.model.OcrLanguage
 import com.example.data.model.OcrWordData
+import android.graphics.Bitmap
 import com.example.scanner.ImageProcessor
+import com.example.scanner.ScanFilterEngine
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Qualifier
 import javax.inject.Singleton
@@ -211,7 +214,8 @@ sealed interface OcrResult {
         val resolvedLanguage: OcrLanguage,
         val blocks: List<OcrBlockData> = emptyList(),
         val imageWidth: Int = 0,
-        val imageHeight: Int = 0
+        val imageHeight: Int = 0,
+        val isLowConfidence: Boolean = false
     ) : OcrResult
 
     data object Empty : OcrResult
@@ -239,10 +243,30 @@ class OcrEngine @Inject constructor(
         imagePath: String,
         language: OcrLanguage
     ): OcrResult {
+        var preprocessedTemp: File? = null
         return try {
+            val sourceFile = File(imagePath)
+            val effectivePath = if (sourceFile.exists() && sourceFile.length() > 0L) {
+                val parent = sourceFile.parentFile
+                if (parent != null) {
+                    val temp = File(parent, ".ocr_pre_${UUID.randomUUID()}.jpg")
+                    if (ScanFilterEngine.preprocessForOcrIfUneven(sourceFile, temp)) {
+                        preprocessedTemp = temp
+                        temp.absolutePath
+                    } else {
+                        temp.delete()
+                        imagePath
+                    }
+                } else {
+                    imagePath
+                }
+            } else {
+                imagePath
+            }
+
             when (language) {
                 OcrLanguage.ENGLISH -> {
-                    val data = latinRecognizer.recognizePage(imagePath)
+                    val data = latinRecognizer.recognizePage(effectivePath)
                     val text = data.fullText.trim()
                     if (text.isEmpty()) OcrResult.Empty
                     else OcrResult.Success(
@@ -250,12 +274,13 @@ class OcrEngine @Inject constructor(
                         resolvedLanguage = OcrLanguage.ENGLISH,
                         blocks = data.blocks,
                         imageWidth = data.imageWidth,
-                        imageHeight = data.imageHeight
+                        imageHeight = data.imageHeight,
+                        isLowConfidence = isLowConfidenceBlocks(text, data.blocks)
                     )
                 }
 
                 OcrLanguage.HINDI -> {
-                    val data = devanagariRecognizer.recognizePage(imagePath)
+                    val data = devanagariRecognizer.recognizePage(effectivePath)
                     val text = data.fullText.trim()
                     if (text.isEmpty()) OcrResult.Empty
                     else OcrResult.Success(
@@ -263,12 +288,54 @@ class OcrEngine @Inject constructor(
                         resolvedLanguage = OcrLanguage.HINDI,
                         blocks = data.blocks,
                         imageWidth = data.imageWidth,
-                        imageHeight = data.imageHeight
+                        imageHeight = data.imageHeight,
+                        isLowConfidence = isLowConfidenceBlocks(text, data.blocks)
                     )
                 }
 
                 OcrLanguage.AUTO -> {
-                    val latinData = latinRecognizer.recognizePage(imagePath)
+                    // OCR P2: Lightweight horizontal shirorekha top-bar sniff runs Devanagari
+                    // first on Hindi scans, avoiding a wasted full Latin pass.
+                    val likelyDevanagari = detectLikelyDevanagariImage(effectivePath)
+                    if (likelyDevanagari) {
+                        val devData = devanagariRecognizer.recognizePage(effectivePath)
+                        val devText = devData.fullText.trim()
+                        if (devText.isNotEmpty() && containsDevanagari(devText)) {
+                            return OcrResult.Success(
+                                text = devText,
+                                resolvedLanguage = OcrLanguage.HINDI,
+                                blocks = devData.blocks,
+                                imageWidth = devData.imageWidth,
+                                imageHeight = devData.imageHeight,
+                                isLowConfidence = isLowConfidenceBlocks(devText, devData.blocks)
+                            )
+                        }
+                        val latinData = latinRecognizer.recognizePage(effectivePath)
+                        val latinText = latinData.fullText.trim()
+                        return when {
+                            latinText.isNotEmpty() && (devText.isEmpty() || !containsDevanagari(devText)) -> {
+                                OcrResult.Success(
+                                    text = latinText,
+                                    resolvedLanguage = OcrLanguage.ENGLISH,
+                                    blocks = latinData.blocks,
+                                    imageWidth = latinData.imageWidth,
+                                    imageHeight = latinData.imageHeight,
+                                    isLowConfidence = isLowConfidenceBlocks(latinText, latinData.blocks)
+                                )
+                            }
+                            devText.isNotEmpty() -> OcrResult.Success(
+                                text = devText,
+                                resolvedLanguage = OcrLanguage.HINDI,
+                                blocks = devData.blocks,
+                                imageWidth = devData.imageWidth,
+                                imageHeight = devData.imageHeight,
+                                isLowConfidence = isLowConfidenceBlocks(devText, devData.blocks)
+                            )
+                            else -> OcrResult.Empty
+                        }
+                    }
+
+                    val latinData = latinRecognizer.recognizePage(effectivePath)
                     val latinText = latinData.fullText.trim()
                     val shouldRetryDevanagari = latinText.isEmpty() ||
                         containsDevanagari(latinText) ||
@@ -280,10 +347,11 @@ class OcrEngine @Inject constructor(
                             resolvedLanguage = OcrLanguage.ENGLISH,
                             blocks = latinData.blocks,
                             imageWidth = latinData.imageWidth,
-                            imageHeight = latinData.imageHeight
+                            imageHeight = latinData.imageHeight,
+                            isLowConfidence = isLowConfidenceBlocks(latinText, latinData.blocks)
                         )
                     } else {
-                        val devData = devanagariRecognizer.recognizePage(imagePath)
+                        val devData = devanagariRecognizer.recognizePage(effectivePath)
                         val devText = devData.fullText.trim()
                         val pickDevanagari = when {
                             devText.isEmpty() -> false
@@ -297,14 +365,16 @@ class OcrEngine @Inject constructor(
                                 resolvedLanguage = OcrLanguage.HINDI,
                                 blocks = devData.blocks,
                                 imageWidth = devData.imageWidth,
-                                imageHeight = devData.imageHeight
+                                imageHeight = devData.imageHeight,
+                                isLowConfidence = isLowConfidenceBlocks(devText, devData.blocks)
                             )
                             latinText.isNotEmpty() -> OcrResult.Success(
                                 text = latinText,
                                 resolvedLanguage = OcrLanguage.ENGLISH,
                                 blocks = latinData.blocks,
                                 imageWidth = latinData.imageWidth,
-                                imageHeight = latinData.imageHeight
+                                imageHeight = latinData.imageHeight,
+                                isLowConfidence = isLowConfidenceBlocks(latinText, latinData.blocks)
                             )
                             else -> OcrResult.Empty
                         }
@@ -315,14 +385,39 @@ class OcrEngine @Inject constructor(
             throw ce
         } catch (e: Exception) {
             OcrResult.Error(e.localizedMessage ?: "OCR failed")
+        } finally {
+            preprocessedTemp?.delete()
         }
     }
 
     companion object {
         private val DEVANAGARI_RANGE = '\u0900'..'\u097F'
+        private const val SCRIPT_SNIFF_MAX_PX = 640
 
         fun containsDevanagari(text: String): Boolean =
             text.any { it in DEVANAGARI_RANGE }
+
+        /**
+         * OCR P2: Flags OCR output that may benefit from an explicit language retry banner
+         * (e.g., low ML Kit line confidence or noisy symbol-heavy text).
+         */
+        fun isLowConfidenceBlocks(
+            text: String,
+            blocks: List<OcrBlockData>
+        ): Boolean {
+            val nonWs = text.filter { !it.isWhitespace() }
+            if (nonWs.isEmpty()) return false
+            val confidences = blocks.mapNotNull { it.confidence }
+            if (confidences.isNotEmpty() && confidences.average() < 0.72) {
+                return true
+            }
+            if (nonWs.length >= 6) {
+                val alnumCount = nonWs.count { it.isLetterOrDigit() }
+                val alnumRatio = alnumCount.toFloat() / nonWs.length.toFloat()
+                if (alnumRatio < 0.55f) return true
+            }
+            return false
+        }
 
         /**
          * Detects when Latin ML Kit likely misread a Devanagari page as noisy punctuation,
@@ -341,6 +436,117 @@ class OcrEngine @Inject constructor(
             val confidences = blocks.mapNotNull { it.confidence }
             if (confidences.isNotEmpty() && confidences.average() < 0.70) return true
             return false
+        }
+
+        /**
+         * OCR P2: Lightweight offline shirorekha (Devanagari headline top-bar) heuristic on a
+         * downsampled image so AUTO mode invokes the Devanagari recognizer first on Hindi scans.
+         */
+        internal suspend fun detectLikelyDevanagariImage(imagePath: String): Boolean =
+            withContext(Dispatchers.Default) {
+                val file = File(imagePath)
+                if (!file.exists() || file.length() <= 0L) return@withContext false
+                val bitmap = withContext(Dispatchers.IO) {
+                    ImageProcessor().decodeSampledBitmap(
+                        file = file,
+                        reqWidth = SCRIPT_SNIFF_MAX_PX,
+                        reqHeight = SCRIPT_SNIFF_MAX_PX,
+                        preferredConfig = Bitmap.Config.RGB_565
+                    )
+                } ?: return@withContext false
+                try {
+                    detectLikelyDevanagariBitmap(bitmap)
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+
+        internal fun detectLikelyDevanagariBitmap(bitmap: Bitmap): Boolean {
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w < 48 || h < 48) return false
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val luma = ByteArray(w * h)
+            var sum = 0L
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                val l = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+                luma[i] = l.toByte()
+                sum += l
+            }
+            val mean = sum.toDouble() / luma.size.toDouble()
+            var sqDiff = 0.0
+            for (i in luma.indices) {
+                val d = (luma[i].toInt() and 0xFF) - mean
+                sqDiff += d * d
+            }
+            val std = kotlin.math.sqrt(sqDiff / luma.size.toDouble())
+            if (std < 12.0) return false
+            val darkThreshold = (mean - 0.75 * std).toInt().coerceIn(32, 180)
+
+            var totalDarkPixels = 0
+            for (i in luma.indices) {
+                if ((luma[i].toInt() and 0xFF) < darkThreshold) totalDarkPixels++
+            }
+            if (totalDarkPixels < 120) return false
+
+            val minRunLen = (w / 28).coerceIn(12, 32)
+            val maxRunLen = (w * 0.45f).toInt().coerceAtLeast(minRunLen + 4)
+            var shirorekhaRuns = 0
+            var shirorekhaPixels = 0
+
+            // Scan rows inside the page body (skip outer margins where table rules/borders live)
+            val yStart = maxOf(4, h / 14)
+            val yEnd = minOf(h - 7, h - h / 14)
+            var y = yStart
+            while (y < yEnd) {
+                val rowOff = y * w
+                var x = 4
+                var rowHadHeadline = false
+                while (x < w - 4) {
+                    if ((luma[rowOff + x].toInt() and 0xFF) < darkThreshold) {
+                        val runStart = x
+                        while (x < w - 4 && (luma[rowOff + x].toInt() and 0xFF) < darkThreshold) {
+                            x++
+                        }
+                        val runLen = x - runStart
+                        if (runLen in minRunLen..maxRunLen) {
+                            // Verify shirorekha geometry: light paper directly above (y-3),
+                            // hanging glyph stems below (y+3..y+6) without solid filled block.
+                            var lightAbove = 0
+                            var stemBelow = 0
+                            val aboveOff = (y - 3) * w
+                            val belowOff1 = (y + 3) * w
+                            val belowOff2 = (y + 5) * w
+                            for (rx in runStart until x) {
+                                if ((luma[aboveOff + rx].toInt() and 0xFF) >= darkThreshold) {
+                                    lightAbove++
+                                }
+                                if ((luma[belowOff1 + rx].toInt() and 0xFF) < darkThreshold ||
+                                    (luma[belowOff2 + rx].toInt() and 0xFF) < darkThreshold
+                                ) {
+                                    stemBelow++
+                                }
+                            }
+                            val aboveClearRatio = lightAbove.toFloat() / runLen.toFloat()
+                            val belowStemRatio = stemBelow.toFloat() / runLen.toFloat()
+                            if (aboveClearRatio >= 0.72f && belowStemRatio in 0.16f..0.72f) {
+                                shirorekhaRuns++
+                                shirorekhaPixels += runLen
+                                rowHadHeadline = true
+                            }
+                        }
+                    } else {
+                        x++
+                    }
+                }
+                // Skip adjacent rows of the same 2-3px thick headline stroke
+                y += if (rowHadHeadline) 3 else 1
+            }
+
+            val ratio = shirorekhaPixels.toFloat() / totalDarkPixels.toFloat()
+            return shirorekhaRuns >= 5 && ratio >= 0.08f
         }
     }
 }

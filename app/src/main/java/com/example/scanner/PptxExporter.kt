@@ -2,6 +2,7 @@ package com.example.scanner
 
 import android.graphics.Bitmap
 import android.media.ExifInterface
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -26,8 +27,6 @@ data class PptxSlideInput(
 class PptxExporter @Inject constructor(
     private val imageProcessor: ImageProcessor
 ) {
-    constructor() : this(ImageProcessor())
-
     fun writePptx(
         documentTitle: String,
         slides: List<PptxSlideInput>,
@@ -98,6 +97,9 @@ class PptxExporter @Inject constructor(
                 }
             }
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            throw ce
         } catch (_: OutOfMemoryError) {
             tempFile.delete()
             false

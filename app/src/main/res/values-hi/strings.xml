@@ -54,12 +54,6 @@
     <string name="home_moved_message">फ़ोल्डर में ले जाया गया</string>
     <string name="home_folder_created">फ़ोल्डर \"%1$s\" बनाया गया</string>
 
-    <!-- Document Type Badges -->
-    <string name="doc_type_table">टेबल</string>
-    <string name="doc_type_text">पाठ</string>
-    <string name="doc_type_id_card">आईडी कार्ड</string>
-    <string name="doc_type_document">स्कैन</string>
-
     <!-- Library (S6) -->
     <string name="library_deleted_undo_msg">\"%1$s\" हटाया गया</string>
 
@@ -180,6 +174,7 @@
     <string name="scanner_fallback_dialog_message">कैमरा स्कैनर अभी पूरा नहीं हो सका। आप सीधे अपनी गैलरी से दस्तावेज़ फ़ोटो आयात कर सकते हैं।</string>
 
     <!-- Settings (S7) & Organization Mode (S9) -->
+    <string name="settings_lang_system">सिस्टम</string>
     <string name="settings_lang_english">English</string>
     <string name="settings_lang_hindi">हिंदी</string>
     <string name="settings_clear_history_confirm_title">सारा स्कैन इतिहास मिटाएं?</string>
@@ -584,7 +579,6 @@
     <string name="compress_target_kb_cta">%1$d KB तक कम्प्रेस करें</string>
     <string name="compress_target_done_msg">कम्प्रेस PDF सहेजी गई (%1$s, %2$d KB लक्ष्य के भीतर)</string>
     <string name="compress_target_best_effort_msg">सर्वोत्तम प्रयास PDF सहेजी गई (%1$s; %2$d KB लक्ष्य के निकटतम)</string>
-    <string name="compress_target_kb_done_msg">कम्प्रेस PDF सहेजी गई (%2$d KB लक्ष्य के लिए %1$d KB)</string>
 
     <string name="protect_pdf_dialog_title">PDF सुरक्षित करें</string>
     <string name="protect_add_vault_lock">ScanKaro पिन लॉक जोड़ें</string>
@@ -634,7 +628,7 @@
     <string name="cd_pin_dots_progress">%2$d में से %1$d पिन अंक दर्ज किए गए</string>
     <string name="cd_pin_digit">अंक %1$s</string>
     <string name="cd_toggle_password_visibility">पासवर्ड दृश्यता बदलें</string>
-    <string name="security_keystore_corrupted_error">डिवाइस कीस्टोर सत्यापन विफल रहा। कृपया सुरक्षा सेटिंग्स में अपना पिन रीसेट करें।</string>
+    <string name="security_keystore_corrupted_error">सिस्टम या बायोमेट्रिक बदलाव के बाद डिवाइस कीस्टोर सत्यापन विफल रहा। नीचे से अनलॉक स्कैन निर्यात करें या एक्सेस पाने के लिए ऐप लॉक कुंजी रीसेट करें।</string>
     <string name="security_screenshot_protection_title">हर जगह स्क्रीनशॉट रोकें</string>
     <string name="security_screenshot_protection_subtitle">सभी ScanKaro स्क्रीन पर स्क्रीनशॉट और स्क्रीन रिकॉर्डिंग ब्लॉक करें</string>
     <string name="backup_password_min_error">पासवर्ड कम से कम %1$d अक्षरों का होना चाहिए</string>
@@ -717,6 +711,33 @@
     <string name="backup_restored_with_skips_msg">बैकअप पूर्ण: %1$d जोड़े गए, %2$d बदले गए, %3$d छोड़े गए।</string>
     <string name="settings_org_activation_row">संगठन सक्रियण</string>
     <string name="settings_org_device_code_copied">डिवाइस कोड कॉपी किया गया।</string>
+
+    <!-- v0.1.1 Audit Fixes (Security Recovery, Lossless PDF, OCR Confidence & Mega Scan) -->
+    <string name="keystore_recovery_title">सुरक्षा कुंजी रिकवरी</string>
+    <string name="keystore_recovery_export_cta">अनलॉक स्कैन निर्यात करें</string>
+    <string name="keystore_recovery_reset_cta">कुंजी और ऐप लॉक रीसेट करें</string>
+    <string name="keystore_recovery_export_success">चयनित फ़ोल्डर में %1$d अनलॉक दस्तावेज़ (%2$d फ़ाइलें) निर्यात किए गए।</string>
+    <string name="keystore_recovery_export_empty">निर्यात करने के लिए कोई अनलॉक दस्तावेज़ नहीं मिला।</string>
+    <string name="keystore_recovery_export_failed">उस फ़ोल्डर में स्कैन निर्यात नहीं हो सके। कोई अन्य फ़ोल्डर चुनें।</string>
+    <string name="keystore_recovery_reset_confirm_title">ऐप लॉक कुंजी रीसेट करें?</string>
+    <string name="keystore_recovery_reset_confirm_msg">इससे आपकी Android Keystore कुंजी फिर से बन जाएगी, खराब पिन लॉक हट जाएगा और आप नया पिन सेट कर सकेंगे।</string>
+    <string name="backup_locked_pin_required_title">रीस्टोर से पहले पिन सेट करें</string>
+    <string name="backup_locked_pin_required_msg">इस बैकअप में %1$d लॉक किए गए दस्तावेज़ हैं। रीस्टोर के बाद उन्हें सुरक्षित रखने के लिए पहले 4 या 6 अंकों का ऐप पिन सेट करें।</string>
+    <string name="protect_pdf_allow_text_copy">टेक्स्ट कॉपी और एक्सेसिबिलिटी की अनुमति दें</string>
+    <string name="unlock_pdf_remove_restrictions_title">PDF प्रतिबंध हटाएँ</string>
+    <string name="unlock_pdf_permission_only_desc">इस PDF में बिना ओपन पासवर्ड के संपादन या कॉपी प्रतिबंध हैं। अपनी लाइब्रेरी में प्रतिबंध-मुक्त प्रति सहेजें।</string>
+    <string name="unlock_pdf_remove_restrictions_cta">प्रतिबंध हटाएँ</string>
+    <string name="barcode_external_scheme_title">बाहरी लिंक खोलें?</string>
+    <string name="barcode_external_scheme_msg">यह QR कोड एक गैर-मानक ऐप लिंक खोलता है:\n%1$s\n\nकेवल विश्वसनीय स्रोत होने पर ही आगे बढ़ें।</string>
+    <string name="tool_pdf_imported_partial_msg">सूचना के साथ PDF आयात हुआ: %1$s</string>
+    <string name="tool_images_saved_partial_msg">%2$d में से %1$d पेज इमेज सहेजी गईं (%3$d विफल)</string>
+    <string name="merge_external_pdfs_lossless_cta">बाहरी PDF जोड़ें (लॉसलेस)</string>
+    <string name="merge_external_need_two_msg">जोड़ने के लिए कम से कम 2 PDF फ़ाइलें चुनें।</string>
+    <string name="ocr_low_confidence_banner">टेक्स्ट अस्पष्ट या अधूरा लग रहा है — किसी भाषा से फिर प्रयास करें:</string>
+    <string name="ocr_retry_hindi">हिंदी में फिर चलाएँ</string>
+    <string name="ocr_retry_english">English में फिर चलाएँ</string>
+    <string name="scan_hint_mega_scan">मेगा स्कैन: लगातार ऑटो-कैप्चर — पेज पलटें और समीक्षा के लिए पूर्ण दबाएँ</string>
+    <string name="mega_scan_capturing_badge">ऑटो · %1$d</string>
 </resources>
 
 

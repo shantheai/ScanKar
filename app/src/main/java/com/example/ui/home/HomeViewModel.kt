@@ -26,27 +26,28 @@ import com.example.scanner.BarcodeScanResult
 import com.example.scanner.BarcodeScannerEngine
 import com.example.scanner.DocumentScannerManager
 import com.example.scanner.ExportFileResult
-import com.example.scanner.PlayServicesStatus
 import com.example.scanner.ScannedPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -126,8 +127,8 @@ class HomeViewModel @Inject constructor(
     private val _isScanningBarcode = MutableStateFlow(false)
     private val _barcodeResults = MutableStateFlow<List<BarcodeDetection>?>(null)
 
-    private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
+    private val _events = Channel<HomeEvent>(Channel.BUFFERED)
+    val events: Flow<HomeEvent> = _events.receiveAsFlow()
 
     private var pendingDeleteJobs = mutableMapOf<Long, Job>()
 
@@ -226,7 +227,7 @@ class HomeViewModel @Inject constructor(
         }
         val adjustedTotal = (window.totalCount - hiddenIds.count { id ->
             window.documents.any { it.document.id == id }
-        }).coerceAtLeast(visible.size)
+        }).coerceAtLeast(0)
         RawLibraryWindow(
             documents = visible,
             totalCount = adjustedTotal,
@@ -338,10 +339,6 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun checkPlayServices(): PlayServicesStatus = scannerManager.checkPlayServicesAvailability()
-
-    fun hasSufficientRamForScanner(): Boolean = scannerManager.hasSufficientRamForScanner()
-
     fun onHomeSearchQueryChange(query: String) {
         if (_homeSearchQuery.value != query) {
             _homeSearchQuery.value = query
@@ -385,10 +382,9 @@ class HomeViewModel @Inject constructor(
         _libraryPageLimit.value += PAGE_SIZE
     }
 
-    fun toggleLightDarkTheme() {
+    fun toggleLightDarkTheme(currentlyDark: Boolean) {
         viewModelScope.launch {
-            val current = settingsRepository.settingsFlow.first().themeMode
-            val next = if (current == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
+            val next = if (currentlyDark) AppThemeMode.LIGHT else AppThemeMode.DARK
             settingsRepository.setThemeMode(next)
         }
     }
@@ -454,7 +450,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             val id = documentRepository.createFolder(name)
             if (id != null) {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.FOLDER_CREATED, name.trim()))
+                _events.send(HomeEvent.ShowMessage(HomeMessageKey.FOLDER_CREATED, name.trim()))
             }
         }
     }
@@ -465,7 +461,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             documentRepository.moveDocumentsToFolder(ids, folderId)
             clearSelection()
-            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_MOVED))
+            _events.send(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_MOVED))
         }
     }
 
@@ -475,7 +471,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             documentRepository.renameDocument(documentId, cleaned)
             clearSelection()
-            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENT_RENAMED))
+            _events.send(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENT_RENAMED))
         }
     }
 
@@ -485,7 +481,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             documentRepository.deleteDocuments(ids)
             clearSelection()
-            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_DELETED))
+            _events.send(HomeEvent.ShowMessage(HomeMessageKey.DOCUMENTS_DELETED))
         }
     }
 
@@ -493,8 +489,9 @@ class HomeViewModel @Inject constructor(
         _pendingDeleteIds.value = _pendingDeleteIds.value + documentId
         pendingDeleteJobs[documentId]?.cancel()
         pendingDeleteJobs[documentId] = viewModelScope.launch {
-            _events.emit(HomeEvent.ShowUndoDelete(documentId, title))
-            delay(4_500L)
+            _events.send(HomeEvent.ShowUndoDelete(documentId, title))
+            // Matches SnackbarDuration.Long (10s) so Undo stays actionable for the entire snackbar lifetime.
+            delay(10_500L)
             if (documentId in _pendingDeleteIds.value) {
                 documentRepository.deleteDocuments(listOf(documentId))
                 _pendingDeleteIds.value = _pendingDeleteIds.value - documentId
@@ -503,9 +500,33 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun commitPendingDelete(documentId: Long) {
+        if (documentId !in _pendingDeleteIds.value) return
+        pendingDeleteJobs.remove(documentId)?.cancel()
+        viewModelScope.launch {
+            if (documentId in _pendingDeleteIds.value) {
+                documentRepository.deleteDocuments(listOf(documentId))
+                _pendingDeleteIds.value = _pendingDeleteIds.value - documentId
+            }
+        }
+    }
+
     fun undoSwipeDelete(documentId: Long) {
         pendingDeleteJobs.remove(documentId)?.cancel()
         _pendingDeleteIds.value = _pendingDeleteIds.value - documentId
+    }
+
+    override fun onCleared() {
+        val remaining = _pendingDeleteIds.value.toList()
+        pendingDeleteJobs.values.forEach { it.cancel() }
+        pendingDeleteJobs.clear()
+        if (remaining.isNotEmpty()) {
+            _pendingDeleteIds.value = emptySet()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { documentRepository.deleteDocuments(remaining) }
+            }
+        }
+        super.onCleared()
     }
 
     fun importScannedPayload(payload: ScannedPayload) {
@@ -529,15 +550,15 @@ class HomeViewModel @Inject constructor(
                 }
                 if (docId != null) {
                     analyzeFirstPageInBackground(docId, settings)
-                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_IMPORTED))
-                    _events.emit(HomeEvent.OpenDocument(docId))
+                    _events.send(HomeEvent.ShowMessage(HomeMessageKey.SCAN_IMPORTED))
+                    _events.send(HomeEvent.OpenDocument(docId))
                 } else {
-                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                    _events.send(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                _events.send(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
             } finally {
                 _isImportingScan.value = false
             }
@@ -570,15 +591,15 @@ class HomeViewModel @Inject constructor(
                     customTitle = title
                 )
                 if (docId != null) {
-                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.ID_CARD_CREATED))
-                    _events.emit(HomeEvent.OpenDocument(docId))
+                    _events.send(HomeEvent.ShowMessage(HomeMessageKey.ID_CARD_CREATED))
+                    _events.send(HomeEvent.OpenDocument(docId))
                 } else {
-                    _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                    _events.send(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
+                _events.send(HomeEvent.ShowMessage(HomeMessageKey.SCAN_FAILED))
             } finally {
                 _isImportingScan.value = false
             }
@@ -592,19 +613,19 @@ class HomeViewModel @Inject constructor(
                 when (val result = barcodeScannerEngine.scanUri(uri)) {
                     is BarcodeScanResult.Success -> {
                         if (result.detections.isEmpty()) {
-                            _events.emit(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
+                            _events.send(HomeEvent.ShowMessage(HomeMessageKey.NO_BARCODE_FOUND))
                         } else {
                             _barcodeResults.value = result.detections
                         }
                     }
                     is BarcodeScanResult.Error -> {
-                        _events.emit(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
+                        _events.send(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _events.emit(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
+                _events.send(HomeEvent.ShowMessage(HomeMessageKey.BARCODE_SCAN_FAILED))
             } finally {
                 _isScanningBarcode.value = false
             }

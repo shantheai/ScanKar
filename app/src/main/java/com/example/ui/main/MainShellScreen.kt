@@ -129,6 +129,7 @@ fun MainShellScreen(
     pendingOrgActivationCode: String? = null,
     onConsumeOrgActivationCode: () -> Unit = {},
     onOpenDocument: (Long, Int) -> Unit,
+    onOpenDocumentReorder: (Long) -> Unit = { onOpenDocument(it, 0) },
     onOpenMoreSettings: () -> Unit,
     onOpenPdfTools: () -> Unit,
     onOpenScanStudio: (ScanStudioMode) -> Unit,
@@ -256,6 +257,20 @@ fun MainShellScreen(
         }
     }
 
+    val losslessMergePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        toolsViewModel.endExternalIntentFlow()
+        if (uris.size >= 2) {
+            showMergeSheet = false
+            toolsViewModel.mergeExternalPdfsLossless(uris, "Merged_PDF")
+        } else if (uris.size == 1) {
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.merge_external_need_two_msg))
+            }
+        }
+    }
+
     fun resolveSelectedDocs(ids: Set<Long>): Pair<List<DocumentWithDetails>, Boolean> {
         val byId = LinkedHashMap<Long, DocumentWithDetails>()
         allDocuments.forEach { byId[it.document.id] = it }
@@ -308,7 +323,7 @@ fun MainShellScreen(
             }
             ScanKaroToolId.REORDER_PAGES -> {
                 if (item.document.isLocked) toolsViewModel.markDocumentUnlocked(docId)
-                onOpenDocument(docId, 0)
+                onOpenDocumentReorder(docId)
             }
             ScanKaroToolId.TO_WORD -> toolsViewModel.exportDirect(docId, ExportFormat.WORD)
             ScanKaroToolId.TO_EXCEL -> toolsViewModel.exportDirect(docId, ExportFormat.EXCEL)
@@ -371,7 +386,7 @@ fun MainShellScreen(
         if (isToolBusy) return
         when (tool) {
             ScanKaroToolId.SMART_SCAN -> onOpenScanStudio(ScanStudioMode.SINGLE)
-            ScanKaroToolId.MEGA_SCAN -> onOpenScanStudio(ScanStudioMode.BATCH)
+            ScanKaroToolId.MEGA_SCAN -> onOpenScanStudio(ScanStudioMode.MEGA_SCAN)
             ScanKaroToolId.SLIDES -> onOpenScanStudio(ScanStudioMode.SLIDES)
             ScanKaroToolId.WHITEBOARD -> onOpenScanStudio(ScanStudioMode.WHITEBOARD)
             ScanKaroToolId.QUESTION_SET -> onOpenScanStudio(ScanStudioMode.QUESTION_SET)
@@ -574,10 +589,12 @@ fun MainShellScreen(
                     val res = snackbarHostState.showSnackbar(
                         message = context.getString(R.string.library_deleted_undo_msg, event.title),
                         actionLabel = context.getString(R.string.action_undo),
-                        duration = SnackbarDuration.Short
+                        duration = SnackbarDuration.Long
                     )
                     if (res == SnackbarResult.ActionPerformed) {
                         homeViewModel.undoSwipeDelete(event.documentId)
+                    } else {
+                        homeViewModel.commitPendingDelete(event.documentId)
                     }
                 }
                 is HomeEvent.ExportReady -> scope.launch {
@@ -662,8 +679,18 @@ fun MainShellScreen(
                     }
                 }
                 is ToolsEvent.ImagesExported -> scope.launch {
+                    val msg = if (event.result.failedCount > 0) {
+                        context.getString(
+                            R.string.tool_images_saved_partial_msg,
+                            event.result.exportedCount,
+                            event.result.totalCount,
+                            event.result.failedCount
+                        )
+                    } else {
+                        context.getString(R.string.tool_images_saved_msg, event.result.exportedCount)
+                    }
                     val res = snackbarHostState.showSnackbar(
-                        message = context.getString(R.string.tool_images_saved_msg, event.result.exportedCount),
+                        message = msg,
                         actionLabel = context.getString(R.string.action_open),
                         duration = SnackbarDuration.Long
                     )
@@ -707,6 +734,7 @@ fun MainShellScreen(
                 is ToolsEvent.ShowMessage -> scope.launch {
                     val msg = when (event.key) {
                         ToolMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
+                        ToolMessageKey.PDF_IMPORTED_PARTIAL -> context.getString(R.string.tool_pdf_imported_partial_msg, event.detail)
                         ToolMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
                         ToolMessageKey.BOOK_SPLIT_CREATED -> context.getString(R.string.tool_book_created_msg)
                         ToolMessageKey.TIMESTAMP_CREATED -> context.getString(R.string.tool_timestamp_created_msg)
@@ -860,7 +888,7 @@ fun MainShellScreen(
                                 uiState = uiState,
                                 isToolBusy = isToolBusy,
                                 onSearchQueryChange = homeViewModel::onHomeSearchQueryChange,
-                                onToggleTheme = homeViewModel::toggleLightDarkTheme,
+                                onToggleTheme = { currentlyDark -> homeViewModel.toggleLightDarkTheme(currentlyDark) },
                                 onToolSelected = ::dispatchTool,
                                 onOpenAllTools = {
                                     toolsTargetCategory = ToolCategory.SCAN
@@ -1005,6 +1033,10 @@ fun MainShellScreen(
                 toolsViewModel.beginExternalIntentFlow()
                 mergeImportPdfLauncher.launch(arrayOf("application/pdf"))
             },
+            onMergeExternalPdfsLossless = {
+                toolsViewModel.beginExternalIntentFlow()
+                losslessMergePdfLauncher.launch(arrayOf("application/pdf"))
+            },
             onConfirmMerge = { ids, title ->
                 val selectedDocs = allDocuments.filter { it.document.id in ids }
                 showMergeSheet = false
@@ -1140,21 +1172,28 @@ fun MainShellScreen(
                     toolsViewModel.toggleDocumentLock(doc.document.id, doc.document.isLocked)
                 }
             },
-            onExportEncryptedPdf = { password ->
+            onExportEncryptedPdf = { password, allowCopy ->
                 protectTargetDoc = null
-                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password)
+                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password, allowCopy)
             }
         )
     }
 
     unlockPdfUri?.let { uri ->
-        UnlockPdfPasswordDialog(
-            onDismiss = { unlockPdfUri = null },
-            onUnlock = { password ->
-                unlockPdfUri = null
-                toolsViewModel.unlockEncryptedPdf(uri, password)
-            }
-        )
+        var protectionType by remember(uri) { mutableStateOf<com.example.scanner.PdfProtectionType?>(null) }
+        LaunchedEffect(uri) {
+            protectionType = toolsViewModel.inspectPdfProtection(uri)
+        }
+        protectionType?.let { detected ->
+            UnlockPdfPasswordDialog(
+                protectionType = detected,
+                onDismiss = { unlockPdfUri = null },
+                onUnlock = { password ->
+                    unlockPdfUri = null
+                    toolsViewModel.unlockEncryptedPdf(uri, password)
+                }
+            )
+        }
     }
 
     canvasEditorState?.let { (doc, mode) ->

@@ -35,6 +35,7 @@ import com.example.scanner.SmartNameGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -152,7 +153,19 @@ class DocumentRepository @Inject constructor(
     }
 
     fun observeDocument(documentId: Long): Flow<DocumentWithDetails?> =
-        documentDao.observeDocumentById(documentId)
+        combine(
+            documentDao.observeDocumentById(documentId),
+            appLockSessionManager.unlockedDocumentIds
+        ) { details, unlockedIds ->
+            if (details != null && details.document.isLocked && documentId !in unlockedIds) {
+                details.copy(
+                    document = details.document.copy(tableJson = null, pdfPath = null),
+                    pages = emptyList()
+                )
+            } else {
+                details
+            }
+        }
 
     suspend fun getDocumentSnapshot(documentId: Long): DocumentWithDetails? = withContext(Dispatchers.IO) {
         documentDao.getDocumentWithDetails(documentId)
@@ -727,43 +740,45 @@ class DocumentRepository @Inject constructor(
 
     suspend fun reorderPages(documentId: Long, orderedPageIds: List<Long>) =
         withContext(Dispatchers.IO) {
-            val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext
-            if (!isAuthorizedForDocument(details.document)) return@withContext
-            val existingById = details.pages.associateBy { it.id }
-            // Strict permutation validation: exact count and exact unique ID set
-            if (orderedPageIds.size != existingById.size || orderedPageIds.toSet() != existingById.keys) {
-                return@withContext
-            }
-            val reordered = orderedPageIds.mapIndexed { index, id ->
-                existingById.getValue(id).copy(pageOrder = index)
-            }
-
-            val previousFirstId = details.orderedPages.firstOrNull()?.id
-            val newFirstPage = reordered.firstOrNull()
-            val now = System.currentTimeMillis()
-            var updatedThumbPath = details.document.thumbnailPath
-            if (newFirstPage != null && newFirstPage.id != previousFirstId) {
-                val firstFile = File(newFirstPage.imagePath)
-                val thumbTarget = File(firstFile.parentFile ?: fileStorageManager.createDocumentDirectory(), "thumb_$now.jpg")
-                if (imageProcessor.createDownsampledThumbnail(firstFile, thumbTarget)) {
-                    fileStorageManager.deleteFileQuietly(details.document.thumbnailPath)
-                    updatedThumbPath = thumbTarget.absolutePath
+            storageMutationLock.withLock {
+                val details = documentDao.getDocumentWithDetails(documentId) ?: return@withLock
+                if (!isAuthorizedForDocument(details.document)) return@withLock
+                val existingById = details.pages.associateBy { it.id }
+                // Strict permutation validation: exact count and exact unique ID set
+                if (orderedPageIds.size != existingById.size || orderedPageIds.toSet() != existingById.keys) {
+                    return@withLock
                 }
-            }
+                val reordered = orderedPageIds.mapIndexed { index, id ->
+                    existingById.getValue(id).copy(pageOrder = index)
+                }
 
-            database.withTransaction {
-                documentDao.updatePages(reordered)
-                documentDao.updateDocument(
-                    details.document.copy(
-                        thumbnailPath = updatedThumbPath,
-                        pdfPath = null,
-                        pdfDirty = true,
-                        updatedAt = now
+                val previousFirstId = details.orderedPages.firstOrNull()?.id
+                val newFirstPage = reordered.firstOrNull()
+                val now = System.currentTimeMillis()
+                var updatedThumbPath = details.document.thumbnailPath
+                if (newFirstPage != null && newFirstPage.id != previousFirstId) {
+                    val firstFile = File(newFirstPage.imagePath)
+                    val thumbTarget = File(firstFile.parentFile ?: fileStorageManager.createDocumentDirectory(), "thumb_$now.jpg")
+                    if (imageProcessor.createDownsampledThumbnail(firstFile, thumbTarget)) {
+                        fileStorageManager.deleteFileQuietly(details.document.thumbnailPath)
+                        updatedThumbPath = thumbTarget.absolutePath
+                    }
+                }
+
+                database.withTransaction {
+                    documentDao.updatePages(reordered)
+                    documentDao.updateDocument(
+                        details.document.copy(
+                            thumbnailPath = updatedThumbPath,
+                            pdfPath = null,
+                            pdfDirty = true,
+                            updatedAt = now
+                        )
                     )
-                )
-                documentDao.refreshFtsIndex(documentId)
+                    documentDao.refreshFtsIndex(documentId)
+                }
+                fileStorageManager.deleteFileQuietly(details.document.pdfPath)
             }
-            fileStorageManager.deleteFileQuietly(details.document.pdfPath)
         }
 
     suspend fun savePageOcrText(
@@ -931,7 +946,8 @@ class DocumentRepository @Inject constructor(
         searchablePdf: Boolean = true,
         pdfQuality: PdfQuality = PdfQuality.STANDARD,
         pdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
-        pageRange: IntRange? = null
+        pageRange: IntRange? = null,
+        overrideTable: TableData? = null
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
         if (!isAuthorizedForDocument(details.document)) return@withContext null
@@ -983,7 +999,7 @@ class DocumentRepository @Inject constructor(
             }
 
             ExportFormat.EXCEL -> {
-                val resolvedTable = table ?: return@withContext null
+                val resolvedTable = overrideTable ?: table ?: return@withContext null
                 val tempXlsx = fileStorageManager.createExportTempFile("$safeBase.xlsx")
                 try {
                     val meta = buildMap {
@@ -1095,7 +1111,8 @@ class DocumentRepository @Inject constructor(
         searchablePdf: Boolean = true,
         pdfQuality: PdfQuality = PdfQuality.STANDARD,
         pdfPageSizeMode: PdfPageSizeMode = PdfPageSizeMode.FIT_IMAGE,
-        pageRange: IntRange? = null
+        pageRange: IntRange? = null,
+        allowContentExtraction: Boolean = true
     ): ExportFileResult? = withContext(Dispatchers.IO) {
         if (password.isBlank()) return@withContext null
         val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
@@ -1132,7 +1149,8 @@ class DocumentRepository @Inject constructor(
             val encrypted = pdfBoxEngine.encryptPdfAes256(
                 inputFile = rawTemp,
                 outputFile = encTemp,
-                userPassword = password
+                userPassword = password,
+                allowContentExtraction = allowContentExtraction
             )
             if (!encrypted) return@withContext null
             pdfGenerator.saveFileToDownloads(encTemp, "${safeBase}_protected.pdf", PdfGenerator.MIME_PDF)
@@ -1140,27 +1158,6 @@ class DocumentRepository @Inject constructor(
             rawTemp.delete()
             encTemp.delete()
         }
-    }
-
-    suspend fun exportPdfToDownloads(documentId: Long): ExportFileResult? = withContext(Dispatchers.IO) {
-        val details = documentDao.getDocumentWithDetails(documentId) ?: return@withContext null
-        if (!isAuthorizedForDocument(details.document)) return@withContext null
-        val combinedOcr = details.orderedPages
-            .map { it.extractedText.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n")
-        val suggested = SmartNameGenerator.suggestName(
-            documentTitle = details.document.title,
-            docType = details.document.parsedDocType(),
-            folderName = details.folder?.name,
-            ocrText = combinedOcr
-        )
-        exportDocument(
-            documentId = documentId,
-            fileNameBase = suggested,
-            format = ExportFormat.PDF,
-            searchablePdf = true
-        )
     }
 
     suspend fun getShareablePdfUri(documentId: Long): Uri? = withContext(Dispatchers.IO) {

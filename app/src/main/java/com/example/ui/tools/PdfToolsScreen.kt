@@ -133,6 +133,7 @@ private fun toolSupportsQuickScan(tool: ScanKaroToolId): Boolean = when (tool) {
 fun PdfToolsScreen(
     onNavigateBack: () -> Unit,
     onOpenDocument: (Long, Int) -> Unit,
+    onOpenDocumentReorder: (Long) -> Unit = { onOpenDocument(it, 0) },
     onOpenScanStudio: () -> Unit = {},
     toolsViewModel: ToolsViewModel = hiltViewModel(),
     homeViewModel: HomeViewModel = hiltViewModel()
@@ -213,6 +214,20 @@ fun PdfToolsScreen(
         if (uris.isNotEmpty()) toolsViewModel.importImagesAsPdf(uris)
     }
 
+    val losslessMergePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        toolsViewModel.endExternalIntentFlow()
+        if (uris.size >= 2) {
+            showMergeSheet = false
+            toolsViewModel.mergeExternalPdfsLossless(uris, "Merged_PDF")
+        } else if (uris.size == 1) {
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.merge_external_need_two_msg))
+            }
+        }
+    }
+
     fun executeOnDocumentUnlocked(tool: ScanKaroToolId, item: DocumentWithDetails) {
         val docId = item.document.id
         when (tool) {
@@ -234,7 +249,7 @@ fun PdfToolsScreen(
             ScanKaroToolId.SPLIT_PDF -> splitTargetDoc = item
             ScanKaroToolId.EXTRACT_PDF_PAGES -> extractTargetDoc = item
             ScanKaroToolId.REMOVE_PAGES -> removeTargetDoc = item
-            ScanKaroToolId.REORDER_PAGES -> onOpenDocument(docId, 0)
+            ScanKaroToolId.REORDER_PAGES -> onOpenDocumentReorder(docId)
             ScanKaroToolId.ROTATE_PDF -> rotateTargetDoc = item
             ScanKaroToolId.ADD_PAGE_NUMBERS -> pageNumberTargetDoc = item
             ScanKaroToolId.GRAYSCALE_PDF -> toolsViewModel.applyGrayscalePdf(docId)
@@ -290,11 +305,11 @@ fun PdfToolsScreen(
                 }
                 is ToolsEvent.TargetKbCompressionDone -> {
                     scope.launch {
-                        val kb = (event.outcome.compressionResult.finalBytes / 1024L).coerceAtLeast(1L)
+                        val comp = event.outcome.compressionResult
                         val msg = context.getString(
-                            R.string.compress_target_kb_done_msg,
-                            kb.toInt(),
-                            event.outcome.compressionResult.targetKb
+                            if (comp.metTarget) R.string.compress_target_done_msg else R.string.compress_target_best_effort_msg,
+                            formatReadableBytes(comp.finalBytes),
+                            comp.targetKb
                         )
                         val res = snackbarHostState.showSnackbar(
                             message = msg,
@@ -315,8 +330,18 @@ fun PdfToolsScreen(
                 }
                 is ToolsEvent.ImagesExported -> {
                     scope.launch {
+                        val msg = if (event.result.failedCount > 0) {
+                            context.getString(
+                                R.string.tool_images_saved_partial_msg,
+                                event.result.exportedCount,
+                                event.result.totalCount,
+                                event.result.failedCount
+                            )
+                        } else {
+                            context.getString(R.string.tool_images_saved_msg, event.result.exportedCount)
+                        }
                         val res = snackbarHostState.showSnackbar(
-                            message = context.getString(R.string.tool_images_saved_msg, event.result.exportedCount),
+                            message = msg,
                             actionLabel = context.getString(R.string.action_open),
                             duration = SnackbarDuration.Long
                         )
@@ -363,6 +388,7 @@ fun PdfToolsScreen(
                 is ToolsEvent.ShowMessage -> {
                     val msg = when (event.key) {
                         ToolMessageKey.PDF_IMPORTED -> context.getString(R.string.tool_pdf_imported_msg)
+                        ToolMessageKey.PDF_IMPORTED_PARTIAL -> context.getString(R.string.tool_pdf_imported_partial_msg, event.detail)
                         ToolMessageKey.PDF_IMPORT_FAILED -> context.getString(R.string.tool_pdf_import_failed)
                         ToolMessageKey.MERGED_SUCCESS -> context.getString(R.string.tool_merged_msg)
                         ToolMessageKey.SPLIT_SUCCESS -> context.getString(R.string.tool_split_success_msg, event.detail)
@@ -679,6 +705,10 @@ fun PdfToolsScreen(
                 toolsViewModel.beginExternalIntentFlow()
                 pdfImportLauncher.launch(arrayOf("application/pdf"))
             },
+            onMergeExternalPdfsLossless = {
+                toolsViewModel.beginExternalIntentFlow()
+                losslessMergePdfLauncher.launch(arrayOf("application/pdf"))
+            },
             isPinConfigured = homeState.settings.hasPinConfigured,
             unlockedDocIds = unlockedMergeDocIds,
             onRequestUnlockForMerge = { lockedDoc ->
@@ -778,20 +808,27 @@ fun PdfToolsScreen(
                     toolsViewModel.toggleDocumentLock(doc.document.id, doc.document.isLocked)
                 }
             },
-            onExportEncryptedPdf = { password ->
-                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password)
+            onExportEncryptedPdf = { password, allowCopy ->
+                toolsViewModel.protectDocumentAsEncryptedPdf(doc.document.id, password, allowCopy)
             }
         )
     }
 
     pendingUnlockPdfUri?.let { uri ->
-        UnlockPdfPasswordDialog(
-            onDismiss = { pendingUnlockPdfUri = null },
-            onUnlock = { password ->
-                pendingUnlockPdfUri = null
-                toolsViewModel.unlockEncryptedPdf(uri, password)
-            }
-        )
+        var protectionType by remember(uri) { mutableStateOf<com.example.scanner.PdfProtectionType?>(null) }
+        LaunchedEffect(uri) {
+            protectionType = toolsViewModel.inspectPdfProtection(uri)
+        }
+        protectionType?.let { detected ->
+            UnlockPdfPasswordDialog(
+                protectionType = detected,
+                onDismiss = { pendingUnlockPdfUri = null },
+                onUnlock = { password ->
+                    pendingUnlockPdfUri = null
+                    toolsViewModel.unlockEncryptedPdf(uri, password)
+                }
+            )
+        }
     }
 
     canvasEditorState?.let { (doc, mode) ->

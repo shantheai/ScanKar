@@ -168,7 +168,7 @@ class ImageProcessor @Inject constructor() {
 
     companion object {
         const val DEFAULT_THUMBNAIL_MAX_PX = 360
-        const val MAX_EDIT_DIMENSION_PX = 4096
+        const val MAX_EDIT_DIMENSION_PX = 4800
         const val FALLBACK_EDIT_DIMENSION_PX = 2400
         const val THUMBNAIL_JPEG_QUALITY = 80
         const val PAGE_JPEG_QUALITY = 92

@@ -34,13 +34,13 @@ import com.example.ui.navigation.DocumentViewerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -84,6 +84,13 @@ data class DocumentViewerUiState(
     val barcodeResults: List<BarcodeDetection>? = null,
     val imageVersionCounter: Int = 0
 ) {
+    val isLowOcrConfidence: Boolean
+        get() {
+            if (editableBlocks.isEmpty()) return false
+            val combined = editableBlocks.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            return OcrEngine.isLowConfidenceBlocks(combined, editableBlocks)
+        }
+
     val suggestedExportName: String
         get() = SmartNameGenerator.suggestName(
             documentTitle = documentDetails?.document?.title,
@@ -141,6 +148,7 @@ class DocumentViewerViewModel @Inject constructor(
 
     private val route = savedStateHandle.toRoute<DocumentViewerRoute>()
     val documentId: Long = route.documentId
+    val openReorderOnStart: Boolean = route.openReorderOnStart
 
     private val _hasLoadedDocument = MutableStateFlow(false)
     private val _activeTab = MutableStateFlow(
@@ -172,8 +180,8 @@ class DocumentViewerViewModel @Inject constructor(
     private var syncedTableSource: String? = null
     private var syncedBlocksSignature: String = ""
 
-    private val _events = MutableSharedFlow<ViewerEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<ViewerEvent> = _events.asSharedFlow()
+    private val _events = Channel<ViewerEvent>(Channel.BUFFERED)
+    val events: Flow<ViewerEvent> = _events.receiveAsFlow()
 
     private val docFlow = documentRepository.observeDocument(documentId)
     private val foldersFlow = documentRepository.observeFolders()
@@ -349,15 +357,24 @@ class DocumentViewerViewModel @Inject constructor(
         if (job != null && job.isActive) {
             job.cancel()
             viewModelScope.launch {
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_CANCELLED))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_CANCELLED))
             }
         }
     }
 
-    fun runOcrOnAllPages() {
+    fun retryOcrWithLanguage(language: OcrLanguage, pageIndex: Int) {
+        if (_isRunningOcr.value) return
+        _selectedOcrLanguage.value = language
+        viewModelScope.launch {
+            documentRepository.updateDocumentOcrLanguage(documentId, language)
+        }
+        runOcrOnPage(pageIndex, overrideLanguage = language)
+    }
+
+    fun runOcrOnAllPages(overrideLanguage: OcrLanguage? = null) {
         val details = uiState.value.documentDetails ?: return
         if (details.orderedPages.isEmpty() || _isRunningOcr.value) return
-        val lang = uiState.value.ocrLanguage
+        val lang = overrideLanguage ?: uiState.value.ocrLanguage
         val orgMode = uiState.value.settings.organizationModeEnabled
 
         val job = viewModelScope.launch {
@@ -378,13 +395,13 @@ class DocumentViewerViewModel @Inject constructor(
                         _tableUndoStack.value = emptyList()
                         _tableRedoStack.value = emptyList()
                         _textDirty.value = false
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
                     }
                     DocumentOcrRunResult.Empty -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
                     }
                     is DocumentOcrRunResult.Error -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, res.message))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, res.message))
                     }
                 }
             } finally {
@@ -398,15 +415,15 @@ class DocumentViewerViewModel @Inject constructor(
         activeOcrJob = job
     }
 
-    fun runOcrOnPage(pageIndex: Int) {
+    fun runOcrOnPage(pageIndex: Int, overrideLanguage: OcrLanguage? = null) {
         val details = uiState.value.documentDetails ?: return
         val pages = details.orderedPages
         if (pages.size > 1) {
-            runOcrOnAllPages()
+            runOcrOnAllPages(overrideLanguage = overrideLanguage)
             return
         }
         val page = pages.getOrNull(pageIndex) ?: pages.firstOrNull() ?: return
-        val lang = uiState.value.ocrLanguage
+        val lang = overrideLanguage ?: uiState.value.ocrLanguage
         val orgMode = uiState.value.settings.organizationModeEnabled
 
         val job = viewModelScope.launch {
@@ -456,15 +473,15 @@ class DocumentViewerViewModel @Inject constructor(
                             )
                         }
                         _textDirty.value = false
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_SUCCESS))
                     }
 
                     OcrResult.Empty -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_EMPTY))
                     }
 
                     is OcrResult.Error -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, result.message))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.OCR_ERROR, result.message))
                     }
                 }
             } finally {
@@ -615,7 +632,7 @@ class DocumentViewerViewModel @Inject constructor(
                 table = table.normalized()
             )
             _tableDirty.value = false
-            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TABLE_SAVED))
+            _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.TABLE_SAVED))
         }
     }
 
@@ -703,7 +720,7 @@ class DocumentViewerViewModel @Inject constructor(
     fun saveTextBlocks() {
         viewModelScope.launch {
             persistTextBlocksInternal()
-            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TEXT_SAVED))
+            _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.TEXT_SAVED))
         }
     }
 
@@ -715,13 +732,13 @@ class DocumentViewerViewModel @Inject constructor(
             when (val result = barcodeScannerEngine.scanImageFile(File(page.imagePath))) {
                 is BarcodeScanResult.Success -> {
                     if (result.detections.isEmpty()) {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.NO_BARCODE_FOUND))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.NO_BARCODE_FOUND))
                     } else {
                         _barcodeResults.value = result.detections
                     }
                 }
                 is BarcodeScanResult.Error -> {
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.BARCODE_SCAN_FAILED))
+                    _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.BARCODE_SCAN_FAILED))
                 }
             }
         }
@@ -738,7 +755,7 @@ class DocumentViewerViewModel @Inject constructor(
                 val ok = documentRepository.rotatePage(documentId, pageId)
                 if (ok) {
                     _imageVersionCounter.value += 1
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_ROTATED))
+                    _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_ROTATED))
                 }
             } finally {
                 _isMutatingPage.value = false
@@ -752,13 +769,13 @@ class DocumentViewerViewModel @Inject constructor(
             try {
                 when (documentRepository.deletePage(documentId, pageId)) {
                     com.example.data.repository.DeletePageResult.DOCUMENT_DELETED -> {
-                        _events.emit(ViewerEvent.DocumentDeleted)
+                        _events.send(ViewerEvent.DocumentDeleted)
                     }
                     com.example.data.repository.DeletePageResult.PAGE_DELETED -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_DELETED))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.PAGE_DELETED))
                     }
                     com.example.data.repository.DeletePageResult.FAILED -> {
-                        _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
+                        _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
                     }
                 }
             } finally {
@@ -772,7 +789,7 @@ class DocumentViewerViewModel @Inject constructor(
             _isMutatingPage.value = true
             try {
                 documentRepository.reorderPages(documentId, orderedPageIds)
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_REORDERED))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_REORDERED))
             } finally {
                 _isMutatingPage.value = false
             }
@@ -792,7 +809,7 @@ class DocumentViewerViewModel @Inject constructor(
             try {
                 val added = documentRepository.appendPagesToDocument(documentId, allowedUris)
                 if (added > 0) {
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_ADDED, added.toString()))
+                    _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.PAGES_ADDED, added.toString()))
                 }
             } finally {
                 _isMutatingPage.value = false
@@ -805,7 +822,7 @@ class DocumentViewerViewModel @Inject constructor(
     fun renameDocument(newTitle: String) {
         viewModelScope.launch {
             if (documentRepository.renameDocument(documentId, newTitle)) {
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_RENAMED))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_RENAMED))
             }
         }
     }
@@ -814,9 +831,9 @@ class DocumentViewerViewModel @Inject constructor(
         viewModelScope.launch {
             val suggested = documentRepository.suggestSmartNameFromOcr(documentId)
             if (suggested.isNullOrBlank()) {
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAME_NO_OCR))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAME_NO_OCR))
             } else if (documentRepository.renameDocument(documentId, suggested)) {
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAMED, suggested))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.SMART_RENAMED, suggested))
             }
         }
     }
@@ -824,14 +841,14 @@ class DocumentViewerViewModel @Inject constructor(
     fun updateTags(tags: List<String>) {
         viewModelScope.launch {
             documentRepository.updateDocumentTags(documentId, tags)
-            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.TAGS_SAVED))
+            _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.TAGS_SAVED))
         }
     }
 
     fun moveDocumentToFolder(folderId: Long?) {
         viewModelScope.launch {
             documentRepository.moveDocumentsToFolder(listOf(documentId), folderId)
-            _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
+            _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
         }
     }
 
@@ -840,7 +857,7 @@ class DocumentViewerViewModel @Inject constructor(
             val newId = documentRepository.createFolder(name)
             if (newId != null) {
                 documentRepository.moveDocumentsToFolder(listOf(documentId), newId)
-                _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
+                _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.DOCUMENT_MOVED))
             }
         }
     }
@@ -848,7 +865,7 @@ class DocumentViewerViewModel @Inject constructor(
     fun deleteEntireDocument() {
         viewModelScope.launch {
             documentRepository.deleteDocuments(listOf(documentId))
-            _events.emit(ViewerEvent.DocumentDeleted)
+            _events.send(ViewerEvent.DocumentDeleted)
         }
     }
 
@@ -865,7 +882,8 @@ class DocumentViewerViewModel @Inject constructor(
         pdfQuality: PdfQuality,
         pageRange: IntRange?,
         pdfPassword: String? = null,
-        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode
+        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode,
+        allowContentExtraction: Boolean = true
     ) {
         viewModelScope.launch {
             _isExporting.value = true
@@ -881,7 +899,8 @@ class DocumentViewerViewModel @Inject constructor(
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
                         pageRange = pageRange,
-                        pdfPageSizeMode = pdfPageSizeMode
+                        pdfPageSizeMode = pdfPageSizeMode,
+                        allowContentExtraction = allowContentExtraction
                     )
                 } else {
                     documentRepository.exportDocument(
@@ -896,10 +915,10 @@ class DocumentViewerViewModel @Inject constructor(
                 }
                 if (result != null) {
                     _exportSheetStatus.value = ExportSheetStatus.Saved(result)
-                    _events.emit(ViewerEvent.ExportSaved(result))
+                    _events.send(ViewerEvent.ExportSaved(result))
                 } else {
                     _exportSheetStatus.value = ExportSheetStatus.Failed
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
+                    _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.EXPORT_FAILED))
                 }
             } catch (e: CancellationException) {
                 _exportSheetStatus.value = ExportSheetStatus.Idle
@@ -918,7 +937,8 @@ class DocumentViewerViewModel @Inject constructor(
         pageRange: IntRange?,
         preferWhatsApp: Boolean,
         pdfPassword: String? = null,
-        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode
+        pdfPageSizeMode: PdfPageSizeMode = uiState.value.settings.defaultPdfPageSizeMode,
+        allowContentExtraction: Boolean = true
     ) {
         viewModelScope.launch {
             _isExporting.value = true
@@ -934,7 +954,8 @@ class DocumentViewerViewModel @Inject constructor(
                         searchablePdf = searchablePdf,
                         pdfQuality = pdfQuality,
                         pageRange = pageRange,
-                        pdfPageSizeMode = pdfPageSizeMode
+                        pdfPageSizeMode = pdfPageSizeMode,
+                        allowContentExtraction = allowContentExtraction
                     )
                 } else {
                     documentRepository.exportDocument(
@@ -949,10 +970,10 @@ class DocumentViewerViewModel @Inject constructor(
                 }
                 if (result != null) {
                     _exportSheetStatus.value = ExportSheetStatus.Idle
-                    _events.emit(ViewerEvent.QuickShareReady(result, preferWhatsApp))
+                    _events.send(ViewerEvent.QuickShareReady(result, preferWhatsApp))
                 } else {
                     _exportSheetStatus.value = ExportSheetStatus.Failed
-                    _events.emit(ViewerEvent.ShowMessage(ViewerMessageKey.SHARE_FAILED))
+                    _events.send(ViewerEvent.ShowMessage(ViewerMessageKey.SHARE_FAILED))
                 }
             } catch (e: CancellationException) {
                 _exportSheetStatus.value = ExportSheetStatus.Idle

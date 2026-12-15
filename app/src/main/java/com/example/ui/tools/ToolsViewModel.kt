@@ -14,6 +14,7 @@ import com.example.data.repository.DocumentOcrProgress
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.PageNumberResult
+import com.example.data.repository.PdfImportOutcome
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.TargetKbExportOutcome
 import com.example.data.repository.TargetKbProgress
@@ -31,14 +32,14 @@ import com.example.scanner.PdfInfoSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -76,6 +77,7 @@ sealed interface ToolsEvent {
 
 enum class ToolMessageKey {
     PDF_IMPORTED,
+    PDF_IMPORTED_PARTIAL,
     PDF_IMPORT_FAILED,
     BOOK_SPLIT_CREATED,
     TIMESTAMP_CREATED,
@@ -145,8 +147,8 @@ class ToolsViewModel @Inject constructor(
     private val _savedSignatures = MutableStateFlow<List<File>>(emptyList())
     val savedSignatures: StateFlow<List<File>> = _savedSignatures.asStateFlow()
 
-    private val _events = MutableSharedFlow<ToolsEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<ToolsEvent> = _events.asSharedFlow()
+    private val _events = Channel<ToolsEvent>(Channel.BUFFERED)
+    val events: Flow<ToolsEvent> = _events.receiveAsFlow()
 
     val allDocuments: StateFlow<List<DocumentWithDetails>> =
         documentRepository.observeDocuments(query = "", folderId = null)
@@ -191,9 +193,9 @@ class ToolsViewModel @Inject constructor(
             val saved = toolsRepository.saveSignatureStrokes(strokes)
             if (saved != null) {
                 _savedSignatures.value = toolsRepository.listSavedSignatures()
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.SIGNATURE_SAVED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.SIGNATURE_SAVED))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -210,17 +212,18 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.stampSavedSignatureOnPage(documentId, pageId, signatureFile)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
             }
         }
     }
 
     private inline fun runSerializedBusy(crossinline block: suspend () -> Unit) {
-        val job = viewModelScope.launch {
+        viewModelScope.launch {
             operationMutex.withLock {
+                activeOperationJob = coroutineContext[Job]
                 userCancelledOperation.set(false)
                 _isBusy.value = true
                 _operationProgress.value = null
@@ -228,7 +231,7 @@ class ToolsViewModel @Inject constructor(
                     block()
                 } catch (ce: CancellationException) {
                     if (userCancelledOperation.getAndSet(false)) {
-                        _events.tryEmit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_CANCELLED))
+                        _events.trySend(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_CANCELLED))
                     }
                     throw ce
                 } finally {
@@ -240,7 +243,6 @@ class ToolsViewModel @Inject constructor(
                 }
             }
         }
-        activeOperationJob = job
     }
 
     fun refreshDevicePdfs() {
@@ -263,94 +265,106 @@ class ToolsViewModel @Inject constructor(
     ) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val docId = if (item.contentUri != null) {
-                toolsRepository.importPdfDocument(
+            val outcome = if (item.contentUri != null) {
+                toolsRepository.importPdfDocumentDetailed(
                     pdfUri = item.contentUri,
                     defaultOcrLanguage = settings.defaultOcrLanguage,
                     targetFolderId = targetFolderId
                 )
             } else {
-                toolsRepository.importPdfFile(
+                toolsRepository.importPdfFileDetailed(
                     pdfFile = File(item.filePath),
                     defaultOcrLanguage = settings.defaultOcrLanguage,
                     targetFolderId = targetFolderId
                 )
             }
-            handleImportedPdfOutcome(docId, targetTool, forMerge)
+            handleImportedPdfOutcome(outcome, targetTool, forMerge)
         }
     }
 
     fun importDevicePdfFile(pdfFile: File, targetFolderId: Long? = null) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val docId = toolsRepository.importPdfFile(
+            val outcome = toolsRepository.importPdfFileDetailed(
                 pdfFile = pdfFile,
                 defaultOcrLanguage = settings.defaultOcrLanguage,
                 targetFolderId = targetFolderId
             )
-            handleImportedPdfOutcome(docId, targetTool = null, forMerge = false)
+            handleImportedPdfOutcome(outcome, targetTool = null, forMerge = false)
         }
     }
 
     fun importPdf(pdfUri: Uri, targetFolderId: Long? = null) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val docId = toolsRepository.importPdfDocument(
+            val outcome = toolsRepository.importPdfDocumentDetailed(
                 pdfUri = pdfUri,
                 defaultOcrLanguage = settings.defaultOcrLanguage,
                 targetFolderId = targetFolderId
             )
-            handleImportedPdfOutcome(docId, targetTool = null, forMerge = false)
+            handleImportedPdfOutcome(outcome, targetTool = null, forMerge = false)
         }
     }
 
     fun importPdfForTool(pdfUri: Uri, tool: ScanKaroToolId, targetFolderId: Long? = null) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val docId = toolsRepository.importPdfDocument(
+            val outcome = toolsRepository.importPdfDocumentDetailed(
                 pdfUri = pdfUri,
                 defaultOcrLanguage = settings.defaultOcrLanguage,
                 targetFolderId = targetFolderId
             )
-            handleImportedPdfOutcome(docId, targetTool = tool, forMerge = false)
+            handleImportedPdfOutcome(outcome, targetTool = tool, forMerge = false)
         }
     }
 
     fun importPdfForMerge(pdfUri: Uri, targetFolderId: Long? = null) {
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
-            val docId = toolsRepository.importPdfDocument(
+            val outcome = toolsRepository.importPdfDocumentDetailed(
                 pdfUri = pdfUri,
                 defaultOcrLanguage = settings.defaultOcrLanguage,
                 targetFolderId = targetFolderId
             )
-            handleImportedPdfOutcome(docId, targetTool = null, forMerge = true)
+            handleImportedPdfOutcome(outcome, targetTool = null, forMerge = true)
         }
     }
 
     private suspend fun handleImportedPdfOutcome(
-        docId: Long?,
+        outcome: PdfImportOutcome?,
         targetTool: ScanKaroToolId?,
         forMerge: Boolean
     ) {
-        if (docId == null) {
-            _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORT_FAILED))
+        if (outcome == null) {
+            _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORT_FAILED))
             return
         }
+        val docId = outcome.documentId
+        val importMsgEvent = if (outcome.hasWarning) {
+            ToolsEvent.ShowMessage(
+                ToolMessageKey.PDF_IMPORTED_PARTIAL,
+                "${outcome.importedPages}/${outcome.totalSourcePages}"
+            )
+        } else {
+            ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORTED)
+        }
         if (forMerge) {
-            _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORTED))
-            _events.emit(ToolsEvent.ImportedForMerge(docId))
+            _events.send(importMsgEvent)
+            _events.send(ToolsEvent.ImportedForMerge(docId))
             return
         }
         if (targetTool != null) {
+            if (outcome.hasWarning) {
+                _events.send(importMsgEvent)
+            }
             val snapshot = documentRepository.getDocumentSnapshot(docId)
             if (snapshot != null) {
-                _events.emit(ToolsEvent.ImportedForTool(snapshot, targetTool))
+                _events.send(ToolsEvent.ImportedForTool(snapshot, targetTool))
                 return
             }
         }
-        _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_IMPORTED))
-        _events.emit(ToolsEvent.OpenDocument(docId))
+        _events.send(importMsgEvent)
+        _events.send(ToolsEvent.OpenDocument(docId))
     }
 
     suspend fun verifyPinWithLockout(pin: String): PinVerifyOutcome {
@@ -381,10 +395,10 @@ class ToolsViewModel @Inject constructor(
             val settings = settingsRepository.settingsFlow.first()
             val docId = toolsRepository.importBookSpreadUris(uris, settings.defaultOcrLanguage)
             if (docId != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.BOOK_SPLIT_CREATED))
-                _events.emit(ToolsEvent.OpenDocument(docId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.BOOK_SPLIT_CREATED))
+                _events.send(ToolsEvent.OpenDocument(docId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -395,10 +409,10 @@ class ToolsViewModel @Inject constructor(
             val settings = settingsRepository.settingsFlow.first()
             val docId = toolsRepository.importTimestampedUris(uris, settings.defaultOcrLanguage)
             if (docId != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.TIMESTAMP_CREATED))
-                _events.emit(ToolsEvent.OpenDocument(docId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.TIMESTAMP_CREATED))
+                _events.send(ToolsEvent.OpenDocument(docId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -413,10 +427,10 @@ class ToolsViewModel @Inject constructor(
                 customTitle = customTitle
             )
             if (docId != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.ID_PHOTO_CREATED))
-                _events.emit(ToolsEvent.OpenDocument(docId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.ID_PHOTO_CREATED))
+                _events.send(ToolsEvent.OpenDocument(docId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -427,10 +441,10 @@ class ToolsViewModel @Inject constructor(
             val settings = settingsRepository.settingsFlow.first()
             val docId = toolsRepository.mergeDocuments(documentIds, mergedTitle, settings.defaultOcrLanguage)
             if (docId != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.MERGED_SUCCESS))
-                _events.emit(ToolsEvent.OpenDocument(docId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.MERGED_SUCCESS))
+                _events.send(ToolsEvent.OpenDocument(docId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -446,10 +460,10 @@ class ToolsViewModel @Inject constructor(
                 defaultOcrLanguage = settings.defaultOcrLanguage
             )
             if (docId != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EXTRACTED_SUCCESS))
-                _events.emit(ToolsEvent.OpenDocument(docId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EXTRACTED_SUCCESS))
+                _events.send(ToolsEvent.OpenDocument(docId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -464,9 +478,9 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val stats = toolsRepository.compressDocument(documentId, level)
             if (stats != null) {
-                _events.emit(ToolsEvent.CompressionDone(stats))
+                _events.send(ToolsEvent.CompressionDone(stats))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -481,23 +495,34 @@ class ToolsViewModel @Inject constructor(
                 }
             )
             if (outcome != null) {
-                _events.emit(ToolsEvent.TargetKbCompressionDone(outcome))
+                _events.send(ToolsEvent.TargetKbCompressionDone(outcome))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
 
-    fun protectDocumentAsEncryptedPdf(documentId: Long, password: String) {
+    fun protectDocumentAsEncryptedPdf(
+        documentId: Long,
+        password: String,
+        allowContentExtraction: Boolean = true
+    ) {
         runSerializedBusy {
-            val exported = toolsRepository.protectDocumentAsEncryptedPdf(documentId, password)
+            val exported = toolsRepository.protectDocumentAsEncryptedPdf(
+                documentId = documentId,
+                password = password,
+                allowContentExtraction = allowContentExtraction
+            )
             if (exported != null) {
-                _events.emit(ToolsEvent.ExportReady(exported))
+                _events.send(ToolsEvent.ExportReady(exported))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
+
+    suspend fun inspectPdfProtection(pdfUri: Uri): com.example.scanner.PdfProtectionType =
+        toolsRepository.inspectPdfProtectionUri(pdfUri)
 
     fun unlockEncryptedPdf(pdfUri: Uri, password: String) {
         runSerializedBusy {
@@ -506,20 +531,20 @@ class ToolsViewModel @Inject constructor(
                 is UnlockPdfOutcome.Success -> {
                     // V7-HIGH-11b: Keep ExportReady snackbar visible instead of immediately navigating away
                     if (res.exportedFile != null) {
-                        _events.emit(ToolsEvent.ExportReady(res.exportedFile))
+                        _events.send(ToolsEvent.ExportReady(res.exportedFile))
                     } else {
-                        _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_UNLOCKED))
-                        _events.emit(ToolsEvent.OpenDocument(res.documentId))
+                        _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PDF_UNLOCKED))
+                        _events.send(ToolsEvent.OpenDocument(res.documentId))
                     }
                 }
                 is UnlockPdfOutcome.WrongPassword -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_WRONG_PASSWORD))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PDF_WRONG_PASSWORD))
                 }
                 is UnlockPdfOutcome.NotEncrypted -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PDF_NOT_ENCRYPTED))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PDF_NOT_ENCRYPTED))
                 }
                 is UnlockPdfOutcome.Failed -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
                 }
             }
         }
@@ -530,10 +555,40 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val exported = toolsRepository.mergeExternalPdfsLossless(pdfUris, mergedTitle)
             if (exported != null) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.MERGED_SUCCESS))
-                _events.emit(ToolsEvent.ExportReady(exported))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.MERGED_SUCCESS))
+                _events.send(ToolsEvent.ExportReady(exported))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun extractExternalPdfPagesLossless(pdfUri: Uri, oneBasedPages: List<Int>, outputTitle: String) {
+        if (oneBasedPages.isEmpty()) return
+        runSerializedBusy {
+            val exported = toolsRepository.extractExternalPdfPagesLossless(pdfUri, oneBasedPages, outputTitle)
+            if (exported != null) {
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EXTRACTED_SUCCESS))
+                _events.send(ToolsEvent.ExportReady(exported))
+            } else {
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+            }
+        }
+    }
+
+    fun rotateExternalPdfLossless(
+        pdfUri: Uri,
+        degrees: Int,
+        outputTitle: String,
+        oneBasedPages: Set<Int>? = null
+    ) {
+        runSerializedBusy {
+            val exported = toolsRepository.rotateExternalPdfLossless(pdfUri, degrees, outputTitle, oneBasedPages)
+            if (exported != null) {
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_ROTATED))
+                _events.send(ToolsEvent.ExportReady(exported))
+            } else {
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -553,9 +608,9 @@ class ToolsViewModel @Inject constructor(
                 }
             )
             if (result != null) {
-                _events.emit(ToolsEvent.ExportReady(result))
+                _events.send(ToolsEvent.ExportReady(result))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -581,9 +636,9 @@ class ToolsViewModel @Inject constructor(
             }
             val emitted = lastResult
             if (emitted != null) {
-                _events.emit(ToolsEvent.ExportReady(emitted))
+                _events.send(ToolsEvent.ExportReady(emitted))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -592,9 +647,9 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val uri = documentRepository.getShareablePdfUri(documentId)
             if (uri != null) {
-                _events.emit(ToolsEvent.ShareReady(uri, "application/pdf", title))
+                _events.send(ToolsEvent.ShareReady(uri, "application/pdf", title))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -603,9 +658,9 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val res = toolsRepository.exportPdfToImages(documentId)
             if (res != null) {
-                _events.emit(ToolsEvent.ImagesExported(res))
+                _events.send(ToolsEvent.ImagesExported(res))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -614,9 +669,9 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val res = toolsRepository.exportPdfToLongImage(documentId)
             if (res != null) {
-                _events.emit(ToolsEvent.ExportReady(res))
+                _events.send(ToolsEvent.ExportReady(res))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -626,9 +681,9 @@ class ToolsViewModel @Inject constructor(
             val settings = settingsRepository.settingsFlow.first()
             val pair = toolsRepository.preparePdfForPrint(documentId, settings.defaultPdfQuality)
             if (pair != null) {
-                _events.emit(ToolsEvent.PrintReady(pair.first, pair.second))
+                _events.send(ToolsEvent.PrintReady(pair.first, pair.second))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -637,11 +692,11 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
             if (!currentlyLocked && !settings.hasPinConfigured) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PIN_REQUIRED_FIRST))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PIN_REQUIRED_FIRST))
                 return@runSerializedBusy
             }
             documentRepository.setDocumentLocked(documentId, !currentlyLocked)
-            _events.emit(
+            _events.send(
                 ToolsEvent.ShowMessage(
                     if (!currentlyLocked) ToolMessageKey.DOC_LOCKED else ToolMessageKey.DOC_UNLOCKED
                 )
@@ -654,13 +709,13 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val settings = settingsRepository.settingsFlow.first()
             if (locked && !settings.hasPinConfigured) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PIN_REQUIRED_FIRST))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PIN_REQUIRED_FIRST))
                 return@runSerializedBusy
             }
             documentIds.forEach { id ->
                 documentRepository.setDocumentLocked(id, locked)
             }
-            _events.emit(
+            _events.send(
                 ToolsEvent.ShowMessage(
                     if (locked) ToolMessageKey.DOC_LOCKED else ToolMessageKey.DOC_UNLOCKED
                 )
@@ -676,10 +731,10 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.applyStrokesToPages(documentId, strokesByPageId)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
             }
         }
     }
@@ -704,10 +759,10 @@ class ToolsViewModel @Inject constructor(
                 singlePageId = singlePageId
             )
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.WATERMARK_APPLIED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.WATERMARK_APPLIED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
             }
         }
     }
@@ -716,10 +771,10 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.applyRestorePhotoToPage(documentId, pageId, strength)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_SAVED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.EDIT_FAILED))
             }
         }
     }
@@ -735,10 +790,10 @@ class ToolsViewModel @Inject constructor(
                 defaultOcrLanguage = settings.defaultOcrLanguage
             )
             if (ids.isNotEmpty()) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.SPLIT_SUCCESS, ids.size.toString()))
-                _events.emit(ToolsEvent.OpenDocument(ids.first()))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.SPLIT_SUCCESS, ids.size.toString()))
+                _events.send(ToolsEvent.OpenDocument(ids.first()))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -748,10 +803,10 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.removePagesFromDocument(documentId, pageIdsToRemove)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_REMOVED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_REMOVED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -760,10 +815,10 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.rotateDocumentPages(documentId, pageIds, degrees)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_ROTATED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PAGES_ROTATED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -772,23 +827,23 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             when (val result = toolsRepository.applyPageNumbersToDocument(documentId, position, style)) {
                 is PageNumberResult.Success -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ADDED))
-                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ADDED))
+                    _events.send(ToolsEvent.OpenDocument(documentId))
                 }
                 PageNumberResult.AlreadyNumbered -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ALREADY_APPLIED))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.PAGE_NUMBERS_ALREADY_APPLIED))
                 }
                 is PageNumberResult.PartialFailure -> {
-                    _events.emit(
+                    _events.send(
                         ToolsEvent.ShowMessage(
                             ToolMessageKey.PAGE_NUMBERS_PARTIAL_FAILED,
                             "${result.stampedCount}/${result.stampedCount + result.failedCount}"
                         )
                     )
-                    _events.emit(ToolsEvent.OpenDocument(documentId))
+                    _events.send(ToolsEvent.OpenDocument(documentId))
                 }
                 PageNumberResult.Failed -> {
-                    _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                    _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
                 }
             }
         }
@@ -798,10 +853,10 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val ok = toolsRepository.applyGrayscaleToDocument(documentId)
             if (ok) {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.GRAYSCALE_APPLIED))
-                _events.emit(ToolsEvent.OpenDocument(documentId))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.GRAYSCALE_APPLIED))
+                _events.send(ToolsEvent.OpenDocument(documentId))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -817,9 +872,9 @@ class ToolsViewModel @Inject constructor(
                 }
             )
             if (res != null) {
-                _events.emit(ToolsEvent.ExportReady(res))
+                _events.send(ToolsEvent.ExportReady(res))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -828,9 +883,9 @@ class ToolsViewModel @Inject constructor(
         runSerializedBusy {
             val info = toolsRepository.getPdfInfoSummary(documentId)
             if (info != null) {
-                _events.emit(ToolsEvent.PdfInfoLoaded(info))
+                _events.send(ToolsEvent.PdfInfoLoaded(info))
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }
@@ -856,12 +911,12 @@ class ToolsViewModel @Inject constructor(
                 )
                 if (res != null) {
                     // V7-HIGH-11b: Preserve ExportReady snackbar with Share action instead of discarding via immediate navigation
-                    _events.emit(ToolsEvent.ExportReady(res))
+                    _events.send(ToolsEvent.ExportReady(res))
                 } else {
-                    _events.emit(ToolsEvent.OpenDocument(docId))
+                    _events.send(ToolsEvent.OpenDocument(docId))
                 }
             } else {
-                _events.emit(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
+                _events.send(ToolsEvent.ShowMessage(ToolMessageKey.OPERATION_FAILED))
             }
         }
     }

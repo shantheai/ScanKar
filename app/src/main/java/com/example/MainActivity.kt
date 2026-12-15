@@ -25,6 +25,7 @@ import com.example.data.repository.DocumentRepository
 import com.example.data.repository.DocumentToolsRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.security.AppLockSessionManager
+import com.example.data.security.KeystoreRecoveryExporter
 import com.example.ui.navigation.LaunchIntentParser
 import com.example.ui.navigation.PendingLaunchAction
 import com.example.ui.navigation.ScanKarNavGraph
@@ -47,6 +48,9 @@ class MainActivity : AppCompatActivity() {
 
     @Inject
     lateinit var documentToolsRepository: DocumentToolsRepository
+
+    @Inject
+    lateinit var keystoreRecoveryExporter: KeystoreRecoveryExporter
 
     private val pendingLaunchAction = MutableStateFlow<PendingLaunchAction?>(null)
 
@@ -134,6 +138,13 @@ class MainActivity : AppCompatActivity() {
                                 pdfUri = uri,
                                 defaultOcrLanguage = ocrLanguage
                             )
+                        },
+                        onExportRecoveryToTree = { treeUri ->
+                            keystoreRecoveryExporter.exportToTreeUri(treeUri)
+                        },
+                        onResetCorruptedLock = {
+                            settingsRepository.resetCorruptedLockState()
+                            appLockSessionManager.unlockSession()
                         }
                     )
                 }

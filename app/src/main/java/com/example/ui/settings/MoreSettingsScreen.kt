@@ -855,106 +855,106 @@ fun MoreSettingsScreen(
         )
     }
 
-    // BKUP-02: Let user choose Skip, Replace, or Keep Both when repeat restore detects duplicates.
+    // SEC-03 & BKUP-02: Require PIN setup when restoring locked docs onto a PIN-less device,
+    // then let user choose Skip, Replace, or Keep Both when repeat restore detects duplicates.
     uiState.pendingBackupRestore?.let { pending ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissPendingBackupRestore,
-            title = { Text(stringResource(R.string.backup_conflict_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(
-                            R.string.backup_conflict_message,
-                            pending.summary.duplicateCount,
-                            pending.summary.totalDocuments
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ext.textMuted
-                    )
-                    Button(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.SKIP) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_skip_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_skip))
+        if (pending.requiresPinSetupForLockedDocs) {
+            var showPinCreator by remember(pending.sourceUri) { mutableStateOf(false) }
+            if (showPinCreator) {
+                PinSetupDialog(
+                    onDismiss = {
+                        showPinCreator = false
+                        viewModel.dismissPendingBackupRestore()
+                    },
+                    onPinCreated = { pin ->
+                        viewModel.confirmPinAndContinueBackupRestore(pin) { ok ->
+                            if (ok) {
+                                showPinCreator = false
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(context.getString(R.string.security_pin_saved))
+                                }
+                            }
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.REPLACE) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_replace_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_replace))
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissPendingBackupRestore,
+                    title = { Text(stringResource(R.string.backup_locked_pin_required_title)) },
+                    text = {
+                        Text(
+                            text = stringResource(
+                                R.string.backup_locked_pin_required_msg,
+                                pending.summary.lockedDocumentCount
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ext.textMuted
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { showPinCreator = true },
+                            modifier = Modifier.testTag("backup_locked_set_pin_btn")
+                        ) {
+                            Text(stringResource(R.string.security_set_pin))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::dismissPendingBackupRestore) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.KEEP_BOTH) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_keep_both_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_keep_both))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissPendingBackupRestore) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+                )
             }
-        )
-    }
-
-    // BKUP-02: Let user choose Skip, Replace, or Keep Both when repeat restore detects duplicates.
-    uiState.pendingBackupRestore?.let { pending ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissPendingBackupRestore,
-            title = { Text(stringResource(R.string.backup_conflict_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(
-                            R.string.backup_conflict_message,
-                            pending.summary.duplicateCount,
-                            pending.summary.totalDocuments
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ext.textMuted
-                    )
-                    Button(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.SKIP) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_skip_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_skip))
+        } else {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissPendingBackupRestore,
+                title = { Text(stringResource(R.string.backup_conflict_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stringResource(
+                                R.string.backup_conflict_message,
+                                pending.summary.duplicateCount,
+                                pending.summary.totalDocuments
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ext.textMuted
+                        )
+                        Button(
+                            onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.SKIP) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_conflict_skip_btn")
+                        ) {
+                            Text(stringResource(R.string.backup_policy_skip))
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.REPLACE) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_conflict_replace_btn")
+                        ) {
+                            Text(stringResource(R.string.backup_policy_replace))
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.KEEP_BOTH) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_conflict_keep_both_btn")
+                        ) {
+                            Text(stringResource(R.string.backup_policy_keep_both))
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.REPLACE) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_replace_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_replace))
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.KEEP_BOTH) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_conflict_keep_both_btn")
-                    ) {
-                        Text(stringResource(R.string.backup_policy_keep_both))
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissPendingBackupRestore) {
+                        Text(stringResource(R.string.action_cancel))
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissPendingBackupRestore) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        )
+            )
+        }
     }
 
     pendingSecurityAction?.let { action ->

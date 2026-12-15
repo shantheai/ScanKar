@@ -2,16 +2,34 @@ package com.example.ui.navigation
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,11 +42,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -43,6 +64,7 @@ import com.example.data.repository.AppSettings
 import com.example.data.security.AppLockSessionManager
 import com.example.data.security.AppPinVerifyResult
 import com.example.data.security.BiometricHelper
+import com.example.data.security.RecoveryExportResult
 import com.example.ui.common.PinEntryDialog
 import com.example.ui.main.MainShellScreen
 import com.example.ui.scan.ScanStudioScreen
@@ -58,7 +80,8 @@ data object MainRoute
 @Serializable
 data class DocumentViewerRoute(
     val documentId: Long,
-    val initialTab: Int = 0
+    val initialTab: Int = 0,
+    val openReorderOnStart: Boolean = false
 )
 
 @Serializable
@@ -81,6 +104,8 @@ fun ScanKarNavGraph(
     onConsumeLaunchAction: () -> Unit = {},
     onImportSharedImages: suspend (List<Uri>, OcrLanguage) -> Long? = { _, _ -> null },
     onImportSharedPdf: suspend (Uri, OcrLanguage) -> Long? = { _, _ -> null },
+    onExportRecoveryToTree: suspend (Uri) -> RecoveryExportResult = { RecoveryExportResult.Failed },
+    onResetCorruptedLock: suspend () -> Unit = {},
     navController: NavHostController = rememberNavController()
 ) {
     val context = LocalContext.current
@@ -192,12 +217,6 @@ fun ScanKarNavGraph(
                     launchSingleTop = true
                 }
             }
-            is PendingLaunchAction.OrganizationActivation -> {
-                pendingOrgActivationCode = action.prefillCode
-                navController.navigate(MainRoute) {
-                    launchSingleTop = true
-                }
-            }
             is PendingLaunchAction.SharedImages -> {
                 isImportingShared = true
                 try {
@@ -243,7 +262,14 @@ fun ScanKarNavGraph(
         // SEC-02: Do NOT compose NavHost (or any ModalBottomSheet / AlertDialog / CameraX)
         // while the app is locked. Unmounting NavHost eliminates popup window Z-order bypasses
         // and prevents background camera capture behind the lock screen.
-        if (requiresAppLock) {
+        if (requiresAppLock && appSettings.keystoreDecryptionFailed) {
+            KeystoreRecoveryScreen(
+                onBeginExternalPicker = { appLockSessionManager.beginExternalIntentFlow() },
+                onEndExternalPicker = { appLockSessionManager.endExternalIntentFlow() },
+                onExportRecoveryToTree = onExportRecoveryToTree,
+                onResetCorruptedLock = onResetCorruptedLock
+            )
+        } else if (requiresAppLock) {
             PinEntryDialog(
                 title = stringResource(R.string.pin_unlock_app_title),
                 subtitle = stringResource(R.string.pin_unlock_app_subtitle),
@@ -303,6 +329,15 @@ fun ScanKarNavGraph(
                         onOpenDocument = { docId, initialTab ->
                             navController.navigate(DocumentViewerRoute(docId, initialTab))
                         },
+                        onOpenDocumentReorder = { docId ->
+                            navController.navigate(
+                                DocumentViewerRoute(
+                                    documentId = docId,
+                                    initialTab = 0,
+                                    openReorderOnStart = true
+                                )
+                            )
+                        },
                         onOpenMoreSettings = {
                             navController.navigate(MoreSettingsRoute)
                         },
@@ -320,6 +355,15 @@ fun ScanKarNavGraph(
                         onNavigateBack = { navController.popBackStack() },
                         onOpenDocument = { docId, initialTab ->
                             navController.navigate(DocumentViewerRoute(docId, initialTab))
+                        },
+                        onOpenDocumentReorder = { docId ->
+                            navController.navigate(
+                                DocumentViewerRoute(
+                                    documentId = docId,
+                                    initialTab = 0,
+                                    openReorderOnStart = true
+                                )
+                            )
                         },
                         onOpenScanStudio = {
                             navController.navigate(ScanStudioRoute(ScanStudioMode.SINGLE.name))
@@ -399,5 +443,165 @@ fun ScanKarNavGraph(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KeystoreRecoveryScreen(
+    onBeginExternalPicker: () -> Unit,
+    onEndExternalPicker: () -> Unit,
+    onExportRecoveryToTree: suspend (Uri) -> RecoveryExportResult,
+    onResetCorruptedLock: suspend () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isWorking by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        onEndExternalPicker()
+        if (treeUri != null) {
+            scope.launch {
+                isWorking = true
+                try {
+                    statusMessage = when (val res = onExportRecoveryToTree(treeUri)) {
+                        is RecoveryExportResult.Exported -> context.getString(
+                            R.string.keystore_recovery_export_success,
+                            res.documentCount,
+                            res.pageFileCount
+                        )
+                        RecoveryExportResult.Empty -> context.getString(R.string.keystore_recovery_export_empty)
+                        RecoveryExportResult.Failed -> context.getString(R.string.keystore_recovery_export_failed)
+                    }
+                } finally {
+                    isWorking = false
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("keystore_recovery_screen"),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = 460.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(52.dp)
+                )
+                Text(
+                    text = stringResource(R.string.keystore_recovery_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = stringResource(R.string.security_keystore_corrupted_error),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (statusMessage != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+
+                if (isWorking) {
+                    CircularProgressIndicator(modifier = Modifier.padding(vertical = 8.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = {
+                            onBeginExternalPicker()
+                            folderPicker.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("keystore_recovery_export_btn")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.keystore_recovery_export_cta))
+                    }
+
+                    OutlinedButton(
+                        onClick = { showResetConfirm = true },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("keystore_recovery_reset_btn")
+                    ) {
+                        Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.keystore_recovery_reset_cta))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text(stringResource(R.string.keystore_recovery_reset_confirm_title)) },
+            text = { Text(stringResource(R.string.keystore_recovery_reset_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirm = false
+                        scope.launch {
+                            isWorking = true
+                            try {
+                                onResetCorruptedLock()
+                            } finally {
+                                isWorking = false
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("keystore_recovery_reset_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.keystore_recovery_reset_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

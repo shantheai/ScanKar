@@ -9,12 +9,16 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Prints any locally generated ScanKaro PDF through the native Android Print Framework,
@@ -23,7 +27,19 @@ import java.util.concurrent.Executors
  */
 object DocumentPrintHelper {
 
-    private val printExecutor = Executors.newSingleThreadExecutor()
+    // BUG-16: Bounded, auto-expiring daemon executor avoids leaking a permanent static thread.
+    private val printExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(16),
+        ThreadFactory { runnable ->
+            Thread(runnable, "ScanKaro-Print").apply { isDaemon = true }
+        }
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     fun printPdfFile(context: Context, pdfFile: File, jobTitle: String): Boolean {
         if (!pdfFile.exists() || pdfFile.length() == 0L) return false
@@ -41,7 +57,7 @@ object DocumentPrintHelper {
     internal fun readPdfPageCount(pdfFile: File): Int {
         if (!pdfFile.exists() || pdfFile.length() <= 0L) return PrintDocumentInfo.PAGE_COUNT_UNKNOWN
         return try {
-            PDDocument.load(pdfFile).use { doc ->
+            PDDocument.load(pdfFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 doc.numberOfPages.takeIf { it > 0 } ?: PrintDocumentInfo.PAGE_COUNT_UNKNOWN
             }
         } catch (_: Exception) {
@@ -125,8 +141,8 @@ object DocumentPrintHelper {
         }
 
         if (selectedIndices.isEmpty()) return null
-        PDDocument.load(pdfFile).use { sourceDoc ->
-            PDDocument().use { subsetDoc ->
+        PDDocument.load(pdfFile, MemoryUsageSetting.setupTempFileOnly()).use { sourceDoc ->
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { subsetDoc ->
                 for (pageIndex in selectedIndices) {
                     if (isCancelled()) return null
                     if (pageIndex in 0 until sourceDoc.numberOfPages) {

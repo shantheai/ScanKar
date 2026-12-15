@@ -1,6 +1,5 @@
 package com.example.ui.onboarding
 
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.os.LocaleListCompat
 import com.example.R
 import com.example.data.model.AppLanguage
 import com.example.ui.theme.ScanKaroSpacing
@@ -177,11 +175,17 @@ fun OnboardingScreen(
                             )
                             Spacer(Modifier.height(ScanKaroSpacing.sm))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.md),
+                                horizontalArrangement = Arrangement.spacedBy(ScanKaroSpacing.sm),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChip(
-                                    selected = currentLanguage == AppLanguage.ENGLISH || currentLanguage == AppLanguage.SYSTEM,
+                                    selected = currentLanguage == AppLanguage.SYSTEM,
+                                    onClick = { onSelectLanguage(AppLanguage.SYSTEM) },
+                                    label = { Text(stringResource(R.string.settings_lang_system)) },
+                                    modifier = Modifier.testTag("onboarding_lang_system")
+                                )
+                                FilterChip(
+                                    selected = currentLanguage == AppLanguage.ENGLISH,
                                     onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
                                     label = { Text(stringResource(R.string.settings_lang_english)) },
                                     modifier = Modifier.testTag("onboarding_lang_en")

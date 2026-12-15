@@ -1,6 +1,7 @@
 package com.example.scanner
 
 import com.example.data.model.TableData
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -40,6 +41,9 @@ class OoxmlExporter @Inject constructor() {
                 writeZipEntry(zip, "xl/worksheets/sheet2.xml", buildMetadataSheetXml(documentTitle, norm, metadata))
             }
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            throw ce
         } catch (_: Exception) {
             tempFile.delete()
             false
@@ -67,6 +71,9 @@ class OoxmlExporter @Inject constructor() {
                 writeZipEntry(zip, "word/document.xml", buildDocxDocumentXml(title, paragraphs, table))
             }
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            throw ce
         } catch (_: Exception) {
             tempFile.delete()
             false
@@ -98,6 +105,9 @@ class OoxmlExporter @Inject constructor() {
             }
             tempFile.writeText(content.trimEnd() + "\n", Charsets.UTF_8)
             ImageProcessor.replaceFileAtomically(tempFile, outputFile)
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            throw ce
         } catch (_: Exception) {
             tempFile.delete()
             false

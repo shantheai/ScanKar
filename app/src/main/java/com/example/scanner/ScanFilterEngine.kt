@@ -750,75 +750,6 @@ class ScanFilterEngine @Inject constructor() {
     }
 
     /**
-     * Morphological closing + smoothing on the tiny background grid so dark ink and borders
-     * do not pull down the estimated local paper illumination.
-     */
-    private fun inpaintBackgroundIlluminationGrid(
-        pixels: IntArray,
-        w: Int,
-        h: Int
-    ): IntArray {
-        var current = pixels.copyOf()
-        val scratch = IntArray(w * h)
-        // Two 3x3 channel-wise max passes fill ink strokes and thin dark borders with paper tone.
-        repeat(2) {
-            for (y in 0 until h) {
-                val yMin = max(0, y - 1)
-                val yMax = min(h - 1, y + 1)
-                for (x in 0 until w) {
-                    val xMin = max(0, x - 1)
-                    val xMax = min(w - 1, x + 1)
-                    var maxR = 0
-                    var maxG = 0
-                    var maxB = 0
-                    for (ny in yMin..yMax) {
-                        val rowOff = ny * w
-                        for (nx in xMin..xMax) {
-                            val c = current[rowOff + nx]
-                            val r = (c shr 16) and 0xFF
-                            val g = (c shr 8) and 0xFF
-                            val b = c and 0xFF
-                            if (r > maxR) maxR = r
-                            if (g > maxG) maxG = g
-                            if (b > maxB) maxB = b
-                        }
-                    }
-                    scratch[y * w + x] = (0xFF shl 24) or (maxR shl 16) or (maxG shl 8) or maxB
-                }
-            }
-            System.arraycopy(scratch, 0, current, 0, current.size)
-        }
-        // Smooth illumination transitions with a 3x3 box filter to prevent halo ringing.
-        for (y in 0 until h) {
-            val yMin = max(0, y - 1)
-            val yMax = min(h - 1, y + 1)
-            for (x in 0 until w) {
-                val xMin = max(0, x - 1)
-                val xMax = min(w - 1, x + 1)
-                var sumR = 0
-                var sumG = 0
-                var sumB = 0
-                var count = 0
-                for (ny in yMin..yMax) {
-                    val rowOff = ny * w
-                    for (nx in xMin..xMax) {
-                        val c = current[rowOff + nx]
-                        sumR += (c shr 16) and 0xFF
-                        sumG += (c shr 8) and 0xFF
-                        sumB += c and 0xFF
-                        count++
-                    }
-                }
-                val avgR = (sumR / count).coerceIn(0, 255)
-                val avgG = (sumG / count).coerceIn(0, 255)
-                val avgB = (sumB / count).coerceIn(0, 255)
-                scratch[y * w + x] = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
-            }
-        }
-        return scratch
-    }
-
-    /**
      * OCR-02: Sauvola integral-image local adaptive binarization for B&W and Eco modes with
      * automatic global fallback on uniform/blank pages so unevenly lit scans stay crisp without
      * turning shadows into solid black blobs.
@@ -1002,5 +933,268 @@ class ScanFilterEngine @Inject constructor() {
         const val DEFAULT_BAKE_MAX_EDGE_PX = 4096
         private const val ADAPTIVE_GRID_MAX_PX = 512
         private const val UNIFORM_PAGE_STD_THRESHOLD = 10.0
+        private const val OCR_PREPROCESS_MAX_EDGE_PX = 2400
+        private const val UNEVEN_ILLUMINATION_DELTA_THRESHOLD = 38f
+
+        /**
+         * Morphological closing + smoothing on the tiny background grid so dark ink and borders
+         * do not pull down the estimated local paper illumination.
+         */
+        internal fun inpaintBackgroundIlluminationGrid(
+            pixels: IntArray,
+            w: Int,
+            h: Int
+        ): IntArray {
+            var current = pixels.copyOf()
+            val scratch = IntArray(w * h)
+            repeat(2) {
+                for (y in 0 until h) {
+                    val yMin = max(0, y - 1)
+                    val yMax = min(h - 1, y + 1)
+                    for (x in 0 until w) {
+                        val xMin = max(0, x - 1)
+                        val xMax = min(w - 1, x + 1)
+                        var maxR = 0
+                        var maxG = 0
+                        var maxB = 0
+                        for (ny in yMin..yMax) {
+                            val rowOff = ny * w
+                            for (nx in xMin..xMax) {
+                                val c = current[rowOff + nx]
+                                val r = (c shr 16) and 0xFF
+                                val g = (c shr 8) and 0xFF
+                                val b = c and 0xFF
+                                if (r > maxR) maxR = r
+                                if (g > maxG) maxG = g
+                                if (b > maxB) maxB = b
+                            }
+                        }
+                        scratch[y * w + x] = (0xFF shl 24) or (maxR shl 16) or (maxG shl 8) or maxB
+                    }
+                }
+                System.arraycopy(scratch, 0, current, 0, current.size)
+            }
+            for (y in 0 until h) {
+                val yMin = max(0, y - 1)
+                val yMax = min(h - 1, y + 1)
+                for (x in 0 until w) {
+                    val xMin = max(0, x - 1)
+                    val xMax = min(w - 1, x + 1)
+                    var sumR = 0
+                    var sumG = 0
+                    var sumB = 0
+                    var count = 0
+                    for (ny in yMin..yMax) {
+                        val rowOff = ny * w
+                        for (nx in xMin..xMax) {
+                            val c = current[rowOff + nx]
+                            sumR += (c shr 16) and 0xFF
+                            sumG += (c shr 8) and 0xFF
+                            sumB += c and 0xFF
+                            count++
+                        }
+                    }
+                    val avgR = (sumR / count).coerceIn(0, 255)
+                    val avgG = (sumG / count).coerceIn(0, 255)
+                    val avgB = (sumB / count).coerceIn(0, 255)
+                    scratch[y * w + x] = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
+                }
+            }
+            return scratch
+        }
+
+        /**
+         * OCR P2: Detects strong phone-shadow / lamp illumination gradients by comparing mean
+         * paper luminance across the 4 quadrants of a downsampled copy.
+         */
+        internal fun isUnevenIllumination(bitmap: Bitmap): Boolean {
+            if (bitmap.width < 16 || bitmap.height < 16) return false
+            val longest = max(bitmap.width, bitmap.height)
+            val probe = if (longest > 256) {
+                val scale = 256f / longest.toFloat()
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).roundToInt().coerceAtLeast(16),
+                    (bitmap.height * scale).roundToInt().coerceAtLeast(16),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            try {
+                val w = probe.width
+                val h = probe.height
+                val midX = w / 2
+                val midY = h / 2
+                val pixels = IntArray(w * h)
+                probe.getPixels(pixels, 0, w, 0, 0, w, h)
+                val sums = LongArray(4)
+                val counts = IntArray(4)
+                for (y in 0 until h) {
+                    val rowOff = y * w
+                    val qRow = if (y < midY) 0 else 2
+                    for (x in 0 until w) {
+                        val p = pixels[rowOff + x]
+                        val luma = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+                        val q = qRow + if (x < midX) 0 else 1
+                        sums[q] += luma
+                        counts[q]++
+                    }
+                }
+                var minMean = Float.MAX_VALUE
+                var maxMean = Float.MIN_VALUE
+                for (q in 0 until 4) {
+                    if (counts[q] == 0) continue
+                    val mean = sums[q].toFloat() / counts[q].toFloat()
+                    if (mean < minMean) minMean = mean
+                    if (mean > maxMean) maxMean = mean
+                }
+                return minMean < Float.MAX_VALUE && (maxMean - minMean) > UNEVEN_ILLUMINATION_DELTA_THRESHOLD
+            } finally {
+                if (probe !== bitmap && !probe.isRecycled) {
+                    probe.recycle()
+                }
+            }
+        }
+
+        /**
+         * OCR P2: Runs a gentle flat-field illumination normalization pass (without hard
+         * binarization so ML Kit preserves antialiased stroke edges) ONLY when [sourceFile]
+         * exhibits uneven lighting across quadrants. Returns true if [outputFile] was written.
+         */
+        suspend fun preprocessForOcrIfUneven(sourceFile: File, outputFile: File): Boolean =
+            withContext(Dispatchers.Default) {
+                if (!sourceFile.exists() || sourceFile.length() <= 0L) return@withContext false
+                currentCoroutineContext().ensureActive()
+                val source = withContext(Dispatchers.IO) {
+                    ImageProcessor().decodeSampledBitmap(
+                        file = sourceFile,
+                        reqWidth = OCR_PREPROCESS_MAX_EDGE_PX,
+                        reqHeight = OCR_PREPROCESS_MAX_EDGE_PX,
+                        preferredConfig = Bitmap.Config.ARGB_8888
+                    )
+                } ?: return@withContext false
+
+                var flattened: Bitmap? = null
+                try {
+                    if (!isUnevenIllumination(source)) return@withContext false
+                    currentCoroutineContext().ensureActive()
+                    flattened = flattenIlluminationGentle(source)
+                    withContext(Dispatchers.IO) {
+                        ImageProcessor.writeBitmapAtomically(flattened, outputFile, quality = 92)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: OutOfMemoryError) {
+                    false
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    if (!source.isRecycled) source.recycle()
+                    flattened?.let { if (!it.isRecycled) it.recycle() }
+                }
+            }
+
+        private suspend fun flattenIlluminationGentle(source: Bitmap): Bitmap {
+            val w = source.width
+            val h = source.height
+            val bgW = max(12, w / 24)
+            val bgH = max(12, h / 24)
+            var tiny: Bitmap? = null
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                tiny = Bitmap.createScaledBitmap(source, bgW, bgH, true)
+                val rawTiny = IntArray(bgW * bgH)
+                tiny.getPixels(rawTiny, 0, bgW, 0, 0, bgW, bgH)
+                tiny.recycle()
+                tiny = null
+                val tinyPixels = inpaintBackgroundIlluminationGrid(rawTiny, bgW, bgH)
+
+                val bandMaxH = min(STRIP_HEIGHT, h)
+                val strip = IntArray(w * bandMaxH)
+                val scaleX = if (w > 1) (bgW - 1).toFloat() / (w - 1).toFloat() else 0f
+                val scaleY = if (h > 1) (bgH - 1).toFloat() / (h - 1).toFloat() else 0f
+
+                val x0Arr = IntArray(w)
+                val x1Arr = IntArray(w)
+                val fxArr = FloatArray(w)
+                for (x in 0 until w) {
+                    val gx = x * scaleX
+                    val x0 = gx.toInt().coerceIn(0, bgW - 1)
+                    x0Arr[x] = x0
+                    x1Arr[x] = min(x0 + 1, bgW - 1)
+                    fxArr[x] = gx - x0
+                }
+
+                var y = 0
+                while (y < h) {
+                    currentCoroutineContext().ensureActive()
+                    val stripH = min(STRIP_HEIGHT, h - y)
+                    source.getPixels(strip, 0, w, 0, y, w, stripH)
+                    for (row in 0 until stripH) {
+                        val gy = (y + row) * scaleY
+                        val y0 = gy.toInt().coerceIn(0, bgH - 1)
+                        val y1 = min(y0 + 1, bgH - 1)
+                        val fy = gy - y0
+                        val invFy = 1f - fy
+                        val rowOff0 = y0 * bgW
+                        val rowOff1 = y1 * bgW
+                        val stripRowOff = row * w
+                        for (x in 0 until w) {
+                            val idx = stripRowOff + x
+                            val sp = strip[idx]
+                            val sr = (sp shr 16) and 0xFF
+                            val sg = (sp shr 8) and 0xFF
+                            val sb = sp and 0xFF
+                            val x0 = x0Arr[x]
+                            val x1 = x1Arr[x]
+                            val fx = fxArr[x]
+                            val invFx = 1f - fx
+                            val w00 = invFx * invFy
+                            val w10 = fx * invFy
+                            val w01 = invFx * fy
+                            val w11 = fx * fy
+                            val c00 = tinyPixels[rowOff0 + x0]
+                            val c10 = tinyPixels[rowOff0 + x1]
+                            val c01 = tinyPixels[rowOff1 + x0]
+                            val c11 = tinyPixels[rowOff1 + x1]
+                            val br = max(
+                                48,
+                                (((c00 shr 16) and 0xFF) * w00 +
+                                    ((c10 shr 16) and 0xFF) * w10 +
+                                    ((c01 shr 16) and 0xFF) * w01 +
+                                    ((c11 shr 16) and 0xFF) * w11).toInt()
+                            )
+                            val bgC = max(
+                                48,
+                                (((c00 shr 8) and 0xFF) * w00 +
+                                    ((c10 shr 8) and 0xFF) * w10 +
+                                    ((c01 shr 8) and 0xFF) * w01 +
+                                    ((c11 shr 8) and 0xFF) * w11).toInt()
+                            )
+                            val bb = max(
+                                48,
+                                ((c00 and 0xFF) * w00 +
+                                    (c10 and 0xFF) * w10 +
+                                    (c01 and 0xFF) * w01 +
+                                    (c11 and 0xFF) * w11).toInt()
+                            )
+                            val nr = min(255, (sr * 244) / br)
+                            val ng = min(255, (sg * 244) / bgC)
+                            val nb = min(255, (sb * 244) / bb)
+                            strip[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        }
+                    }
+                    out.setPixels(strip, 0, w, 0, y, w, stripH)
+                    y += stripH
+                }
+                return out
+            } catch (t: Throwable) {
+                out.recycle()
+                throw t
+            } finally {
+                tiny?.let { if (!it.isRecycled) it.recycle() }
+            }
+        }
     }
 }

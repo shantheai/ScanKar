@@ -4,18 +4,28 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.example.data.repository.DocumentRepository
 import com.example.data.security.AppLockSessionManager
 import com.example.ocr.OcrEngine
 import com.example.scanner.BarcodeScannerEngine
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
 class ScanKarApp : Application() {
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Inject
     lateinit var appLockSessionManager: AppLockSessionManager
+
+    @Inject
+    lateinit var documentRepository: DocumentRepository
 
     @Inject
     lateinit var ocrEngine: OcrEngine
@@ -36,6 +46,12 @@ class ScanKarApp : Application() {
                 appLockSessionManager.onAppBackgrounded()
             }
         })
+
+        // DATA-04: Best-effort background cleanup of orphaned files & crashed staged temps
+        // that have aged past the 10-minute safety grace window.
+        appScope.launch {
+            runCatching { documentRepository.pruneOrphans() }
+        }
     }
 
     @Suppress("DEPRECATION")

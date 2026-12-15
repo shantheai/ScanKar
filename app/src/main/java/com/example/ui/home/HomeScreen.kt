@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,7 +56,9 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,7 +98,7 @@ fun HomeTabContent(
     uiState: HomeUiState,
     isToolBusy: Boolean,
     onSearchQueryChange: (String) -> Unit,
-    onToggleTheme: () -> Unit,
+    onToggleTheme: (Boolean) -> Unit,
     onToolSelected: (ScanKaroToolId) -> Unit,
     onOpenAllTools: () -> Unit,
     onOpenPdfTools: () -> Unit,
@@ -116,7 +119,11 @@ fun HomeTabContent(
     onViewAllLibrary: () -> Unit
 ) {
     val ext = ScanKaroTheme.extendedColors
-    val isDark = uiState.settings.themeMode != AppThemeMode.LIGHT
+    val isDark = when (uiState.settings.themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
     val allRecentsSelected = uiState.recentDocuments.isNotEmpty() &&
         uiState.recentDocuments.all { it.document.id in uiState.selectedDocumentIds }
 
@@ -238,7 +245,7 @@ fun HomeTabContent(
                     )
 
                     IconButton(
-                        onClick = onToggleTheme,
+                        onClick = { onToggleTheme(isDark) },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("home_theme_toggle")
@@ -333,11 +340,14 @@ fun HomeTabContent(
                 key = { _, item -> "home_doc_${item.document.id}" }
             ) { index, item ->
                 val isSelected = item.document.id in uiState.selectedDocumentIds
+                val currentItem by rememberUpdatedState(item)
+                val currentSelectionMode by rememberUpdatedState(uiState.isSelectionMode)
+                val currentSwipeDelete by rememberUpdatedState(onSwipeDeleteDocument)
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
-                        if (value == SwipeToDismissBoxValue.EndToStart && !uiState.isSelectionMode) {
-                            onSwipeDeleteDocument(item)
-                            !item.document.isLocked
+                        if (value == SwipeToDismissBoxValue.EndToStart && !currentSelectionMode) {
+                            currentSwipeDelete(currentItem)
+                            !currentItem.document.isLocked
                         } else {
                             false
                         }
@@ -611,7 +621,7 @@ private fun RecentDocumentCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = doc.pageCount.coerceAtLeast(1).toString(),
+                            text = doc.pageCount.toString(),
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.textMuted
                         )

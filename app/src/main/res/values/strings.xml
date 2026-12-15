@@ -54,12 +54,6 @@
     <string name="home_moved_message">Moved to folder</string>
     <string name="home_folder_created">Folder \"%1$s\" created</string>
 
-    <!-- Document Type Badges -->
-    <string name="doc_type_table">Table</string>
-    <string name="doc_type_text">Text</string>
-    <string name="doc_type_id_card">ID Card</string>
-    <string name="doc_type_document">Scan</string>
-
     <!-- Library (S6) -->
     <string name="library_deleted_undo_msg">Deleted \"%1$s\"</string>
 
@@ -180,6 +174,7 @@
     <string name="scanner_fallback_dialog_message">The camera document scanner could not complete right now. You can still import photos directly from your gallery.</string>
 
     <!-- Settings (S7) & Organization Mode (S9) -->
+    <string name="settings_lang_system">System</string>
     <string name="settings_lang_english">English</string>
     <string name="settings_lang_hindi">हिंदी</string>
     <string name="settings_clear_history_confirm_title">Clear all scan history?</string>
@@ -584,7 +579,6 @@
     <string name="compress_target_kb_cta">Compress to %1$d KB</string>
     <string name="compress_target_done_msg">Compressed PDF saved (%1$s, under %2$d KB target)</string>
     <string name="compress_target_best_effort_msg">Best-effort PDF saved (%1$s; closest to %2$d KB target)</string>
-    <string name="compress_target_kb_done_msg">Compressed PDF saved (%1$d KB for %2$d KB target)</string>
 
     <string name="protect_pdf_dialog_title">Protect PDF</string>
     <string name="protect_add_vault_lock">Add ScanKaro PIN Lock</string>
@@ -634,7 +628,7 @@
     <string name="cd_pin_dots_progress">%1$d of %2$d PIN digits entered</string>
     <string name="cd_pin_digit">Digit %1$s</string>
     <string name="cd_toggle_password_visibility">Toggle password visibility</string>
-    <string name="security_keystore_corrupted_error">Device keystore verification failed. Please reset your PIN in Security settings.</string>
+    <string name="security_keystore_corrupted_error">Device Keystore verification failed after a system or biometric change. Export your unlocked scans below or reset your App Lock key to recover access.</string>
     <string name="security_screenshot_protection_title">Block Screenshots Everywhere</string>
     <string name="security_screenshot_protection_subtitle">Prevent screenshots and screen recording across all ScanKaro screens</string>
     <string name="backup_password_min_error">Password must be at least %1$d characters</string>
@@ -717,6 +711,33 @@
     <string name="backup_restored_with_skips_msg">Backup complete: %1$d added, %2$d replaced, %3$d skipped.</string>
     <string name="settings_org_activation_row">Organization Activation</string>
     <string name="settings_org_device_code_copied">Device code copied.</string>
+
+    <!-- v0.1.1 Audit Fixes (Security Recovery, Lossless PDF, OCR Confidence & Mega Scan) -->
+    <string name="keystore_recovery_title">Security Key Recovery</string>
+    <string name="keystore_recovery_export_cta">Export Unlocked Scans</string>
+    <string name="keystore_recovery_reset_cta">Reset Key &amp; App Lock</string>
+    <string name="keystore_recovery_export_success">Exported %1$d unlocked document(s) (%2$d files) to selected folder.</string>
+    <string name="keystore_recovery_export_empty">No unlocked documents were found to export.</string>
+    <string name="keystore_recovery_export_failed">Could not export scans to that folder. Try another folder.</string>
+    <string name="keystore_recovery_reset_confirm_title">Reset App Lock Key?</string>
+    <string name="keystore_recovery_reset_confirm_msg">This regenerates your Android Keystore key, clears the corrupted PIN lock, and clears locked-document flags so you can regain access and set a new PIN.</string>
+    <string name="backup_locked_pin_required_title">Set a PIN Before Restoring</string>
+    <string name="backup_locked_pin_required_msg">This backup includes %1$d locked document(s). Set a 4- or 6-digit App PIN first so those documents stay protected after restore.</string>
+    <string name="protect_pdf_allow_text_copy">Allow text copying &amp; accessibility</string>
+    <string name="unlock_pdf_remove_restrictions_title">Remove PDF Restrictions</string>
+    <string name="unlock_pdf_permission_only_desc">This PDF has editing or copying restrictions without an open password. Save an unrestricted copy to your library.</string>
+    <string name="unlock_pdf_remove_restrictions_cta">Remove Restrictions</string>
+    <string name="barcode_external_scheme_title">Open External Link?</string>
+    <string name="barcode_external_scheme_msg">This QR code opens a non-standard app link:\n%1$s\n\nContinue only if you trust the source.</string>
+    <string name="tool_pdf_imported_partial_msg">PDF imported with notice: %1$s</string>
+    <string name="tool_images_saved_partial_msg">Saved %1$d of %2$d page images (%3$d failed)</string>
+    <string name="merge_external_pdfs_lossless_cta">Merge External PDFs (Lossless)</string>
+    <string name="merge_external_need_two_msg">Select at least 2 PDF files to merge.</string>
+    <string name="ocr_low_confidence_banner">Text looks sparse or uncertain — retry with a specific script:</string>
+    <string name="ocr_retry_hindi">Retry as Hindi</string>
+    <string name="ocr_retry_english">Retry as English</string>
+    <string name="scan_hint_mega_scan">Mega Scan: auto-captures continuously — flip pages freely, tap Done to review</string>
+    <string name="mega_scan_capturing_badge">Auto · %1$d</string>
 </resources>
 
 

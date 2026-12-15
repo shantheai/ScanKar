@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -343,7 +344,7 @@ fun LibraryTabContent(
                             .testTag("files_folder_dropdown")
                     ) {
                         Text(
-                            text = "$headerScopeTitle (${uiState.totalDocumentCount.coerceAtLeast(uiState.documents.size)})",
+                            text = "$headerScopeTitle (${uiState.totalDocumentCount})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground
@@ -555,11 +556,14 @@ fun LibraryTabContent(
                 key = { item -> "file_row_${item.document.id}" }
             ) { item ->
                 val isSelected = item.document.id in uiState.selectedDocumentIds
+                val currentItem by rememberUpdatedState(item)
+                val currentSelectionMode by rememberUpdatedState(uiState.isSelectionMode)
+                val currentSwipeDelete by rememberUpdatedState(onSwipeDeleteDocument)
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
-                        if (value == SwipeToDismissBoxValue.EndToStart && !uiState.isSelectionMode) {
-                            onSwipeDeleteDocument(item)
-                            !item.document.isLocked
+                        if (value == SwipeToDismissBoxValue.EndToStart && !currentSelectionMode) {
+                            currentSwipeDelete(currentItem)
+                            !currentItem.document.isLocked
                         } else {
                             false
                         }
@@ -940,7 +944,7 @@ private fun FileListCard(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = doc.pageCount.coerceAtLeast(1).toString(),
+                        text = doc.pageCount.toString(),
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.textMuted
                     )
@@ -1082,7 +1086,7 @@ private fun FileGridCard(
                     text = stringResource(
                         R.string.files_grid_meta,
                         formattedDate,
-                        doc.pageCount.coerceAtLeast(1)
+                        doc.pageCount
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = ext.textMuted

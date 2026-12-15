@@ -89,7 +89,7 @@ enum class ExportFormat {
 
 enum class PdfQuality(val storageKey: String, val maxRenderPx: Int) {
     STANDARD(storageKey = "standard", maxRenderPx = 2000),
-    HIGH(storageKey = "high", maxRenderPx = 2480);
+    HIGH(storageKey = "high", maxRenderPx = 3000);
 
     companion object {
         fun fromKey(key: String?): PdfQuality =
@@ -176,6 +176,7 @@ enum class ScanStudioMode {
     TO_EXCEL,
     SINGLE,
     BATCH,
+    MEGA_SCAN,
     ID_CARDS,
     QUESTION_SET,
     EXTRACT_TEXT,

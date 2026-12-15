@@ -96,7 +96,8 @@ enum class BackupDuplicatePolicy {
 data class BackupInspectionSummary(
     val totalDocuments: Int,
     val duplicateCount: Int,
-    val duplicateTitles: List<String> = emptyList()
+    val duplicateTitles: List<String> = emptyList(),
+    val lockedDocumentCount: Int = 0
 )
 
 sealed interface BackupInspectOutcome {
@@ -328,7 +329,9 @@ class EncryptedBackupManager @Inject constructor(
             }
 
             val duplicateTitles = mutableListOf<String>()
+            var lockedCount = 0
             manifest.documents.forEach { bd ->
+                if (bd.isLocked) lockedCount++
                 if (findExistingDuplicate(bd) != null) {
                     duplicateTitles.add(bd.title)
                 }
@@ -337,7 +340,8 @@ class EncryptedBackupManager @Inject constructor(
                 BackupInspectionSummary(
                     totalDocuments = manifest.documents.size,
                     duplicateCount = duplicateTitles.size,
-                    duplicateTitles = duplicateTitles
+                    duplicateTitles = duplicateTitles,
+                    lockedDocumentCount = lockedCount
                 )
             )
         } catch (_: OutOfMemoryError) {

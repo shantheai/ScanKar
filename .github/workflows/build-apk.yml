@@ -105,16 +105,17 @@ jobs:
         id: build_release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
           # Fail closed if required signing secrets are missing
           MISSING_SECRETS=""
           [ -z "${KEYSTORE_BASE64:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEYSTORE_BASE64"
-          [ -z "${STORE_PASSWORD:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} STORE_PASSWORD"
+          [ -z "${KEYSTORE_PASSWORD:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEYSTORE_PASSWORD"
+          [ -z "${KEY_ALIAS:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEY_ALIAS"
           [ -z "${KEY_PASSWORD:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEY_PASSWORD"
           if [ -n "$MISSING_SECRETS" ]; then
             echo "::error::Missing required GitHub Actions signing secret(s):${MISSING_SECRETS}. Add them under Repository Settings -> Secrets and variables -> Actions."
@@ -137,25 +138,28 @@ jobs:
           fi
 
           # Normalize custom KEY_ALIAS to Gradle's protected "upload" alias on the temporary runner copy
-          EFFECTIVE_ALIAS="$(printf '%s' "${KEY_ALIAS:-upload}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          [ -z "$EFFECTIVE_ALIAS" ] && EFFECTIVE_ALIAS="upload"
+          EFFECTIVE_ALIAS="$(printf '%s' "$KEY_ALIAS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -z "$EFFECTIVE_ALIAS" ]; then
+            echo "::error::KEY_ALIAS secret is blank after trimming whitespace."
+            exit 1
+          fi
 
           if ! "$JAVA_HOME/bin/keytool" -list \
             -keystore "$TMP_KS" \
-            -storepass "$STORE_PASSWORD" \
+            -storepass "$KEYSTORE_PASSWORD" \
             -alias "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
-            echo "::error::Could not open keystore or locate configured KEY_ALIAS. Verify KEYSTORE_BASE64, STORE_PASSWORD, and KEY_ALIAS."
+            echo "::error::Could not open keystore or locate configured KEY_ALIAS. Verify KEYSTORE_BASE64, KEYSTORE_PASSWORD, and KEY_ALIAS."
             exit 1
           fi
 
           if [ "$EFFECTIVE_ALIAS" != "upload" ] && ! "$JAVA_HOME/bin/keytool" -list \
             -keystore "$TMP_KS" \
-            -storepass "$STORE_PASSWORD" \
+            -storepass "$KEYSTORE_PASSWORD" \
             -alias upload >/dev/null 2>&1; then
             echo "Normalizing temporary keystore alias to Gradle's expected upload alias."
             "$JAVA_HOME/bin/keytool" -changealias -noprompt \
               -keystore "$TMP_KS" \
-              -storepass "$STORE_PASSWORD" \
+              -storepass "$KEYSTORE_PASSWORD" \
               -alias "$EFFECTIVE_ALIAS" \
               -destalias upload \
               -keypass "$KEY_PASSWORD"
@@ -163,14 +167,14 @@ jobs:
 
           if ! "$JAVA_HOME/bin/keytool" -list \
             -keystore "$TMP_KS" \
-            -storepass "$STORE_PASSWORD" \
+            -storepass "$KEYSTORE_PASSWORD" \
             -alias upload >/dev/null 2>&1; then
             echo "::error::Normalized alias 'upload' was not found in temporary keystore."
             exit 1
           fi
 
           KEYSTORE_PATH="$TMP_KS" \
-          STORE_PASSWORD="$STORE_PASSWORD" \
+          STORE_PASSWORD="$KEYSTORE_PASSWORD" \
           KEY_PASSWORD="$KEY_PASSWORD" \
             gradle :app:assembleRelease --stacktrace --no-daemon
 
@@ -389,7 +393,7 @@ jobs:
               echo "| Release publish | $RELEASE_OUTCOME |"
               echo ""
               if [ "$BUILD_OUTCOME" != "success" ] && [ "$TESTS_OUTCOME" = "success" ] && [ "$LINT_OUTCOME" = "success" ]; then
-                echo "Check the \`Build signed Release APK\` step log and confirm \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`, and \`KEY_ALIAS\` are set in **Settings -> Secrets and variables -> Actions**."
+                echo "Check the \`Build signed Release APK\` step log and confirm \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` are set in **Settings -> Secrets and variables -> Actions**."
               elif [ "$UPLOAD_OUTCOME" = "success" ] && [ "$RELEASE_OUTCOME" != "success" ]; then
                 echo "Check the \`Publish Signed Release APK to GitHub Releases\` step log for details."
                 echo "If you see a permission/403 error, enable **Read and write permissions** in **Settings -> Actions -> General -> Workflow permissions**."

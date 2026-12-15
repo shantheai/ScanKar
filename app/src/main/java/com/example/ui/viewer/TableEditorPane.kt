@@ -184,7 +184,12 @@ fun TableEditorPane(
     }
 
     val normalized = remember(table) { table.normalized() }
+    val defaultColPrefix = stringResource(R.string.table_default_col_prefix)
     val horizontalScroll = rememberScrollState()
+    val safeSelectedRow = selectedRowForAction?.takeIf { it in 0 until normalized.rowCount }
+    if (selectedRowForAction != safeSelectedRow) {
+        selectedRowForAction = safeSelectedRow
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Template badge + quick undo/redo/copy/save toolbar
@@ -407,7 +412,7 @@ fun TableEditorPane(
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = header.ifBlank { "Col ${colIdx + 1}" },
+                                text = header.ifBlank { "$defaultColPrefix ${colIdx + 1}" },
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = fontFamilyForText(header)
@@ -422,7 +427,10 @@ fun TableEditorPane(
             }
 
             // Data Rows
-            itemsIndexed(normalized.rows) { rowIdx, row ->
+            itemsIndexed(
+                items = normalized.rows,
+                key = { rowIdx, _ -> "table_row_$rowIdx" }
+            ) { rowIdx, row ->
                 val isRowSelected = selectedRowForAction == rowIdx
                 Row(
                     modifier = Modifier.horizontalScroll(horizontalScroll)

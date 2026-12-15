@@ -81,16 +81,6 @@
                     android:scheme="scankaro" />
             </intent-filter>
 
-            <!-- Support deep link into Organization Activation: scankaro://org?code=... -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="org"
-                    android:scheme="scankaro" />
-            </intent-filter>
-
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
@@ -99,7 +89,7 @@
         <!-- One-tap Home-screen Quick Scan Widget -->
         <receiver
             android:name=".widget.ScanKaroWidgetProvider"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

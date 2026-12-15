@@ -24,7 +24,9 @@ data class ImageBatchExportResult(
     val exportedCount: Int,
     val primaryShareUri: Uri,
     val primaryFileName: String,
-    val savedToGallery: Boolean
+    val savedToGallery: Boolean,
+    val totalCount: Int = exportedCount,
+    val failedCount: Int = (totalCount - exportedCount).coerceAtLeast(0)
 )
 
 /**
@@ -41,8 +43,8 @@ class PdfImageExporter @Inject constructor(
         pageFiles: List<File>,
         documentTitle: String
     ): ImageBatchExportResult? {
-        val validFiles = pageFiles.filter { it.exists() && it.length() > 0L }
-        if (validFiles.isEmpty()) return null
+        if (pageFiles.isEmpty()) return null
+        val totalRequested = pageFiles.size
         val base = SmartNameGenerator.sanitizeFileName(documentTitle)
 
         var firstUri: Uri? = null
@@ -50,15 +52,16 @@ class PdfImageExporter @Inject constructor(
         var savedGallery = false
         var exportedCount = 0
 
-        validFiles.forEachIndexed { idx, file ->
+        pageFiles.forEachIndexed { idx, file ->
+            if (!file.exists() || file.length() <= 0L) return@forEachIndexed
             val fileName = "${base}_p${idx + 1}.jpg"
             val result = saveJpegToPictures(file, fileName)
             if (result != null) {
                 exportedCount++
                 if (firstUri == null) {
                     firstUri = result.first
-                    firstName = fileName
-                    savedGallery = result.second
+                    firstName = result.second
+                    savedGallery = result.third
                 }
             }
         }
@@ -68,7 +71,9 @@ class PdfImageExporter @Inject constructor(
             exportedCount = exportedCount,
             primaryShareUri = uri,
             primaryFileName = firstName,
-            savedToGallery = savedGallery
+            savedToGallery = savedGallery,
+            totalCount = totalRequested,
+            failedCount = (totalRequested - exportedCount).coerceAtLeast(0)
         )
     }
 
@@ -152,16 +157,16 @@ class PdfImageExporter @Inject constructor(
         val fileName = "${base}_Long.jpg"
         val saved = saveJpegToPictures(tempFile, fileName)
         tempFile.delete()
-        val (uri, inGallery) = saved ?: return null
+        val (uri, actualName, inGallery) = saved ?: return null
         return ExportFileResult(
-            fileName = fileName,
+            fileName = actualName,
             mimeType = "image/jpeg",
             shareUri = uri,
             savedToDownloads = inGallery
         )
     }
 
-    private fun saveJpegToPictures(sourceFile: File, displayName: String): Pair<Uri, Boolean>? {
+    private fun saveJpegToPictures(sourceFile: File, displayName: String): Triple<Uri, String, Boolean>? {
         val safeName = SmartNameGenerator.sanitizeFileNameWithExtension(displayName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
@@ -185,7 +190,13 @@ class PdfImageExporter @Inject constructor(
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
-                    return uri to true
+                    val actualName = try {
+                        resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { c -> if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null }
+                    } catch (_: Exception) {
+                        null
+                    } ?: safeName
+                    return Triple(uri, actualName, true)
                 } catch (_: Exception) {
                     runCatching { resolver.delete(uri, null, null) }
                 }
@@ -201,7 +212,7 @@ class PdfImageExporter @Inject constructor(
                 "${context.packageName}.fileprovider",
                 outFile
             )
-            providerUri to false
+            Triple(providerUri, safeName, false)
         } catch (_: Exception) {
             null
         }

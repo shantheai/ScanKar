@@ -17,14 +17,6 @@ class DevicePdfManagerTest {
     }
 
     @Test
-    fun shouldSkipDirectory_skipsProtectedAndHiddenPaths() {
-        assertTrue(DevicePdfManager.shouldSkipDirectory(".thumbnails", "/storage/emulated/0/.thumbnails"))
-        assertTrue(DevicePdfManager.shouldSkipDirectory("data", "/storage/emulated/0/Android/data"))
-        assertTrue(DevicePdfManager.shouldSkipDirectory("obb", "/storage/emulated/0/Android/obb/com.app"))
-        assertFalse(DevicePdfManager.shouldSkipDirectory("Download", "/storage/emulated/0/Download"))
-    }
-
-    @Test
     fun classifySourceLabel_mapsCommonStorageFolders() {
         assertEquals("WhatsApp", DevicePdfManager.classifySourceLabel("/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/bill.pdf"))
         assertEquals("Downloads", DevicePdfManager.classifySourceLabel("/storage/emulated/0/Download/ticket.pdf"))

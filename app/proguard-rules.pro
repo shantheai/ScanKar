@@ -60,3 +60,10 @@
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
 
+# Home-screen AppWidget provider
+-keep class com.example.widget.** { *; }
+
+# Compact release bytecode optimization
+-optimizationpasses 3
+
+
