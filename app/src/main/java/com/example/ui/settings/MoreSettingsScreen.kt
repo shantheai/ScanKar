@@ -906,6 +906,57 @@ fun MoreSettingsScreen(
         )
     }
 
+    // BKUP-02: Let user choose Skip, Replace, or Keep Both when repeat restore detects duplicates.
+    uiState.pendingBackupRestore?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPendingBackupRestore,
+            title = { Text(stringResource(R.string.backup_conflict_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(
+                            R.string.backup_conflict_message,
+                            pending.summary.duplicateCount,
+                            pending.summary.totalDocuments
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.textMuted
+                    )
+                    Button(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.SKIP) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_skip_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_skip))
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.REPLACE) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_replace_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_replace))
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.confirmBackupRestore(BackupDuplicatePolicy.KEEP_BOTH) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_conflict_keep_both_btn")
+                    ) {
+                        Text(stringResource(R.string.backup_policy_keep_both))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPendingBackupRestore) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     pendingSecurityAction?.let { action ->
         LaunchedEffect(action) {
             securityLockoutSeconds = viewModel.remainingLockoutSeconds()

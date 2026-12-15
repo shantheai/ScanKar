@@ -192,6 +192,12 @@ fun ScanKarNavGraph(
                     launchSingleTop = true
                 }
             }
+            is PendingLaunchAction.OrganizationActivation -> {
+                pendingOrgActivationCode = action.prefillCode
+                navController.navigate(MainRoute) {
+                    launchSingleTop = true
+                }
+            }
             is PendingLaunchAction.SharedImages -> {
                 isImportingShared = true
                 try {
