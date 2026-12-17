@@ -118,65 +118,198 @@ jobs:
           [ -z "${KEY_ALIAS:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEY_ALIAS"
           [ -z "${KEY_PASSWORD:-}" ] && MISSING_SECRETS="${MISSING_SECRETS} KEY_PASSWORD"
           if [ -n "$MISSING_SECRETS" ]; then
+            echo "failure_reason=Missing signing secret(s):${MISSING_SECRETS}" >> "$GITHUB_OUTPUT"
             echo "::error::Missing required GitHub Actions signing secret(s):${MISSING_SECRETS}. Add them under Repository Settings -> Secrets and variables -> Actions."
             exit 1
           fi
 
-          # Decode keystore into a private temporary file and shred on step exit
-          umask 077
-          TMP_KS="$(mktemp /tmp/release-keystore-XXXXXX.jks)"
-          trap 'rm -f "$TMP_KS"' EXIT
-          chmod 600 "$TMP_KS"
-
-          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "$TMP_KS"; then
-            echo "::error::Failed to base64-decode KEYSTORE_BASE64. Verify the secret contains a valid base64-encoded keystore."
-            exit 1
-          fi
-          if [ ! -s "$TMP_KS" ]; then
-            echo "::error::Decoded keystore from KEYSTORE_BASE64 is empty."
-            exit 1
-          fi
-
-          # Normalize custom KEY_ALIAS to Gradle's protected "upload" alias on the temporary runner copy
-          EFFECTIVE_ALIAS="$(printf '%s' "$KEY_ALIAS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          # Strip accidental CR/LF pasted into single-line secrets while preserving interior characters
+          CLEAN_STORE_PASS="${KEYSTORE_PASSWORD%$'\r'}"
+          CLEAN_STORE_PASS="${CLEAN_STORE_PASS%$'\n'}"
+          CLEAN_KEY_PASS="${KEY_PASSWORD%$'\r'}"
+          CLEAN_KEY_PASS="${CLEAN_KEY_PASS%$'\n'}"
+          EFFECTIVE_ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           if [ -z "$EFFECTIVE_ALIAS" ]; then
+            echo "failure_reason=KEY_ALIAS secret is blank" >> "$GITHUB_OUTPUT"
             echo "::error::KEY_ALIAS secret is blank after trimming whitespace."
             exit 1
           fi
 
-          if ! "$JAVA_HOME/bin/keytool" -list \
-            -keystore "$TMP_KS" \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -alias "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
-            echo "::error::Could not open keystore or locate configured KEY_ALIAS. Verify KEYSTORE_BASE64, KEYSTORE_PASSWORD, and KEY_ALIAS."
+          # Decode keystore & stage a normalized ephemeral keystore in private /tmp storage
+          umask 077
+          RAW_KS="$(mktemp /tmp/raw-keystore-XXXXXX.ks)"
+          STAGED_KS="$(mktemp /tmp/release-keystore-XXXXXX.p12)"
+          HELPER_JAVA="$(mktemp /tmp/StageSigningKey-XXXXXX.java)"
+          STAGE_LOG="$(mktemp /tmp/stage-log-XXXXXX.txt)"
+          trap 'rm -f "$RAW_KS" "$STAGED_KS" "$HELPER_JAVA" "$STAGE_LOG"' EXIT
+          chmod 600 "$RAW_KS" "$STAGED_KS" "$HELPER_JAVA" "$STAGE_LOG"
+
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "$RAW_KS"; then
+            echo "failure_reason=KEYSTORE_BASE64 is not valid base64" >> "$GITHUB_OUTPUT"
+            echo "::error::Failed to base64-decode KEYSTORE_BASE64. Verify the secret contains a valid base64-encoded keystore."
+            exit 1
+          fi
+          if [ ! -s "$RAW_KS" ]; then
+            echo "failure_reason=Decoded KEYSTORE_BASE64 is empty" >> "$GITHUB_OUTPUT"
+            echo "::error::Decoded keystore from KEYSTORE_BASE64 is empty."
             exit 1
           fi
 
-          if [ "$EFFECTIVE_ALIAS" != "upload" ] && ! "$JAVA_HOME/bin/keytool" -list \
-            -keystore "$TMP_KS" \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -alias upload >/dev/null 2>&1; then
-            echo "Normalizing temporary keystore alias to Gradle's expected upload alias."
-            "$JAVA_HOME/bin/keytool" -changealias -noprompt \
-              -keystore "$TMP_KS" \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -alias "$EFFECTIVE_ALIAS" \
-              -destalias upload \
-              -keypass "$KEY_PASSWORD"
-          fi
+          cat > "$HELPER_JAVA" <<'JAVA'
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.PrivateKey;
+          import java.security.UnrecoverableKeyException;
+          import java.security.cert.Certificate;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.List;
 
-          if ! "$JAVA_HOME/bin/keytool" -list \
-            -keystore "$TMP_KS" \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -alias upload >/dev/null 2>&1; then
-            echo "::error::Normalized alias 'upload' was not found in temporary keystore."
+          public class StageSigningKey {
+              public static void main(String[] args) throws Exception {
+                  String rawPath = System.getenv("RAW_KS_PATH");
+                  String stagedPath = System.getenv("STAGED_KS_PATH");
+                  char[] storePass = System.getenv("CLEAN_STORE_PASS").toCharArray();
+                  char[] keyPass = System.getenv("CLEAN_KEY_PASS").toCharArray();
+                  char[] stagedPass = System.getenv("STAGED_PASS").toCharArray();
+                  String requestedAlias = System.getenv("EFFECTIVE_ALIAS");
+
+                  KeyStore source = null;
+                  Exception lastLoadError = null;
+                  try {
+                      source = KeyStore.getInstance(new File(rawPath), storePass);
+                  } catch (Exception e) {
+                      lastLoadError = e;
+                      for (String type : new String[]{"PKCS12", "JKS"}) {
+                          try {
+                              KeyStore candidate = KeyStore.getInstance(type);
+                              try (FileInputStream in = new FileInputStream(rawPath)) {
+                                  candidate.load(in, storePass);
+                              }
+                              source = candidate;
+                              lastLoadError = null;
+                              break;
+                          } catch (Exception sub) {
+                              lastLoadError = sub;
+                          }
+                      }
+                  }
+
+                  if (source == null) {
+                      String msg = lastLoadError != null && lastLoadError.getMessage() != null
+                          ? lastLoadError.getMessage()
+                          : "Unknown keystore load error";
+                      if (msg.toLowerCase().contains("password") || msg.toLowerCase().contains("mac") || msg.toLowerCase().contains("integrity")) {
+                          System.err.println("ERROR: Could not open keystore — verify KEYSTORE_PASSWORD matches KEYSTORE_BASE64 (" + msg + ").");
+                      } else {
+                          System.err.println("ERROR: Could not open keystore — verify KEYSTORE_BASE64 and KEYSTORE_PASSWORD (" + msg + ").");
+                      }
+                      System.exit(2);
+                  }
+
+                  List<String> aliases = Collections.list(source.aliases());
+                  String matchedAlias = null;
+                  if (source.containsAlias(requestedAlias)) {
+                      matchedAlias = requestedAlias;
+                  } else {
+                      for (String a : aliases) {
+                          if (a.equalsIgnoreCase(requestedAlias)) {
+                              matchedAlias = a;
+                              break;
+                          }
+                      }
+                  }
+
+                  if (matchedAlias == null) {
+                      System.err.println("ERROR: Alias '" + requestedAlias + "' not found in " + source.getType()
+                          + " keystore. Available aliases: " + (aliases.isEmpty() ? "<none>" : String.join(", ", aliases)));
+                      System.exit(3);
+                  }
+
+                  Key recoveredKey = null;
+                  try {
+                      recoveredKey = source.getKey(matchedAlias, keyPass);
+                  } catch (UnrecoverableKeyException firstFail) {
+                      if (!Arrays.equals(keyPass, storePass)) {
+                          try {
+                              recoveredKey = source.getKey(matchedAlias, storePass);
+                              System.out.println("Note: " + source.getType() + " private key unlocked using KEYSTORE_PASSWORD.");
+                          } catch (Exception ignored) {
+                              recoveredKey = null;
+                          }
+                      }
+                  }
+
+                  if (!(recoveredKey instanceof PrivateKey)) {
+                      System.err.println("ERROR: Could not recover private key for alias '" + matchedAlias
+                          + "' in " + source.getType() + " keystore. Verify KEY_PASSWORD.");
+                      System.exit(4);
+                  }
+
+                  Certificate[] chain = source.getCertificateChain(matchedAlias);
+                  if (chain == null || chain.length == 0) {
+                      Certificate single = source.getCertificate(matchedAlias);
+                      if (single != null) {
+                          chain = new Certificate[]{single};
+                      }
+                  }
+                  if (chain == null || chain.length == 0) {
+                      System.err.println("ERROR: No certificate chain found for alias '" + matchedAlias + "'.");
+                      System.exit(5);
+                  }
+
+                  KeyStore staged = KeyStore.getInstance("PKCS12");
+                  staged.load(null, stagedPass);
+                  staged.setKeyEntry("upload", recoveredKey, stagedPass, chain);
+                  try (FileOutputStream out = new FileOutputStream(stagedPath)) {
+                      staged.store(out, stagedPass);
+                  }
+
+                  // Self-verify staged keystore with Gradle's exact lookup contract
+                  KeyStore verify = KeyStore.getInstance(new File(stagedPath), stagedPass);
+                  Key verifiedKey = verify.getKey("upload", stagedPass);
+                  Certificate[] verifiedChain = verify.getCertificateChain("upload");
+                  if (!(verifiedKey instanceof PrivateKey) || verifiedChain == null || verifiedChain.length == 0) {
+                      System.err.println("ERROR: Staged keystore self-verification failed.");
+                      System.exit(6);
+                  }
+                  System.out.println("Verified " + source.getType() + " signing key (alias '" + matchedAlias
+                      + "', " + verifiedChain.length + " cert(s) in chain) and staged cleanly for release signing.");
+              }
+          }
+          JAVA
+
+          STAGED_PASS="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\r\n')"
+          if [ -z "$STAGED_PASS" ]; then
+            STAGED_PASS="$CLEAN_STORE_PASS"
+          fi
+          echo "::add-mask::$STAGED_PASS"
+          echo "::add-mask::$CLEAN_STORE_PASS"
+          echo "::add-mask::$CLEAN_KEY_PASS"
+
+          if ! RAW_KS_PATH="$RAW_KS" \
+               STAGED_KS_PATH="$STAGED_KS" \
+               CLEAN_STORE_PASS="$CLEAN_STORE_PASS" \
+               CLEAN_KEY_PASS="$CLEAN_KEY_PASS" \
+               STAGED_PASS="$STAGED_PASS" \
+               EFFECTIVE_ALIAS="$EFFECTIVE_ALIAS" \
+               "$JAVA_HOME/bin/java" "$HELPER_JAVA" 2>&1 | tee "$STAGE_LOG"; then
+            REASON="$(grep -m1 '^ERROR:' "$STAGE_LOG" || echo 'Keystore validation failed')"
+            echo "failure_reason=$REASON" >> "$GITHUB_OUTPUT"
+            echo "::error::$REASON"
             exit 1
           fi
 
-          KEYSTORE_PATH="$TMP_KS" \
-          STORE_PASSWORD="$KEYSTORE_PASSWORD" \
-          KEY_PASSWORD="$KEY_PASSWORD" \
-            gradle :app:assembleRelease --stacktrace --no-daemon
+          if ! KEYSTORE_PATH="$STAGED_KS" \
+               STORE_PASSWORD="$STAGED_PASS" \
+               KEY_PASSWORD="$STAGED_PASS" \
+               gradle :app:assembleRelease --max-workers=2 --stacktrace --no-daemon; then
+            echo "failure_reason=Gradle :app:assembleRelease failed (see Build signed Release APK log)" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
 
       - name: Verify signed Release APK
         id: verify_release
@@ -343,6 +476,7 @@ jobs:
           TESTS_OUTCOME="${{ steps.unit_tests.outcome }}"
           LINT_OUTCOME="${{ steps.lint.outcome }}"
           BUILD_OUTCOME="${{ steps.build_release.outcome }}"
+          BUILD_FAILURE_REASON="${{ steps.build_release.outputs.failure_reason }}"
           VERIFY_OUTCOME="${{ steps.verify_release.outcome }}"
           UPLOAD_OUTCOME="${{ steps.upload.outcome }}"
           RELEASE_OUTCOME="${{ steps.publish_release.outcome }}"
@@ -393,6 +527,10 @@ jobs:
               echo "| Release publish | $RELEASE_OUTCOME |"
               echo ""
               if [ "$BUILD_OUTCOME" != "success" ] && [ "$TESTS_OUTCOME" = "success" ] && [ "$LINT_OUTCOME" = "success" ]; then
+                if [ -n "${BUILD_FAILURE_REASON:-}" ]; then
+                  echo "**Failure detail:** ${BUILD_FAILURE_REASON}"
+                  echo ""
+                fi
                 echo "Check the \`Build signed Release APK\` step log and confirm \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` are set in **Settings -> Secrets and variables -> Actions**."
               elif [ "$UPLOAD_OUTCOME" = "success" ] && [ "$RELEASE_OUTCOME" != "success" ]; then
                 echo "Check the \`Publish Signed Release APK to GitHub Releases\` step log for details."
